@@ -1,5 +1,6 @@
 import React from 'react';
-import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useProjectInView } from '@/hooks/useProjectForDirectory';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
 import { desktopHostsGet, getDesktopHostApiUrl, locationMatchesHost, redactSensitiveUrl } from '@/lib/desktopHosts';
 import { setDesktopWindowTitle } from '@/lib/desktopNative';
@@ -23,17 +24,8 @@ const useWindowTitle = () => {
     Object.is,
     currentSessionId ? `session:${currentSessionId}` : 'chrome',
   );
-  const activeProject = useProjectsStore((state) => {
-    if (!state.activeProjectId) {
-      return null;
-    }
-    return state.projects.find((project) => project.id === state.activeProjectId) ?? null;
-  });
-
-  const projectLabel = React.useMemo(
-    () => (activeProject ? getProjectDisplayLabel(activeProject) || null : null),
-    [activeProject],
-  );
+  const project = useProjectInView(useDirectoryStore((state) => state.currentDirectory));
+  const projectLabel = project ? getProjectDisplayLabel(project) || null : null;
 
   const [instanceLabel, setInstanceLabel] = React.useState<string | null>(null);
   // `(N)` prefix for sessions needing input (non-desktop browsers only;

@@ -1,4 +1,4 @@
-import type { PiPendingInputKind, PiPendingInputSummary } from '@/lib/pi/protocol';
+import type { PiPendingInputSummary } from '@/lib/pi/protocol';
 
 /**
  * Shared session attention rank, used by every session list surface
@@ -18,10 +18,8 @@ interface SessionAttentionInput {
   pendingInput?: PiPendingInputSummary | null | undefined;
   /** True while the session turn is running (`busy`/`retry`). */
   isStreaming: boolean;
-  /** Unseen turn-complete/error count from the notification store. */
+  /** Ended turns nobody has looked at, from the notification store. */
   unseenCount: number;
-  /** True when any unseen item for the session is an error. */
-  unseenHasError?: boolean;
   /** True when this session is the currently visible one. */
   isActive: boolean;
 }
@@ -47,7 +45,7 @@ export const resolveSessionAttention = (input: SessionAttentionInput): SessionAt
  * number of open requests with explicit pluralization.
  */
 export const formatNeedsInputLabel = (
-  kind: PiPendingInputKind,
+  kind: PiPendingInputSummary['kind'],
   count: number,
 ): string => {
   const base = kind === 'approval' ? 'Needs approval' : 'Needs input';

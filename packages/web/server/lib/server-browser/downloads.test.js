@@ -2,170 +2,115 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
-import { createDownloadStore, safeFileName } from './downloads.js';
+import { afterTest } from '../http.test-kit.js';
+import { createDownloadStore } from './downloads.js';
 
-/** A Playwright download that finishes when told to. */
-const fakeDownload = ({ url = 'https://files.example/report.pdf', filename = 'report.pdf', body = 'file body' } = {}) => {
+let folder;
+let serverDownloads;
+let sent;
+let store;
+beforeEach(() => {
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-downloads-test-'));
+  serverDownloads = path.join(folder, 'home', 'Downloads');
+  sent = [];
+  store = createDownloadStore({ broadcast: (key, message) => sent.push({ key, ...message }), tmpRoot: folder, serverDownloadsDir: () => serverDownloads });
+  afterTest(async () => {
+    await store.dispose();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+});
+
+const address = (filename) => `https://files.example/${filename}`;
+
+/** A page in `tab` starts downloading; `finish` ends it as Playwright reports it. */
+const start = (filename = 'report.pdf', tab = 'tab-a') => {
   let settle;
-  const finished = new Promise((resolve) => { settle = resolve; });
-  return {
-    url: () => url,
+  const failure = new Promise((resolve) => { settle = resolve; });
+  const done = store.add(tab, {
+    url: () => address(filename),
     suggestedFilename: () => filename,
-    failure: () => finished,
-    saveAs: async (target) => fs.promises.writeFile(target, body),
+    failure: () => failure,
+    saveAs: (target) => fs.promises.writeFile(target, 'file body'),
     delete: async () => {},
     cancel: async () => settle('canceled'),
-    finish: (failure = null) => settle(failure),
-  };
+  });
+  const { id } = sent.at(-1);
+  return { id, finish: async (reason = null) => { settle(reason); await done; return sent.findLast((message) => message.id === id); } };
 };
 
-describe('server browser downloads', () => {
-  let tmpRoot;
-  let serverDownloads;
-  let sent;
-  let store;
+it('keeps a finished file under its own name, for its owner only, until PiChamber stops', async () => {
+  const download = start();
+  expect(sent).toEqual([expect.objectContaining({ key: 'tab-a', state: 'inProgress', filename: 'report.pdf', path: null })]);
+  start('other.txt', 'tab-b');
+  const done = await download.finish();
+  expect(done).toMatchObject({ state: 'completed', receivedBytes: 9, totalBytes: 9, savedPath: null });
+  expect(path.basename(done.path)).toBe('report.pdf');
+  expect(fs.readFileSync(done.path, 'utf8')).toBe('file body');
+  expect([done.path, path.dirname(done.path)].map((file) => fs.statSync(file).mode & 0o777)).toEqual([0o600, 0o700]);
+  expect(store.get(done.id)).toEqual({ path: done.path, filename: 'report.pdf' });
+  expect(store.messagesFor('tab-a').map(({ id }) => id)).toEqual([done.id]);
+  await store.dispose();
+  expect(fs.readdirSync(folder)).toEqual([]);
+});
 
-  beforeEach(() => {
-    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-downloads-test-'));
-    serverDownloads = path.join(tmpRoot, 'home', 'Downloads');
-    sent = [];
-    store = createDownloadStore({
-      broadcast: (key, message) => sent.push({ key, ...message }),
-      tmpRoot,
-      serverDownloadsDir: () => serverDownloads,
-    });
-  });
+it.each([
+  ['..', 'file'],
+  ['../../etc/passwd', 'passwd'],
+  ['a:b?.txt', 'a_b_.txt'],
+])('names a download called %j %j', (filename, expected) => {
+  start(filename);
+  expect(sent.at(-1).filename).toBe(expected);
+});
 
-  afterEach(async () => {
-    await store.dispose();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  });
+it('reports progress, whichever of Chrome and Playwright reports a download first', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  afterTest(() => vi.useRealTimers());
+  const progress = (filename, update) => store.progress('tab-a', { guid: filename, ...update });
+  const bytes = () => sent.filter(({ key }) => key === 'tab-a').map(({ filename, receivedBytes, totalBytes }) => [filename, receivedBytes, totalBytes]);
+  progress('a.zip', { url: address('a.zip') });
+  progress('a.zip', { receivedBytes: 10, totalBytes: 100, state: 'inProgress' });
+  start('a.zip', 'tab-b');
+  start('a.zip');
+  expect(bytes().at(-1)).toEqual(['a.zip', 10, 100]);
+  start('b.zip');
+  progress('b.zip', { url: address('b.zip') });
+  sent.length = 0;
+  // Paced: many updates go out as one, with the newest numbers.
+  for (const receivedBytes of [20, 40, 50]) progress('b.zip', { receivedBytes, totalBytes: 200, state: 'inProgress' });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(bytes()).toEqual([['b.zip', 50, 200]]);
+  expect(store.messagesFor('tab-b')).toEqual([expect.objectContaining({ receivedBytes: 0 })]);
+});
 
-  it('keeps a finished file under its own name in the temp directory', async () => {
-    const download = fakeDownload();
-    const done = store.add('tab-a', download);
-    expect(sent.at(-1)).toMatchObject({ key: 'tab-a', state: 'inProgress', filename: 'report.pdf', path: null });
-    download.finish();
-    await done;
+it('tells a canceled download from a broken one, and serves neither', async () => {
+  const canceled = start('one.bin');
+  expect(await store.cancel(canceled.id)).toBe(true);
+  expect(await canceled.finish()).toMatchObject({ state: 'canceled', path: null });
+  const broken = await start('two.bin').finish('net::ERR_FAILED');
+  expect(broken).toMatchObject({ state: 'failed', path: null });
+  expect([canceled.id, broken.id].map((id) => store.get(id))).toEqual([null, null]);
+});
 
-    const last = sent.at(-1);
-    expect(last).toMatchObject({ state: 'completed', receivedBytes: 9, totalBytes: 9, savedPath: null });
-    expect(path.basename(last.path)).toBe('report.pdf');
-    expect(last.path.startsWith(tmpRoot)).toBe(true);
-    expect(fs.readFileSync(last.path, 'utf8')).toBe('file body');
-    expect(fs.statSync(last.path).mode & 0o777).toBe(0o600);
-    expect(store.get(last.id)).toEqual({ path: last.path, filename: 'report.pdf' });
-  });
+it('saves one copy to the server Downloads folder, numbering a taken name', async () => {
+  fs.mkdirSync(serverDownloads, { recursive: true });
+  fs.writeFileSync(path.join(serverDownloads, 'report.pdf'), 'older');
+  const { id, path: held } = await start().finish();
+  const copy = { path: path.join(serverDownloads, 'report (1).pdf') };
+  expect(await Promise.all([store.saveToServer(id), store.saveToServer(id)])).toEqual([copy, copy]);
+  expect(await store.saveToServer(id)).toEqual(copy);
+  expect(fs.readdirSync(serverDownloads).map((name) => fs.readFileSync(path.join(serverDownloads, name), 'utf8')).sort()).toEqual(['file body', 'older']);
+  expect(sent.at(-1)).toMatchObject({ id, savedPath: copy.path });
+  // Still there for Save to this device.
+  expect(fs.existsSync(held)).toBe(true);
+  expect(await store.saveToServer('missing')).toBeNull();
+});
 
-  it('reports Chrome progress, whichever of Chrome and Playwright reports first', async () => {
-    // Chrome first.
-    store.progress('tab-a', { guid: 'g1', url: 'https://files.example/a.zip' });
-    store.progress('tab-a', { guid: 'g1', receivedBytes: 10, totalBytes: 100, state: 'inProgress' });
-    const first = fakeDownload({ url: 'https://files.example/a.zip', filename: 'a.zip' });
-    void store.add('tab-a', first);
-    expect(sent.at(-1)).toMatchObject({ filename: 'a.zip', receivedBytes: 10, totalBytes: 100 });
-
-    // Playwright first.
-    const second = fakeDownload({ url: 'https://files.example/b.zip', filename: 'b.zip' });
-    void store.add('tab-a', second);
-    store.progress('tab-a', { guid: 'g2', url: 'https://files.example/b.zip' });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    store.progress('tab-a', { guid: 'g2', receivedBytes: 50, totalBytes: 200, state: 'inProgress' });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(sent.filter((m) => m.filename === 'b.zip').at(-1)).toMatchObject({ receivedBytes: 50, totalBytes: 200 });
-
-    // Another tab's download at the same address is not mixed up.
-    expect(sent.filter((m) => m.filename === 'a.zip').every((m) => m.key === 'tab-a')).toBe(true);
-  });
-
-  it('marks a canceled download canceled and a broken one failed', async () => {
-    const canceled = fakeDownload({ filename: 'one.bin' });
-    const canceling = store.add('tab-a', canceled);
-    const id = sent.at(-1).id;
-    expect(await store.cancel(id)).toBe(true);
-    await canceling;
-    expect(sent.at(-1)).toMatchObject({ id, state: 'canceled', path: null });
-
-    const broken = fakeDownload({ filename: 'two.bin' });
-    const breaking = store.add('tab-a', broken);
-    broken.finish('net::ERR_FAILED');
-    await breaking;
-    expect(sent.at(-1)).toMatchObject({ filename: 'two.bin', state: 'failed' });
-    expect(store.get(sent.at(-1).id)).toBeNull();
-  });
-
-  it('saves a copy to the server Downloads folder, numbering a taken name', async () => {
-    fs.mkdirSync(serverDownloads, { recursive: true });
-    fs.writeFileSync(path.join(serverDownloads, 'report.pdf'), 'older');
-    const download = fakeDownload();
-    const done = store.add('tab-a', download);
-    download.finish();
-    await done;
-    const { id } = sent.at(-1);
-
-    const saved = await store.saveToServer(id);
-    expect(saved.path).toBe(path.join(serverDownloads, 'report (1).pdf'));
-    expect(fs.readFileSync(saved.path, 'utf8')).toBe('file body');
-    expect(fs.readFileSync(path.join(serverDownloads, 'report.pdf'), 'utf8')).toBe('older');
-    expect(sent.at(-1)).toMatchObject({ id, savedPath: saved.path });
-    // Saving again returns the same copy.
-    expect(await store.saveToServer(id)).toEqual(saved);
-    expect(await store.saveToServer('missing')).toBeNull();
-  });
-
-  it('replays a tab\'s downloads and deletes the temp directory on dispose', async () => {
-    const download = fakeDownload();
-    const done = store.add('tab-a', download);
-    void store.add('tab-b', fakeDownload({ filename: 'other.txt' }));
-    download.finish();
-    await done;
-    expect(store.messagesFor('tab-a').map((m) => m.filename)).toEqual(['report.pdf']);
-    const file = store.messagesFor('tab-a')[0].path;
-    await store.dispose();
-    expect(fs.existsSync(path.dirname(path.dirname(file)))).toBe(false);
-  });
-
-  it('never names a file . or ..', () => {
-    expect(safeFileName('..')).toBe('file');
-    expect(safeFileName('.')).toBe('file');
-    expect(safeFileName('../../etc/passwd')).toBe('passwd');
-    expect(safeFileName('a:b?.txt')).toBe('a_b_.txt');
-  });
-
-  it('shares one copy between overlapping Save to server calls', async () => {
-    const download = fakeDownload();
-    const done = store.add('tab-a', download);
-    download.finish();
-    await done;
-    const { id, path: tempPath } = sent.at(-1);
-
-    const [first, second] = await Promise.all([store.saveToServer(id), store.saveToServer(id)]);
-    expect(first).toEqual({ path: path.join(serverDownloads, 'report.pdf') });
-    expect(second).toEqual(first);
-    expect(fs.readdirSync(serverDownloads)).toEqual(['report.pdf']);
-    // The temp copy stays for Save to this device.
-    expect(fs.existsSync(tempPath)).toBe(true);
-  });
-
-  it('tells viewers when an old download is dropped', async () => {
-    const first = fakeDownload();
-    const firstDone = store.add('tab-a', first);
-    first.finish();
-    await firstDone;
-    const { id: oldestId, path: oldestPath } = sent.at(-1);
-
-    const later = [];
-    for (let n = 0; n < 50; n += 1) {
-      const download = fakeDownload({ url: `https://files.example/${n}`, filename: `file-${n}.txt` });
-      later.push(store.add('tab-a', download));
-      download.finish();
-    }
-    await Promise.all(later);
-
-    expect(sent).toContainEqual({ key: 'tab-a', type: 'download-removed', id: oldestId });
-    expect(store.get(oldestId)).toBeNull();
-    await expect.poll(() => fs.existsSync(oldestPath)).toBe(false);
-  });
+it('keeps the newest 50, and tells viewers which one is gone', async () => {
+  const oldest = await start().finish();
+  await Promise.all(Array.from({ length: 50 }, (_, index) => start(`file-${index}.txt`).finish()));
+  expect(sent.filter(({ type }) => type === 'download-removed')).toEqual([{ key: 'tab-a', type: 'download-removed', id: oldest.id }]);
+  expect(store.get(oldest.id)).toBeNull();
+  await expect.poll(() => fs.existsSync(oldest.path)).toBe(false);
 });

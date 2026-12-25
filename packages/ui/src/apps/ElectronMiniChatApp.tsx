@@ -1,280 +1,138 @@
 import React from 'react';
-import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
-import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
-import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { Toaster } from '@/components/ui/sonner';
-import { PerfHudHost } from '@/components/perf/PerfHudHost';
-import { MiniChatLayout } from '@/components/mini-chat/MiniChatLayout';
-import { WindowTitleEffect } from '@/hooks/useWindowTitle';
+
 import { getPiSessionStore } from '@/apps/pi-session-store';
+import { NotificationOpenSessionBridge } from '@/components/chat/NeedsInputAlerts';
+import { MiniChatLayout } from '@/components/mini-chat/MiniChatLayout';
+import { PerfHudHost } from '@/components/perf/PerfHudHost';
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { Toaster } from '@/components/ui/sonner';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
+import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
+import { useMiniChatKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
+import { WindowTitleEffect } from '@/hooks/useWindowTitle';
 import type { RuntimeAPIs } from '@/lib/api/types';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useConfigStore } from '@/stores/useConfigStore';
-import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { PiSessionProvider } from '@/sync/pi-session-context';
 import { focusPreferenceForDirectory } from '@/sync/pi-session-focus-preference';
+import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessions } from '@/sync/sync-context';
-import { useSync } from '@/sync/use-sync';
-import { SyncRuntimeEffects } from './AppEffects';
+import { showSession } from '@/sync/session-actions';
+import { ConfigStoreBootstrap, SyncRuntimeEffects } from './AppEffects';
+import { usePublishMiniChatPresence } from './miniChatPresence';
 import { useAppFontEffects } from './useAppFontEffects';
-import { useMiniChatKeyboardShortcuts } from '@/hooks/useMiniChatKeyboardShortcuts';
-import { reportDesktopWindowSession } from '@/lib/desktopNative';
-import { getRuntimeApiBaseUrl, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
-const MINI_CHAT_PRESENCE_CHANNEL = 'pichamber:mini-chat-presence';
 
-type MiniChatMode = 'session' | 'draft';
+const UNAVAILABLE_AFTER_MS = 5_000;
+const SPLASH_READY_MS = 100;
+const SPLASH_GRACE_MS = 1_500;
+const SPLASH_FADE_MS = 300;
 
-type MiniChatConfig = {
-  mode: MiniChatMode;
+/** What this window was opened for, from its address. */
+type Target = {
+  mode: 'session' | 'draft';
   sessionId: string | null;
   directory: string | null;
   projectId: string | null;
 };
 
-type ElectronMiniChatAppProps = {
-  apis: RuntimeAPIs;
+const readTarget = (): Target => {
+  const params = new URLSearchParams(window.location.search);
+  const read = (name: string) => params.get(name)?.trim() || null;
+  return {
+    mode: params.get('mode') === 'session' ? 'session' : 'draft',
+    sessionId: read('sessionId'),
+    directory: read('directory'),
+    projectId: read('projectId'),
+  };
 };
 
-const readMiniChatConfig = (): MiniChatConfig => {
-  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
-  const mode = params.get('mode') === 'session' ? 'session' : 'draft';
-  const sessionId = params.get('sessionId')?.trim() || null;
-  const directory = params.get('directory')?.trim() || null;
-  const projectId = params.get('projectId')?.trim() || null;
-  return { mode, sessionId, directory, projectId };
-};
-
-const MiniChatBootstrap: React.FC<{ config: MiniChatConfig }> = ({ config }) => {
+/** Opens the target's session once it is listed. Says when it could not be found. */
+const useOpenSession = ({ mode, sessionId, directory }: Target): boolean => {
   const sessions = useSessions();
-  const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
-  const setDirectory = useDirectoryStore((state) => state.setDirectory);
   const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const currentSessionDirectory = useSessionUIStore((state) => state.currentSessionDirectory);
-  const draftOpen = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
-  const draftDirectory = useSessionUIStore((state) => {
-    if (!state.newSessionDraft?.open) return '';
-    return (state.newSessionDraft as { bootstrapPendingDirectory?: string; directoryOverride?: string | null }).bootstrapPendingDirectory
-      ?? state.newSessionDraft.directoryOverride
-      ?? '';
-  });
-  const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
-  const openNewSessionDraft = useSessionUIStore((state) => state.openNewSessionDraft);
-  const initializeApp = useConfigStore((state) => state.initializeApp);
+  const isOpened = React.useRef(false);
+  const [isUnavailable, setIsUnavailable] = React.useState(false);
+  const listed = sessions.find((entry) => entry.id === sessionId);
+
+  React.useEffect(() => {
+    if (mode === 'session' && directory) useDirectoryStore.getState().setDirectory(directory);
+  }, [directory, mode]);
+
+  React.useEffect(() => {
+    if (isOpened.current || mode !== 'session' || !sessionId) return;
+    if (!currentSessionId && !listed) {
+      void showSession(sessionId);
+      return;
+    }
+    isOpened.current = true;
+    if (!currentSessionId) useSessionUIStore.getState().setCurrentSession(sessionId, listed?.directory ?? directory);
+  }, [currentSessionId, directory, listed, mode, sessionId]);
+
+  const isMissing = mode === 'session' && !currentSessionId && !listed;
+  React.useEffect(() => {
+    if (!isMissing) return;
+    const timer = setTimeout(() => setIsUnavailable(true), UNAVAILABLE_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      setIsUnavailable(false);
+    };
+  }, [isMissing]);
+  return isUnavailable;
+};
+
+/** Keeps a new-session draft open in the target's folder, and this window in the draft's folder. */
+const useOpenDraft = ({ mode, directory, projectId }: Target): void => {
+  const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
+  const isInSession = useSessionUIStore((state) => Boolean(state.currentSessionId));
+  const draft = useSessionUIStore((state) => (state.newSessionDraft.open ? state.newSessionDraft : null));
+  const draftDirectory = draft?.directoryOverride;
+  const isDraftOpen = Boolean(draft);
+
+  React.useEffect(() => {
+    if (mode !== 'draft' || isInSession) return;
+    if (!isDraftOpen) {
+      useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: projectId, directoryOverride: directory });
+    } else if (draftDirectory && draftDirectory !== currentDirectory) {
+      useDirectoryStore.getState().setDirectory(draftDirectory);
+    }
+  }, [currentDirectory, directory, draftDirectory, isDraftOpen, isInSession, mode, projectId]);
+};
+
+/** Fades out the page's own splash (mini-chat.html) once its content shows, or after a grace time. */
+const useDismissSplash = ({ mode, sessionId }: Target): void => {
   const isInitialized = useConfigStore((state) => state.isInitialized);
-  const isConnected = useConfigStore((state) => state.isConnected);
-  const loadProviders = useConfigStore((state) => state.loadProviders);
-  const providersCount = useConfigStore((state) => state.providers.length);
-  const sync = useSync();
-
+  const isReady = useSessionUIStore((state) => (
+    mode === 'session' ? state.currentSessionId === sessionId : state.newSessionDraft.open
+  ));
   React.useEffect(() => {
-    void initializeApp();
-  }, [initializeApp]);
-
-  React.useEffect(() => {
-    if (isInitialized) return;
-    let active = true;
-    let retryCount = 0;
-    const id = window.setInterval(() => {
-      if (!active) return;
-      retryCount += 1;
-      if (retryCount > 10) {
-        window.clearInterval(id);
-        return;
-      }
-      if (!useConfigStore.getState().isInitialized) {
-        void useConfigStore.getState().initializeApp();
-      }
-    }, 1000);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, [isInitialized]);
-
-  const directoryBootstrappedRef = React.useRef(false);
-  React.useEffect(() => {
-    if (directoryBootstrappedRef.current) return;
-    if (config.mode !== 'session') return;
-    if (!config.directory) return;
-    if (currentDirectory === config.directory) {
-      directoryBootstrappedRef.current = true;
-      return;
-    }
-    setDirectory(config.directory, { showOverlay: false });
-    directoryBootstrappedRef.current = true;
-  }, [config.directory, config.mode, currentDirectory, setDirectory]);
-
-  React.useEffect(() => {
-    if (config.mode !== 'draft' || !draftOpen || currentSessionId) return;
-    if (!draftDirectory || currentDirectory === draftDirectory) return;
-    setDirectory(draftDirectory, { showOverlay: false });
-  }, [config.mode, currentDirectory, currentSessionId, draftDirectory, draftOpen, setDirectory]);
-
-  React.useEffect(() => {
-    if (!isConnected) return;
-    if (providersCount === 0) void loadProviders({ source: 'electronMiniChat:recovery' });
-  }, [isConnected, loadProviders, providersCount]);
-
-  const sessionBootstrappedRef = React.useRef(false);
-  React.useEffect(() => {
-    if (sessionBootstrappedRef.current) return;
-    if (config.mode !== 'session' || !config.sessionId) return;
-    if (currentSessionId === config.sessionId) {
-      sessionBootstrappedRef.current = true;
-      return;
-    }
-    if (currentSessionId) {
-      // User already has a different session selected (e.g. from a prior switch); don't override.
-      sessionBootstrappedRef.current = true;
-      return;
-    }
-    const session = sessions.find((entry) => entry.id === config.sessionId);
-    if (!session) {
-      void sync.ensureSessionRenderable(config.sessionId);
-      return;
-    }
-    const directory = (session as { directory?: string | null }).directory ?? config.directory;
-    setCurrentSession(config.sessionId, directory);
-    sessionBootstrappedRef.current = true;
-  }, [config, currentSessionId, sessions, setCurrentSession, sync]);
-
-  // Switch this mini-chat to another session in place (e.g. picked from the
-  // tray while this window was focused) instead of spawning a new window.
-  React.useEffect(() => {
-    const onOpenSession = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string; directory?: string }>).detail;
-      const sessionId = typeof detail?.sessionId === 'string' ? detail.sessionId.trim() : '';
-      if (!sessionId) return;
-      if (useSessionUIStore.getState().currentSessionId === sessionId) return;
-      const directory = typeof detail?.directory === 'string' && detail.directory.trim().length > 0
-        ? detail.directory.trim()
-        : (sessions.find((entry) => entry.id === sessionId) as { directory?: string | null } | undefined)?.directory ?? null;
-      void sync.ensureSessionRenderable(sessionId);
-      setCurrentSession(sessionId, directory);
-      sessionBootstrappedRef.current = true;
-    };
-    window.addEventListener('pichamber:open-session', onOpenSession);
-    return () => window.removeEventListener('pichamber:open-session', onOpenSession);
-  }, [sessions, setCurrentSession, sync]);
-
-  React.useEffect(() => {
-    const sendReport = () => {
-      const reportedSessionId = currentSessionId
-        ?? (!draftOpen && !sessionBootstrappedRef.current && config.mode === 'session' ? config.sessionId : null);
-      const reportedDirectory = currentSessionId
-        ? currentSessionDirectory
-        : (draftDirectory ?? config.directory ?? currentDirectory);
-      void reportDesktopWindowSession({
-        sessionId: reportedSessionId,
-        directory: reportedDirectory,
-        hostKey: getRuntimeApiBaseUrl() || getRuntimeKey(),
-      });
-    };
-    sendReport();
-    return subscribeRuntimeEndpointChanged(sendReport);
-  }, [config.directory, config.mode, config.sessionId, currentDirectory, currentSessionDirectory, currentSessionId, draftDirectory, draftOpen]);
-
-  React.useEffect(() => {
-    if (config.mode !== 'draft' || draftOpen || currentSessionId) return;
-    openNewSessionDraft({
-      selectedProjectId: config.projectId,
-      directoryOverride: config.directory,
-      preserveDirectoryOverride: Boolean(config.directory),
-    });
-  }, [config, currentSessionId, draftOpen, openNewSessionDraft]);
-
-
-  // Dismiss the HTML splash (see mini-chat.html) once the real content is ready,
-  // so the window doesn't flash through white/connecting states. Fades out when
-  // the target session is active (or the draft is open); a grace timer ensures
-  // it never hangs (e.g. an unavailable session renders its own state).
-  const splashDismissedRef = React.useRef(false);
-  React.useEffect(() => {
-    if (splashDismissedRef.current || !isInitialized) return;
-    const dismiss = () => {
-      if (splashDismissedRef.current) return;
-      splashDismissedRef.current = true;
-      const el = typeof document !== 'undefined' ? document.getElementById('initial-loading') : null;
-      if (el) {
-        el.classList.add('fade-out');
-        window.setTimeout(() => el.remove(), 300);
-      }
-    };
-    const ready = config.mode === 'session'
-      ? currentSessionId === config.sessionId
-      : draftOpen;
-    const timer = window.setTimeout(dismiss, ready ? 100 : 1500);
-    return () => window.clearTimeout(timer);
-  }, [isInitialized, config.mode, config.sessionId, currentSessionId, draftOpen]);
-
-  return null;
+    if (!isInitialized) return;
+    const timer = setTimeout(() => {
+      const splash = document.getElementById('initial-loading');
+      splash?.classList.add('fade-out');
+      setTimeout(() => splash?.remove(), SPLASH_FADE_MS);
+    }, isReady ? SPLASH_READY_MS : SPLASH_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [isInitialized, isReady]);
 };
 
-const MiniChatPresencePublisher: React.FC = () => {
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
+const MiniChatWindow: React.FC<{ target: Target }> = ({ target }) => {
+  const isUnavailable = useOpenSession(target);
+  useOpenDraft(target);
+  useDismissSplash(target);
+  usePublishMiniChatPresence();
+  React.useEffect(() => void useConfigStore.getState().initializeApp(), []);
+  return <MiniChatLayout mode={target.mode} unavailable={isUnavailable} />;
+};
+
+export function ElectronMiniChatApp({ apis }: { apis: RuntimeAPIs }) {
+  const [target] = React.useState(readTarget);
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
+  const directory = currentDirectory || target.directory;
 
   React.useEffect(() => {
-    if (!currentSessionId || !currentDirectory || typeof BroadcastChannel === 'undefined') return;
-
-    const channel = new BroadcastChannel(MINI_CHAT_PRESENCE_CHANNEL);
-    const postPresence = (viewed: boolean) => {
-      channel.postMessage({
-        type: 'mini-chat-session-presence',
-        sessionId: currentSessionId,
-        directory: currentDirectory,
-        viewed,
-      });
-    };
-
-    postPresence(true);
-    const interval = window.setInterval(() => postPresence(true), 5_000);
-    const handleBeforeUnload = () => postPresence(false);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      postPresence(false);
-      channel.close();
-    };
-  }, [currentDirectory, currentSessionId]);
-
-  return null;
-};
-
-const useSessionUnavailable = (config: MiniChatConfig): boolean => {
-  const sessions = useSessions();
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const [timedOut, setTimedOut] = React.useState(false);
-
-  React.useEffect(() => {
-    if (config.mode !== 'session' || !config.sessionId || currentSessionId === config.sessionId) {
-      setTimedOut(false);
-      return;
-    }
-    if (sessions.some((entry) => entry.id === config.sessionId)) {
-      setTimedOut(false);
-      return;
-    }
-    const timeout = window.setTimeout(() => setTimedOut(true), 5000);
-    return () => window.clearTimeout(timeout);
-  }, [config.mode, config.sessionId, currentSessionId, sessions]);
-
-  return timedOut;
-};
-
-export function ElectronMiniChatApp({ apis }: ElectronMiniChatAppProps) {
-  const config = React.useMemo(() => readMiniChatConfig(), []);
-  const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
-
-  React.useEffect(() => {
-    const directory = currentDirectory || config.directory;
-    if (!directory) return;
-    const fallback = config.mode === 'session' ? { sessionId: config.sessionId, directory: config.directory } : null;
-    void getPiSessionStore().focusProject(directory, focusPreferenceForDirectory(directory, fallback));
-  }, [config.directory, config.mode, config.sessionId, currentDirectory]);
+    if (directory) void getPiSessionStore().focusProject(directory, focusPreferenceForDirectory(directory, target));
+  }, [directory, target]);
 
   React.useEffect(() => {
     registerRuntimeAPIs(apis);
@@ -286,12 +144,15 @@ export function ElectronMiniChatApp({ apis }: ElectronMiniChatAppProps) {
 
   return (
     <ErrorBoundary>
-      <PiSessionProvider directory={currentDirectory || config.directory}>
+      <PiSessionProvider directory={directory}>
         <RuntimeAPIProvider apis={apis}>
           <WindowTitleEffect />
+          <ConfigStoreBootstrap />
+          <SyncRuntimeEffects embeddedBackgroundWorkEnabled />
+          <NotificationOpenSessionBridge />
           <TooltipProvider delayDuration={300} skipDelayDuration={150}>
             <div className="h-full text-foreground bg-background">
-              <ElectronMiniChatContent config={config} />
+              <MiniChatWindow target={target} />
               <Toaster />
               <PerfHudHost />
             </div>
@@ -301,16 +162,3 @@ export function ElectronMiniChatApp({ apis }: ElectronMiniChatAppProps) {
     </ErrorBoundary>
   );
 }
-
-const ElectronMiniChatContent: React.FC<{ config: MiniChatConfig }> = ({ config }) => {
-  const sessionUnavailable = useSessionUnavailable(config);
-
-  return (
-    <>
-      <MiniChatBootstrap config={config} />
-      <MiniChatPresencePublisher />
-      <SyncRuntimeEffects embeddedBackgroundWorkEnabled={true} />
-      <MiniChatLayout mode={config.mode} autoOpenDraft={config.mode === 'draft'} unavailable={sessionUnavailable} />
-    </>
-  );
-};

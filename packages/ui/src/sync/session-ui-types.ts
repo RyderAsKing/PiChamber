@@ -1,27 +1,16 @@
 import type { Session } from '@/lib/chat/types';
+import type { PiThinkingLevel } from '@/lib/pi/types';
 import type { AttachedFile } from '@/stores/types/sessionTypes';
-import type { SyntheticContextPart } from './input-store';
-import type {
-  ArchiveSessionsOptions,
-  DeleteSessionOptions,
-  DeleteSessionsOptions,
-  UnarchiveSessionsOptions,
-} from './session-actions';
 
-export type { AttachedFile, SyntheticContextPart };
+export type { AttachedFile };
 
-export type CapturedSendTarget = {
+type CapturedSendTarget = {
   runtimeKey: string;
   sessionId: string;
   directory: string;
 };
 
-export type DraftBranchCheckoutReceipt = {
-  runtimeKey: string;
-  directory: string;
-  branch: string;
-};
-
+/** The branch a draft wants, or, as a receipt, the one that was checked out for it. */
 export type DraftBranchIntent = {
   runtimeKey: string;
   directory: string;
@@ -40,10 +29,21 @@ export type DraftWorktreeCreationReceipt = DraftWorktreeIntent & {
   branch: string;
 };
 
+/** The model a message goes to. Empty ids leave the session's own model. */
+export type SendModel = {
+  providerID: string;
+  modelID: string;
+  variant?: string;
+};
+
 export type SendMessageOptions = {
+  attachments?: AttachedFile[];
+  /** Run the text as the user's own shell command (`!cmd`) instead of prompting. */
+  shell?: {
+    /** `!!cmd`: the model never sees the command or its output. */
+    excludeFromContext: boolean;
+  };
   target?: CapturedSendTarget;
-  sessionId?: string;
-  directory?: string;
   delivery?: 'steer' | 'followUp' | 'prompt';
   /** Stable queue id for queued follow-up/steer sends. The receipt key
    *  includes delivery kind + operationId, so retries must reuse the same
@@ -51,12 +51,21 @@ export type SendMessageOptions = {
   operationId?: string;
   /** Daemon lifetime captured with a queued delivery attempt. */
   streamEpoch?: string;
-  branchCheckoutReceipt?: DraftBranchCheckoutReceipt;
+  branchCheckoutReceipt?: DraftBranchIntent;
   worktreeCreationReceipt?: DraftWorktreeCreationReceipt;
   draftSnapshot?: NewSessionDraftState;
   initialInputKind?: 'extension-command';
-  /** Shell sends only: `!!cmd`, run without sending it to the model. */
-  shellExcludeFromContext?: boolean;
+};
+
+/** What a new session starts with. */
+export type NewSessionFields = {
+  title?: string;
+  directory?: string | null;
+  model?: { providerId: string; modelId: string };
+  thinking?: PiThinkingLevel;
+  select?: boolean;
+  /** The draft session to adopt (see `plugins/draftRuntime.ts`). */
+  draftSessionId?: string;
 };
 
 export type NewSessionDraftState = {
@@ -66,13 +75,8 @@ export type NewSessionDraftState = {
   directoryOverride: string | null;
   branchIntent?: DraftBranchIntent | null;
   worktreeIntent?: DraftWorktreeIntent | null;
-  permissionAutoAcceptEnabled?: boolean;
-  preserveDirectoryOverride?: boolean;
-  parentID: string | null;
   title?: string;
   initialPrompt?: string;
-  syntheticParts?: SyntheticContextPart[];
-  targetFolderId?: string;
 };
 
 export type SessionUIState = {
@@ -80,103 +84,46 @@ export type SessionUIState = {
   currentSessionDirectory: string | null;
   newSessionDraft: NewSessionDraftState;
   abortPromptSessionId: string | null;
-  abortPromptExpiresAt: number | null;
-  error: string | null;
-  webUICreatedSessions: Set<string>;
-  sessionAbortFlags: Map<string, { timestamp: number; acknowledged: boolean }>;
   /** The draft whose first send is in flight. Other drafts and existing sessions remain interactive. */
   sendingNewSessionDraftId: string | null;
   setSendingNewSessionDraftId: (draftId: string | null) => void;
 
-  // Non-Git mode: dismissed signature hash per session, hides bar until new turn arrives
-  pendingChangesBarDismissed: Map<string, string>;
-  dismissPendingChangesBar: (sessionId: string, signature: string | null) => void;
-
-  // Actions — UI state management
-  setCurrentSession: (id: string | null, directoryHint?: string | null) => void;
-  prepareForRuntimeSwitch: (apiBaseUrl?: string | null) => void;
-  restoreForRuntimeSwitch: (apiBaseUrl?: string | null) => void;
+  setCurrentSession: (id: string, directoryHint?: string | null) => void;
+  prepareForRuntimeSwitch: (runtimeKey: string) => void;
+  restoreForRuntimeSwitch: (runtimeKey: string) => void;
   openNewSessionDraft: (
-    options?: Partial<NewSessionDraftState> & { automatic?: boolean }
+    options?: Partial<NewSessionDraftState> & {
+      automatic?: boolean;
+      /** Files the new draft starts with. */
+      files?: File[];
+    }
   ) => void;
   closeNewSessionDraft: () => void;
   setNewSessionDraftTarget: (target: {
     projectId?: string | null;
-    selectedProjectId?: string | null;
     directoryOverride?: string | null;
     branchIntent?: DraftBranchIntent | null;
     worktreeIntent?: DraftWorktreeIntent | null;
   }) => void;
-  setDraftPreserveDirectoryOverride: (value: boolean) => void;
-  setDraftPermissionAutoAcceptEnabled: (enabled: boolean) => void;
-  acknowledgeSessionAbort: (sessionId: string) => void;
   clearAbortPrompt: () => void;
-  armAbortPrompt: (durationMs?: number) => number | null;
-  clearError: () => void;
-  markSessionAsPiChamberCreated: (sessionId: string) => void;
-  isPiChamberCreatedSession: (sessionId: string) => boolean;
+  armAbortPrompt: () => void;
 
-  // Actions — Pi API operations (read domain data from sync-refs)
-  sendMessage: (
-    content: string,
-    providerID: string,
-    modelID: string,
-    agent?: string,
-    attachments?: AttachedFile[],
-    agentMentionName?: string,
-    additionalParts?: Array<{
-      text: string;
-      attachments?: AttachedFile[];
-      synthetic?: boolean;
-    }>,
-    variant?: string,
-    inputMode?: 'normal' | 'shell',
-    options?: SendMessageOptions
-  ) => Promise<void>;
+  sendMessage: (text: string, model: SendModel, options?: SendMessageOptions) => Promise<void>;
 
-  createSession: (
-    title?: string,
-    directoryOverride?: string | null,
-    parentID?: string | null,
-    metadata?: Record<string, unknown>,
-    options?: { draftSnapshot?: NewSessionDraftState; closeDraft?: boolean }
-  ) => Promise<Session | null>;
-  deleteSession: (id: string, options?: DeleteSessionOptions) => Promise<boolean>;
-  deleteSessions: (
-    ids: string[],
-    options?: DeleteSessionsOptions
-  ) => Promise<{ deletedIds: string[]; failedIds: string[] }>;
+  createSession: (fields?: NewSessionFields) => Promise<Session | null>;
+  deleteSession: (id: string) => Promise<boolean>;
+  deleteSessions: (ids: string[]) => Promise<{ deletedIds: string[]; failedIds: string[] }>;
   archiveSession: (id: string) => Promise<boolean>;
-  archiveSessions: (
-    ids: string[],
-    options?: ArchiveSessionsOptions
-  ) => Promise<{ archivedIds: string[]; failedIds: string[] }>;
+  archiveSessions: (ids: string[]) => Promise<{ archivedIds: string[]; failedIds: string[] }>;
   unarchiveSession: (id: string) => Promise<boolean>;
-  unarchiveSessions: (
-    ids: string[],
-    options?: UnarchiveSessionsOptions
-  ) => Promise<{ restoredIds: string[]; failedIds: string[] }>;
+  unarchiveSessions: (ids: string[]) => Promise<{ restoredIds: string[]; failedIds: string[] }>;
   updateSessionTitle: (sessionId: string, title: string) => Promise<void>;
-  shareSession: (sessionId: string) => Promise<Session | null>;
-  unshareSession: (sessionId: string) => Promise<Session | null>;
-  revertToMessage: (
-    sessionId: string,
-    messageId: string,
-    options?: { skipRedoPush?: boolean }
-  ) => Promise<void>;
+  revertToMessage: (sessionId: string, messageId: string) => Promise<void>;
   restoreToMessage: (sessionId: string, messageId: string) => Promise<void>;
   forkFromMessage: (sessionId: string, messageId: string) => Promise<void>;
   handleSlashUndo: (sessionId: string) => Promise<void>;
   handleSlashRedo: (sessionId: string) => Promise<void>;
 
-  // Data access helpers (read from sync)
-  getSessionsByDirectory: (directory: string) => Session[];
+  /** The folder that owns the session, or null when it is not known. */
   getDirectoryForSession: (sessionId: string) => string | null;
-  setSessionDirectory: (sessionId: string, directory: string | null) => void;
-  /**
-   * Replace a guessed selection directory with the authoritative one once sync
-   * has indexed the session. Safe to call at any time: it only ever promotes a
-   * guess, never overrides a confirmed selection.
-   */
-  adoptAuthoritativeSessionDirectory: (sessionId?: string) => void;
 };

@@ -1,939 +1,351 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
-import { Input } from '@/components/ui/input';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui';
-import { openExternalUrl } from '@/lib/url';
-import type {
-  GitHubAPI,
-  GitHubChecksResult,
-  GitHubErrorBody,
-  GitHubIssueComment,
-  GitHubPullRequestAction,
-  GitHubPullRequestDetail,
-  GitHubPullRequestDetailResult,
-  GitHubPullRequestFilesResult,
-  GitHubPullRequestSummary,
-  GitHubReview,
-  GitHubReviewThread,
-} from '@/lib/api/types';
-import {
-  GitHubAvatar,
-  GitHubBotCommentGroup,
-  GitHubChecksGlyph,
-  GitHubCollapsibleBody,
-  GitHubCommentOrderToggle,
-  GitHubDetailHeader,
-  GitHubDetailScaffold,
-  GitHubDetailSkeleton,
-  GitHubDiffStat,
-  GitHubLabelChip,
-  GitHubMetaRow,
-  GitHubSection,
-  GitHubStatePill,
-  GitHubThreadComment,
-  formatGitHubRelativeTime,
-  gitHubStateTintClass,
-  useCopyGitHubLink,
-  useHeaderRepoName,
-} from '../GitHubDetailScaffold';
-import { GitHubConfirmActionButton } from '../GitHubConfirmActionButton';
-import { isBotLogin } from '../githubBody';
-import { refreshWorktreeTopology } from '../agent/refreshWorktreeTopology';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { GitHubUnavailableState, toUnavailableInfo } from '../GitHubUnavailableState';
-import { useUIStore } from '@/stores/useUIStore';
-import { useGitHubPullRequestsStore, readMergeMethod, type PullMergeMethod } from '@/stores/useGitHubPullRequestsStore';
-import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
-import { usePendingReviewCount } from '@/stores/github/useGitHubPendingReviewStore';
-import { PullFilesTab } from './PullFilesTab';
-import { PullChecksTab } from './PullChecksTab';
-import { SectionError } from '../GitHubListPrimitives';
-import { PullCommentForm, PullReviewControl } from './PullComposer';
+import type { GitHubAPI, GitHubPullRequestAction, GitHubPullRequestDetail, GitHubReviewThread } from '@/lib/api/types';
+import { openExternalUrl } from '@/lib/url';
+import { usePendingReview } from '@/stores/github/useGitHubPendingReviewStore';
 import {
+  findPullSeed,
+  readMergeMethod,
+  useGitHubPullRequestsStore,
+  usePullChecksEntry,
+  usePullCommentsEntry,
+  usePullDetailEntry,
+  usePullFilesEntry,
+} from '@/stores/useGitHubPullRequestsStore';
+import { useGitStore } from '@/stores/useGitStore';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import { GitHubChecksGlyph, GitHubDiffStat, GitHubMetaRow } from '../GitHubDetailScaffold';
+import {
+  GitHubActionButton,
+  GitHubCommentComposer,
+  GitHubComments,
+  GitHubConfirmButton,
+  GitHubDescription,
+  GitHubDetailPage,
+  GitHubLabels,
+  GitHubMoreMenu,
+  GitHubPeople,
+  GitHubSplitAction,
+  GitHubTitleEditor,
+  gitHubErrorText,
+} from '../GitHubDetailParts';
+import { refreshWorktreeTopology } from '../agent/refreshWorktreeTopology';
+import { gate, gateComment, needsPushOrAuthor, viewerAccess } from '../githubPermissions';
+import { PullChecksTab } from './PullChecksTab';
+import { PullReviewControl } from './PullComposer';
+import { PullFilesTab } from './PullFilesTab';
+import {
+  PULL_ACTION_COPY,
   PULL_MERGE_METHODS,
-  describeBranchStatus,
   gatePullAction,
-  gatePullEdit,
-  isAuthorLogin,
-  pullActionConfirmCopy,
-  type ViewerAccess,
 } from './pullLogic';
+import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
 
-type PullHeaderSource = Pick<
-  GitHubPullRequestSummary,
-  'author' | 'updatedAt' | 'draft' | 'base' | 'head' | 'additions' | 'deletions'
->;
+const NO_THREADS: GitHubReviewThread[] = [];
 
-/** `author · updated 3h ago` line, shared by the seeded and loaded header. */
-const PullHeaderMeta: React.FC<{ pr: PullHeaderSource }> = ({ pr }) => (
-  <>
-    <span className="inline-flex items-center gap-1">
-      <GitHubAvatar login={pr.author?.login} avatarUrl={pr.author?.avatarUrl} size="xs" />
-      {pr.author?.login ?? 'ghost'}
-    </span>
-    {pr.updatedAt ? ` · updated ${formatGitHubRelativeTime(pr.updatedAt)}` : ''}
-    {pr.draft ? ' · Draft' : ''}
-  </>
-);
-
-/** `base ← head` + files count + colored diff stat. A null count is unknown and hidden. */
-const PullHeaderBranches: React.FC<{ pr: PullHeaderSource; filesCount: number | null }> = ({ pr, filesCount }) => (
-  <>
-    <code className="shrink-0 truncate" title={pr.base}>{pr.base}</code>
-    <span className="shrink-0" aria-label="receives changes from">←</span>
-    <code className="min-w-0 flex-1 truncate" title={pr.head}>{pr.head}</code>
-    {typeof filesCount === 'number' ? (
-      <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-        <Icon name="file-code" className="size-3 shrink-0" aria-hidden="true" />
-        {filesCount} {filesCount === 1 ? 'file' : 'files'}
-      </span>
-    ) : null}
-    <GitHubDiffStat additions={pr.additions} deletions={pr.deletions} />
-  </>
-);
-
-
-/**
- * Visible action row below the header (wraps on narrow widths): split merge
- * button with a merge-method radio menu, Ready for review / Convert to
- * draft, Close / Reopen, Check out, Ask agent,
- * Review on GitHub, and a trailing overflow menu for the quieter items.
- * (Update branch lives in the branch-status strip below this row.)
- * Every gated action carries its disabled reason via `title`.
- */
-const PullActionBar: React.FC<{
-  directory: string;
-  repo: string;
-  number: number;
-  github: GitHubAPI;
-  pr: GitHubPullRequestDetail;
-  access: ViewerAccess;
-  acting: boolean;
-  mergeMethod: PullMergeMethod;
-  onMergeMethodChange: (method: PullMergeMethod) => void;
-  onRun: (action: GitHubPullRequestAction) => void;
-  checkingOut: boolean;
-  onCheckout: (mode: 'worktree' | 'current') => void;
-  onCopyLink: () => void;
-  askSending: boolean;
-  onAskAgent: () => void;
-}> = ({
-  repo,
-  pr,
-  access,
-  acting,
-  mergeMethod,
-  onMergeMethodChange,
-  onRun,
-  checkingOut,
-  onCheckout,
-  onCopyLink,
-  askSending,
-  onAskAgent,
-}) => {
-  const setMergeMethod = useGitHubPullRequestsStore((state) => state.setMergeMethod);
-  const isOpen = pr.state === 'open';
-  // The persisted method may be disallowed for this repo; fall back to the
-  // first allowed one so the user can still merge another way.
-  const allowedMergeMethods = PULL_MERGE_METHODS.filter((option) => gatePullAction(option.id, pr, access).allowed);
-  const effectiveMergeMethod = allowedMergeMethods.some((option) => option.id === mergeMethod)
-    ? mergeMethod
-    : (allowedMergeMethods[0]?.id ?? mergeMethod);
-  const mergeGate = gatePullAction(effectiveMergeMethod, pr, access);
-  const readyGate = gatePullAction('ready', pr, access);
-  const draftGate = gatePullAction('draft', pr, access);
-  const closeGate = gatePullAction('close', pr, access);
-  const reopenGate = gatePullAction('reopen', pr, access);
-  const selectedMerge = PULL_MERGE_METHODS.find((option) => option.id === effectiveMergeMethod) ?? PULL_MERGE_METHODS[0];
-  // The options trigger stays usable while any method is allowed.
-  const mergeMenuDisabled = allowedMergeMethods.length === 0 || acting;
-
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 px-3 pt-1 pb-2" aria-label="Pull request actions">
-      {isOpen && !pr.draft ? (
-        <span role="group" aria-label="Merge pull request" className="inline-flex shrink-0 items-center gap-1">
-          <GitHubConfirmActionButton
-            copy={pullActionConfirmCopy(effectiveMergeMethod, pr.base, pr.head)}
-            busy={acting}
-            disabled={!mergeGate.allowed}
-            disabledReason={mergeGate.reason ?? `Merge via ${selectedMerge.label}`}
-            label={effectiveMergeMethod === 'merge' ? 'Merge pull request' : selectedMerge.label}
-            icon={<Icon name="git-merge" className="size-3.5" aria-hidden="true" />}
-            onConfirm={() => onRun(effectiveMergeMethod)}
-          />
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="default"
-                size="xs"
-                className="shrink-0 px-1.5"
-                title="Merge options"
-                aria-label="Merge options"
-                disabled={mergeMenuDisabled}
-              >
-                <Icon name="arrow-down-s" className="size-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-72">
-              <DropdownMenuRadioGroup
-                value={effectiveMergeMethod}
-                onValueChange={(value) => {
-                  const method = value as PullMergeMethod;
-                  onMergeMethodChange(method);
-                  setMergeMethod(repo, method);
-                }}
-              >
-                {PULL_MERGE_METHODS.map((option) => {
-                  const gate = gatePullAction(option.id, pr, access);
-                  return (
-                    <DropdownMenuRadioItem key={option.id} value={option.id} disabled={!gate.allowed} title={gate.reason ?? option.description}>
-                      <span className="flex min-w-0 flex-col">
-                        <span className="truncate">{option.label}</span>
-                        <span className="truncate typography-micro text-muted-foreground">{option.description}</span>
-                      </span>
-                    </DropdownMenuRadioItem>
-                  );
-                })}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </span>
-      ) : null}
-      {isOpen && pr.draft ? (
-        <GitHubConfirmActionButton
-          copy={pullActionConfirmCopy('ready', pr.base, pr.head)}
-          busy={acting}
-          disabled={!readyGate.allowed}
-          disabledReason={readyGate.reason ?? 'Ready for review'}
-          label="Ready for review"
-          icon={<Icon name="git-pull-request" className="size-3.5" aria-hidden="true" />}
-          onConfirm={() => onRun('ready')}
-        />
-      ) : null}
-      {isOpen && !pr.draft ? (
-        <GitHubConfirmActionButton
-          copy={pullActionConfirmCopy('draft', pr.base, pr.head)}
-          busy={acting}
-          variant="outline"
-          disabled={!draftGate.allowed}
-          disabledReason={draftGate.reason ?? 'Convert to draft'}
-          label="Convert to draft"
-          icon={<Icon name="pencil" className="size-3.5" aria-hidden="true" />}
-          onConfirm={() => onRun('draft')}
-        />
-      ) : null}
-      {isOpen ? (
-        <GitHubConfirmActionButton
-          copy={pullActionConfirmCopy('close', pr.base, pr.head)}
-          busy={acting}
-          destructive
-          variant="outline"
-          disabled={!closeGate.allowed}
-          disabledReason={closeGate.reason ?? 'Close pull request'}
-          label="Close"
-          icon={<Icon name="close" className="size-3.5" aria-hidden="true" />}
-          onConfirm={() => onRun('close')}
-        />
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="shrink-0"
-          onClick={() => onRun('reopen')}
-          disabled={!reopenGate.allowed || acting}
-          title={reopenGate.reason ?? 'Reopen pull request'}
-          aria-label="Reopen pull request"
-        >
-          <Icon name="history" className="size-3.5" aria-hidden="true" />
-          Reopen
-        </Button>
-      )}
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        className="shrink-0"
-        onClick={() => onCheckout('worktree')}
-        disabled={checkingOut}
-        title="Check out in a new worktree"
-        aria-label="Check out in a new worktree"
-      >
-        <Icon name="git-branch" className="size-3.5" aria-hidden="true" />
-        {checkingOut ? 'Checking out…' : 'Check out'}
-      </Button>
-      <GitHubConfirmActionButton
-        copy={{
-          title: 'Check out this branch here?',
-          detail: 'This switches your current checkout to the PR branch. Uncommitted work may be disrupted.',
-          confirm: 'Check out here',
-          progress: 'Checking out…',
-        }}
-        busy={checkingOut}
-        variant="outline"
-        label="Check out here"
-        icon={<Icon name="git-branch" className="size-3.5" aria-hidden="true" />}
-        onConfirm={() => onCheckout('current')}
-      />
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        className="shrink-0"
-        onClick={onAskAgent}
-        disabled={askSending}
-        title="Send pull request context to the agent composer"
-        aria-label="Ask agent about this pull request"
-      >
-        <Icon name="send-plane-2" className="size-3.5" aria-hidden="true" />
-        {askSending ? 'Asking…' : 'Ask agent'}
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        className="shrink-0"
-        onClick={() => void openExternalUrl(pr.url)}
-        title="Review on GitHub"
-        aria-label="Review on GitHub"
-      >
-        <Icon name="external-link" className="size-3.5" aria-hidden="true" />
-        Review on GitHub
-      </Button>
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="xs" className="shrink-0 px-1.5" aria-label="More pull request actions" title="More pull request actions">
-            <Icon name="more-2" className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-60">
-          <DropdownMenuItem onClick={() => void openExternalUrl(pr.url)}>
-            <Icon name="external-link" className="size-3.5" />
-            Open on GitHub
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={onCopyLink}>
-            <Icon name="file-copy" className="size-3.5" />
-            Copy link
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => onCheckout('worktree')} disabled={checkingOut}>
-            <Icon name="git-branch" className="size-3.5" />
-            Check out in new worktree
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  );
+const CHECKOUT_HERE = {
+  title: 'Check out this branch here?',
+  detail: "This switches your current checkout to the pull request's branch.",
+  confirm: 'Check out here',
+  progress: 'Checking out…',
 };
 
-/**
- * Inline branch-status strip below the action row (never in the title
- * block): `behind` offers the update-branch confirm action, `dirty`
- * (merge conflicts) offers a Resolve on GitHub link instead. Wraps cleanly
- * at narrow widths via `flex-wrap`.
- */
-const BranchStatusStrip: React.FC<{
-  pr: GitHubPullRequestDetail;
-  access: ViewerAccess;
-  acting: boolean;
-  onRun: (action: GitHubPullRequestAction) => void;
-}> = ({ pr, access, acting, onRun }) => {
-  const status = describeBranchStatus(pr);
-  if (!status) return null;
-  const updateGate = gatePullAction('update-branch', pr, access);
-  // Tinted surface with normal text: `--status-*-foreground` is the ink for
-  // a solid status fill and turns near-black on the tinted background in many
-  // themes. The status color marks only the icon.
-  const toneClass =
-    status.tone === 'error'
-      ? 'border-[var(--status-error-border)] bg-[var(--status-error-background)] text-foreground'
-      : 'border-[var(--status-warning-border)] bg-[var(--status-warning-background)] text-foreground';
-  const iconClass = status.tone === 'error' ? 'text-[var(--status-error)]' : 'text-[var(--status-warning)]';
+/** What GitHub says about an open pull request's branch that the reader should know. */
+const BRANCH_PROBLEMS = {
+  behind: {
+    tone: 'warning',
+    icon: 'error-warning',
+    title: 'This branch is out of date with',
+    detail: 'Merge the latest changes from the base branch into this branch.',
+  },
+  dirty: {
+    tone: 'error',
+    icon: 'alert',
+    title: 'This branch has conflicts with',
+    detail: 'Resolve conflicts locally or on GitHub before merging.',
+  },
+} as const;
+
+/** What stops the branch from merging, with the way out. The colour marks only the icon. */
+const BranchStatusStrip: React.FC<{ pr: GitHubPullRequestDetail; updateButton: React.ReactNode }> = ({ pr, updateButton }) => {
+  const state = pr.mergeableState;
+  if (pr.state !== 'open' || (state !== 'behind' && state !== 'dirty')) return null;
+  const { tone, icon, title, detail } = BRANCH_PROBLEMS[state];
   return (
     <div
-      className={`mx-3 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md border px-2.5 py-2 ${toneClass}`}
+      className="mx-3 mb-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md border px-2.5 py-2 text-foreground"
+      style={{ borderColor: `var(--status-${tone}-border)`, backgroundColor: `var(--status-${tone}-background)` }}
       role="status"
     >
-      <Icon name={status.icon} className={`size-4 shrink-0 ${iconClass}`} aria-hidden="true" />
+      <Icon name={icon} className="size-4 shrink-0" style={{ color: `var(--status-${tone})` }} aria-hidden="true" />
       <p className="min-w-0 flex-1 basis-48">
-        <span className="typography-ui-label font-medium">
-          {status.title} <code className="font-mono">{pr.base}</code>
-        </span>
-        <span className="block typography-micro text-muted-foreground">{status.detail}</span>
+        <span className="typography-ui-label font-medium">{title} <code className="font-mono">{pr.base}</code></span>
+        <span className="block typography-micro text-muted-foreground">{detail}</span>
       </p>
-      {status.canUpdate ? (
-        <GitHubConfirmActionButton
-          copy={pullActionConfirmCopy('update-branch', pr.base, pr.head)}
-          busy={acting}
-          variant="outline"
-          disabled={!updateGate.allowed}
-          disabledReason={updateGate.reason ?? 'Update branch'}
-          label="Update branch"
-          icon={<Icon name="refresh" className="size-3.5" aria-hidden="true" />}
-          onConfirm={() => onRun('update-branch')}
-        />
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="shrink-0"
-          onClick={() => void openExternalUrl(pr.url)}
-          title="Resolve conflicts on GitHub"
-          aria-label="Resolve conflicts on GitHub"
-        >
-          <Icon name="external-link" className="size-3.5" aria-hidden="true" />
-          Resolve on GitHub
-        </Button>
+      {state === 'behind' ? updateButton : (
+        <GitHubActionButton icon="external-link" label="Resolve on GitHub" onClick={() => void openExternalUrl(pr.url)} />
       )}
     </div>
   );
 };
 
+/**
+ * One pull request: summary with description and comments, its files with
+ * review, and its checks. Each part reads on its own, so one that fails says so
+ * and leaves the rest. Actions the viewer may not take are disabled and say why.
+ */
 export const PullDetail: React.FC<{
   directory: string;
   repo: string;
   number: number;
   github: GitHubAPI;
-  detail: GitHubPullRequestDetailResult | null;
-  detailError: GitHubErrorBody | null;
-  detailStale: boolean;
-  files: GitHubPullRequestFilesResult | null;
-  filesError: GitHubErrorBody | null;
-  filesLoading: boolean;
-  filesHasMore: boolean;
-  onLoadMoreFiles: () => void;
-  checks: GitHubChecksResult | null;
-  checksError: GitHubErrorBody | null;
-  checksLoading: boolean;
-  reviews: GitHubReview[];
-  threads: GitHubReviewThread[];
-  comments: GitHubIssueComment[];
-  commentsError: GitHubErrorBody | null;
-  commentsLoading: boolean;
-  commentsHasMore: boolean;
-  onLoadMoreComments: () => void;
-  onRetryComments: () => void;
-  onBack: () => void;
-  onRetryDetail: () => void;
-  onRetryFiles: () => void;
-  onRetryChecks: () => void;
-  onOpenFilesAtLine?: (path: string, line: number) => void;
-  /** Mobile v1: omit the Files tab (and its inline review). */
-  hideFilesTab?: boolean;
-  /** List row for this PR, if loaded: renders the header while the detail read is in flight. */
-  seed?: GitHubPullRequestSummary | null;
-}> = (props) => {
-  const { directory, repo, number, github, detail } = props;
-  const performAction = useGitHubPullRequestsStore((state) => state.performAction);
-  const updateTitleBody = useGitHubPullRequestsStore((state) => state.updateTitleBody);
-  const checkout = useGitHubPullRequestsStore((state) => state.checkout);
-  const [tab, setTab] = React.useState<'summary' | 'files' | 'checks'>('summary');
-  const [acting, setActing] = React.useState(false);
-  const [mergeMethod, setMergeMethod] = React.useState<PullMergeMethod>(() => readMergeMethod(repo) ?? 'merge');
+  /** Phones leave out the Code tab, so the review button moves to the comments. */
+  hideFilesTab: boolean;
+}> = ({ directory, repo, number, github, hideFilesTab }) => {
+  const store = useGitHubPullRequestsStore.getState;
+  const entry = usePullDetailEntry(repo, number);
+  const comments = usePullCommentsEntry(repo, number);
+  const files = usePullFilesEntry(repo, number);
+  const checks = usePullChecksEntry(repo, number)?.data?.summary ?? null;
+  const acting = useGitHubPullRequestsStore((state) => state.actingActions[`${repo}#${number}`] ?? false);
+  const pendingReviewCount = usePendingReview(repo, number, 'comments').length;
+  const gitApi = useRuntimeAPIs().git;
+  const { send, isSending } = useSendGitHubContextToComposer({ directory, repo, number, github });
+  const [tab, setTab] = React.useState('summary');
+  const [mergeChoice, setMergeChoice] = React.useState(() => readMergeMethod(repo) ?? 'merge');
   const [editingTitle, setEditingTitle] = React.useState(false);
-  const [titleDraft, setTitleDraft] = React.useState('');
-  const [editingBody, setEditingBody] = React.useState(false);
-  const [bodyDraft, setBodyDraft] = React.useState('');
-  const [commentOrder, setCommentOrder] = React.useState<'newest' | 'oldest'>('newest');
-  const [commentsPage, setCommentsPage] = React.useState(1);
   const [checkingOut, setCheckingOut] = React.useState(false);
-  const [checkoutResult, setCheckoutResult] = React.useState<{ path: string | null; branch: string } | null>(null);
-  const pendingReviewCount = usePendingReviewCount(repo, number);
-  const { send, sendingKey } = useSendGitHubContextToComposer();
-  const headerRepoName = useHeaderRepoName(directory, repo);
-
-  const pr: GitHubPullRequestDetail | null = detail?.pr ?? null;
-  const sectionErrors = detail?.sectionErrors ?? null;
-  // Permission gating: server capabilities plus the author exception (GitHub
-  // lets authors edit/close/reopen their own PRs). On fallback every action
-  // stays enabled and the single attempt reports the server error.
-  const access: ViewerAccess = React.useMemo(
-    () => ({
-      capabilities: detail?.capabilities ?? null,
-      isAuthor: isAuthorLogin(pr?.author?.login, detail?.viewerLogin),
-      permissionFallback: detail?.viewerPermission?.fallback === true,
-    }),
-    [detail?.capabilities, detail?.viewerLogin, detail?.viewerPermission?.fallback, pr?.author?.login],
-  );
-  const editGate = gatePullEdit(pr, access);
+  const [checkedOut, setCheckedOut] = React.useState<{ path: string | null; branch: string } | null>(null);
 
   React.useEffect(() => {
-    setTab('summary');
-    setEditingTitle(false);
-    setEditingBody(false);
-    setCommentsPage(1);
-    setCheckoutResult(null);
-  }, [repo, number]);
+    void store().ensureDetail(directory, repo, number, github);
+    void store().ensureComments(directory, repo, number, github);
+    void store().ensureChecks(directory, repo, number, github);
+    if (!hideFilesTab) void store().ensureFiles(directory, repo, number, github);
+  }, [store, directory, repo, number, github, hideFilesTab]);
 
-  const runAction = React.useCallback(
-    async (action: GitHubPullRequestAction) => {
-      setActing(true);
-      try {
-        const result = await performAction(directory, repo, number, action, github);
-        if (!result.ok) {
-          toast.error(result.error?.kind === 'failed' ? result.error.message : 'Action failed');
-          return;
-        }
-        if (action === 'close') toast.success('Pull request closed');
-        else if (action === 'reopen') toast.success('Pull request reopened');
-        else if (action === 'update-branch') toast.success('Branch update requested');
-        else if (action === 'ready') toast.success('Marked as ready for review');
-        else if (action === 'draft') toast.success('Converted to draft');
-        else toast.success('Pull request merged');
-      } finally {
-        setActing(false);
-      }
-    },
-    [directory, repo, number, github, performAction],
+  const detail = entry?.data?.detail ?? null;
+  const pr = detail?.pr ?? null;
+  const item = pr ?? findPullSeed(repo, number);
+  const access = React.useMemo(() => viewerAccess(detail, detail?.pr?.author?.login), [detail]);
+  const editGate = gate(needsPushOrAuthor(access, 'edit'));
+  const filesCount = files?.data?.files.length ?? item?.changedFiles ?? null;
+
+  const refresh = () => void store().refreshDetail(directory, repo, number, github);
+  const perform = (action: GitHubPullRequestAction) => store().performAction(directory, repo, number, action, github);
+  const update = (patch: { title?: string; body?: string }) => store().updateTitleBody(directory, repo, number, patch, github);
+
+  const actionButton = (
+    action: GitHubPullRequestAction,
+    icon: React.ComponentProps<typeof GitHubConfirmButton>['icon'],
+    label: string,
+    look: { destructive?: boolean; variant?: 'default' } = {},
+  ) => (
+    <GitHubConfirmButton
+      icon={icon}
+      label={label}
+      copy={{ ...PULL_ACTION_COPY[action], detail: PULL_ACTION_COPY[action].detail(item?.head ?? '', item?.base ?? '') }}
+      busy={acting}
+      gate={gatePullAction(action, pr, access)}
+      {...look}
+      onConfirm={async () => {
+        const result = await perform(action);
+        if (result.ok) toast.success(PULL_ACTION_COPY[action].done);
+        else toast.error(gitHubErrorText(result, 'Action failed'));
+      }}
+    />
   );
 
-  const handleAskAgent = React.useCallback(() => {
-    void send({
-      key: `pr-${number}-ask`,
-      kind: 'pr',
-      directory,
-      repo,
-      number,
-      contextType: 'pr',
-    });
-  }, [send, directory, repo, number]);
-
-  const handleSaveTitle = React.useCallback(async () => {
-    if (!titleDraft.trim()) {
-      toast.error('Enter a title');
+  const checkout = async (mode: 'worktree' | 'current') => {
+    if (mode === 'current' && useGitStore.getState().directories.get(directory)?.status?.isClean === false) {
+      toast.error('Commit or stash your changes first, or use Check out for a new worktree.');
       return;
-    }
-    const result = await updateTitleBody(directory, repo, number, { title: titleDraft.trim() }, github);
-    if (!result.ok) toast.error(result.error?.kind === 'failed' ? result.error.message : 'Failed to update title');
-    else {
-      toast.success('Title updated');
-      setEditingTitle(false);
-    }
-  }, [titleDraft, directory, repo, number, github, updateTitleBody]);
-
-  const handleSaveBody = React.useCallback(async () => {
-    const result = await updateTitleBody(directory, repo, number, { body: bodyDraft }, github);
-    if (!result.ok) toast.error(result.error?.kind === 'failed' ? result.error.message : 'Failed to update description');
-    else {
-      toast.success('Description updated');
-      setEditingBody(false);
-    }
-  }, [bodyDraft, directory, repo, number, github, updateTitleBody]);
-
-  const gitApi = useRuntimeAPIs().git;
-  const handleCheckout = React.useCallback(async (mode: 'worktree' | 'current') => {
-    if (mode === 'current') {
-      const gitStatus = await import('@/stores/useGitStore').then((m) => m.useGitStore.getState().directories.get(directory)?.status ?? null).catch(() => null);
-      const dirty = gitStatus && !gitStatus.isClean;
-      if (dirty) {
-        toast.error('Working tree has uncommitted changes. Commit or stash first, or use New worktree.');
-        return;
-      }
-      // Destructive choice is confirmed via the anchored popover on the
-      // action row (no `window.confirm`), so reaching here means confirmed.
     }
     setCheckingOut(true);
     try {
-      const result = await checkout(directory, repo, number, mode, github);
-      if (!result.ok) toast.error(result.error?.kind === 'failed' ? result.error.message : 'Checkout failed');
-      else {
-        // The server created the worktree (or switched the branch); re-list
-        // the project's worktrees so the sidebar shows it immediately.
-        await refreshWorktreeTopology(directory, gitApi);
-        setCheckoutResult({ path: result.path ?? null, branch: result.branch ?? '' });
-        toast.success(mode === 'worktree' ? 'Worktree created' : 'Branch checked out');
-      }
+      const result = await store().checkout(directory, repo, number, mode, github);
+      if (!result.ok) return void toast.error(gitHubErrorText(result, 'Checkout failed'));
+      // The server made the worktree or switched the branch; the sidebar lists it once re-read.
+      await refreshWorktreeTopology(directory, gitApi);
+      setCheckedOut({ path: result.path ?? null, branch: result.branch ?? '' });
+      toast.success(mode === 'worktree' ? 'Worktree created' : 'Branch checked out');
     } finally {
       setCheckingOut(false);
     }
-  }, [directory, repo, number, github, gitApi, checkout]);
+  };
 
-  const handleOpenSessionInWorktree = React.useCallback(() => {
-    if (!checkoutResult?.path) return;
-    void import('@/sync/session-ui-store').then(({ useSessionUIStore }) => {
-      useSessionUIStore.getState().openNewSessionDraft({ directoryOverride: checkoutResult.path });
-      useUIStore.getState().setActiveMainTab('chat');
-    });
-  }, [checkoutResult]);
-
-  const handleCopyLink = useCopyGitHubLink(pr?.url);
-
-  const orderedComments = React.useMemo(() => {
-    const copy = [...props.comments];
-    copy.sort((a, b) => {
-      const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
-      const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
-      return commentOrder === 'newest' ? tb - ta : ta - tb;
-    });
-    return copy;
-  }, [props.comments, commentOrder]);
-
-  const pageSize = 20;
-  const visibleComments = orderedComments.slice(0, commentsPage * pageSize);
-  const humanComments = visibleComments.filter((c) => !isBotLogin(c.author?.login));
-  const botComments = visibleComments.filter((c) => isBotLogin(c.author?.login));
-
-
-  if (props.detailError && !detail) {
-    return (
-      <GitHubDetailScaffold
-        header={
-          <GitHubDetailHeader
-            onBack={props.onBack}
-            backLabel="Back to pull requests"
-            repoName={headerRepoName}
-            number={number}
-            openLabel={`Open pull request #${number} on GitHub`}
-            title={`Pull request #${number}`}
-          />
-        }
-        tabs={[]}
-        activeTab=""
-        onTabChange={() => {}}
-      >
-        <GitHubUnavailableState info={toUnavailableInfo(props.detailError)} onRetry={props.onRetryDetail} />
-      </GitHubDetailScaffold>
-    );
-  }
-
-  if (!pr) {
-    // Detail not read yet: render the header from the list row (when there is
-    // one) and a placeholder body, so opening a PR shows it immediately. The
-    // seed only fills the header; actions, reviewers, and labels wait for the
-    // authoritative detail read.
-    const seed = props.seed && props.seed.number === number ? props.seed : null;
-    return (
-      <GitHubDetailScaffold
-        header={
-          <GitHubDetailHeader
-            onBack={props.onBack}
-            backLabel="Back to pull requests"
-            repoName={headerRepoName}
-            number={number}
-            url={seed?.url ?? null}
-            numberTintClass={seed ? gitHubStateTintClass('pr', seed.state, seed.draft) : undefined}
-            statePill={seed ? <GitHubStatePill kind="pr" state={seed.state} draft={seed.draft} /> : undefined}
-            openLabel={`Open pull request #${number} on GitHub`}
-            title={seed?.title ?? null}
-            meta={seed ? <PullHeaderMeta pr={seed} /> : undefined}
-            branches={seed ? <PullHeaderBranches pr={seed} filesCount={seed.changedFiles ?? null} /> : undefined}
-          />
-        }
-        tabs={[]}
-        activeTab=""
-        onTabChange={() => {}}
-      >
-        {/* No error and no detail yet means the read is still pending. */}
-        <GitHubDetailSkeleton label="Loading pull request" />
-      </GitHubDetailScaffold>
-    );
-  }
-
-  const checksSummary = props.checks?.summary ?? null;
-  const filesCount = props.files?.files.length ?? pr.changedFiles ?? 0;
-  const filesHint =
-    pendingReviewCount > 0 && !props.hideFilesTab
-      ? `${filesCount} · ${pendingReviewCount} pending`
-      : String(filesCount);
+  // The remembered method may not be allowed here; then the first one that is takes its place.
+  const mergeOptions = PULL_MERGE_METHODS.map((option) => ({ ...option, gate: gatePullAction(option.id, pr, access) }));
+  const canMerge = mergeOptions.filter((option) => option.gate.allowed);
+  const merge = canMerge.find((option) => option.id === mergeChoice) ?? canMerge[0]
+    ?? mergeOptions.find((option) => option.id === mergeChoice) ?? mergeOptions[0];
 
   return (
-      <GitHubDetailScaffold
-      header={
+    <GitHubDetailPage
+      kind="pr"
+      directory={directory}
+      repo={repo}
+      number={number}
+      item={item}
+      loaded={pr !== null}
+      error={entry?.error ?? null}
+      stale={entry?.stale ?? false}
+      permissionsUnknown={access.permissionFallback}
+      onRetry={refresh}
+      onBack={() => store().selectPullRequest(directory, null, null)}
+      branches={item ? (
         <>
-          <GitHubDetailHeader
-            onBack={props.onBack}
-            backLabel="Back to pull requests"
-            repoName={headerRepoName}
-            number={pr.number}
-            url={pr.url}
-            numberTintClass={gitHubStateTintClass('pr', pr.state, pr.draft)}
-            statePill={<GitHubStatePill kind="pr" state={pr.state} draft={pr.draft} />}
-            openLabel={`Open pull request #${pr.number} on GitHub`}
-            title={pr.title}
-            onEditTitle={() => {
-              setTitleDraft(pr.title);
-              setEditingTitle(true);
-            }}
-            editTitleLabel="Edit pull request title"
-            editTitleDisabledReason={editGate.allowed ? null : editGate.reason}
-            meta={<PullHeaderMeta pr={pr} />}
-            branches={<PullHeaderBranches pr={pr} filesCount={filesCount} />}
-          />
-          <PullActionBar
-            directory={directory}
-            repo={repo}
-            number={number}
-            github={github}
-            pr={pr}
-            access={access}
-            acting={acting}
-            mergeMethod={mergeMethod}
-            onMergeMethodChange={setMergeMethod}
-            onRun={(action) => void runAction(action)}
-            checkingOut={checkingOut}
-            onCheckout={(mode) => void handleCheckout(mode)}
-            onCopyLink={handleCopyLink}
-            askSending={sendingKey === `pr-${number}-ask`}
-            onAskAgent={handleAskAgent}
-          />
-          <BranchStatusStrip pr={pr} access={access} acting={acting} onRun={(action) => void runAction(action)} />
+          <code className="shrink-0 truncate" title={item.base}>{item.base}</code>
+          <span className="shrink-0" aria-label="receives changes from">←</span>
+          <code className="min-w-0 flex-1 truncate" title={item.head}>{item.head}</code>
+          {filesCount !== null ? (
+            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+              <Icon name="file-code" className="size-3 shrink-0" aria-hidden="true" />
+              {filesCount} {filesCount === 1 ? 'file' : 'files'}
+            </span>
+          ) : null}
+          <GitHubDiffStat additions={item.additions} deletions={item.deletions} />
         </>
-      }
-      tabs={[
+      ) : null}
+      actions={pr ? (
+        <>
+          <div className="flex flex-wrap items-center gap-1.5 px-3 pt-1 pb-2" aria-label="Pull request actions">
+            {pr.state !== 'open' ? actionButton('reopen', 'history', 'Reopen') : (
+              <>
+                {pr.draft ? actionButton('ready', 'git-pull-request', 'Ready for review', { variant: 'default' }) : (
+                  <>
+                    <GitHubSplitAction
+                      label="Merge pull request"
+                      disabled={canMerge.length === 0 || acting}
+                      variant="default"
+                      options={mergeOptions}
+                      value={merge.id}
+                      onChange={(method) => {
+                        setMergeChoice(method);
+                        store().setMergeMethod(repo, method);
+                      }}
+                    >
+                      {actionButton(merge.id, 'git-merge', merge.id === 'merge' ? 'Merge pull request' : merge.label, { variant: 'default' })}
+                    </GitHubSplitAction>
+                    {actionButton('draft', 'pencil', 'Convert to draft')}
+                  </>
+                )}
+                {actionButton('close', 'close', 'Close', { destructive: true })}
+              </>
+            )}
+            <GitHubActionButton icon="git-branch" label={checkingOut ? 'Checking out…' : 'Check out'} title="Check out in a new worktree" disabled={checkingOut} onClick={() => void checkout('worktree')} />
+            <GitHubConfirmButton icon="git-branch" label="Check out here" copy={CHECKOUT_HERE} busy={checkingOut} onConfirm={() => checkout('current')} />
+            <GitHubActionButton
+              icon="send-plane-2"
+              label={isSending ? 'Asking…' : 'Ask agent'}
+              title="Add this pull request to the composer"
+              disabled={isSending}
+              onClick={() => void send('pr')}
+            />
+            <GitHubActionButton icon="external-link" label="Review on GitHub" variant="ghost" onClick={() => void openExternalUrl(pr.url)} />
+            <GitHubMoreMenu kind="pr" url={pr.url} editGate={editGate} onEditTitle={() => setEditingTitle(true)} />
+          </div>
+          <BranchStatusStrip pr={pr} updateButton={actionButton('update-branch', 'refresh', 'Update branch')} />
+        </>
+      ) : null}
+      tabs={pr ? [
         { id: 'summary', label: 'Summary' },
-        ...(props.hideFilesTab ? [] : [{ id: 'files', label: 'Code', hint: filesHint }]),
+        ...(hideFilesTab ? [] : [{ id: 'files', label: 'Code', hint: `${filesCount ?? 0}${pendingReviewCount > 0 ? ` · ${pendingReviewCount} pending` : ''}` }]),
         {
           id: 'checks',
           label: 'Checks',
-          hint: checksSummary ? `${checksSummary.success}/${checksSummary.total}` : undefined,
-          glyph: checksSummary ? <GitHubChecksGlyph state={checksSummary.state} /> : undefined,
+          hint: checks ? `${checks.success}/${checks.total}` : undefined,
+          glyph: checks ? <GitHubChecksGlyph state={checks.state} /> : undefined,
         },
-      ]}
+      ] : []}
       activeTab={tab}
-      onTabChange={(id) => setTab(id as typeof tab)}
+      onTabChange={setTab}
     >
-      <div className="flex flex-col gap-1 px-3 py-2">
-        {props.detailStale ? (
-          <p className="typography-micro text-muted-foreground" role="note">
-            Showing saved details — last refresh failed.{' '}
-            <button type="button" className="underline" onClick={props.onRetryDetail}>
-              Retry
-            </button>
-          </p>
-        ) : null}
-        {access.permissionFallback ? (
-          <p className="typography-micro text-muted-foreground" role="note">
-            Permissions could not be loaded — actions stay enabled and any failure will be shown after you act.
-          </p>
-        ) : null}
-        {editingTitle ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1 py-1">
-            <Input
-              value={titleDraft}
-              onChange={(event) => setTitleDraft(event.target.value)}
-              aria-label="Pull request title"
-              className="h-7"
-            />
-            <Button type="button" variant="default" size="xs" onClick={() => void handleSaveTitle()}>
-              Save
+      {pr && editingTitle ? <GitHubTitleEditor title={pr.title} onSave={(title) => update({ title })} onClose={() => setEditingTitle(false)} /> : null}
+      {checkedOut ? (
+        <p className="flex flex-wrap items-center gap-1.5 typography-micro text-muted-foreground">
+          <Icon name="check" className="size-3.5 shrink-0 text-[var(--status-success)]" />
+          <span>Ready on {checkedOut.branch}{checkedOut.path ? ` at ${checkedOut.path}` : ''}.</span>
+          {checkedOut.path ? (
+            <Button
+              type="button"
+              size="xs"
+              onClick={() => {
+                useSessionUIStore.getState().openNewSessionDraft({ directoryOverride: checkedOut.path });
+              }}
+            >
+              Open session here
             </Button>
-            <Button type="button" variant="ghost" size="xs" onClick={() => setEditingTitle(false)}>
-              Cancel
-            </Button>
+          ) : null}
+          <Button type="button" variant="ghost" size="xs" onClick={() => setCheckedOut(null)} aria-label="Dismiss checkout result">Dismiss</Button>
+        </p>
+      ) : null}
+
+      {pr && tab === 'summary' ? (
+        <>
+          <div className="flex flex-col gap-1.5 py-1">
+            <GitHubMetaRow icon="user" label="Reviewers">
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <GitHubPeople users={pr.requestedReviewers} none="None" />
+                <span className="typography-micro tabular-nums text-muted-foreground">
+                  {pr.reviewSummary.approvals} approvals · {pr.reviewSummary.changesRequested} changes requested · {pr.reviewSummary.commented} commented
+                </span>
+              </span>
+            </GitHubMetaRow>
+            <GitHubMetaRow icon="list-unordered" label="Labels">
+              <span className="flex min-w-0 flex-wrap items-center gap-1"><GitHubLabels labels={pr.labels} /></span>
+            </GitHubMetaRow>
           </div>
-        ) : null}
-        {checkoutResult ? (
-          <p className="flex flex-wrap items-center gap-1.5 typography-micro text-muted-foreground">
-            <Icon name="check" className="size-3.5 shrink-0 text-[var(--status-success)]" />
-            <span>
-              Ready on {checkoutResult.branch}
-              {checkoutResult.path ? ` at ${checkoutResult.path}` : ''}.
-            </span>
-            {checkoutResult.path ? (
-              <Button type="button" variant="default" size="xs" onClick={handleOpenSessionInWorktree}>
-                Open session here
-              </Button>
-            ) : null}
-            <Button type="button" variant="ghost" size="xs" onClick={() => setCheckoutResult(null)} aria-label="Dismiss checkout result">
-              Dismiss
-            </Button>
-          </p>
-        ) : null}
-
-        {tab === 'summary' ? (
-          <>
-            <div className="flex flex-col gap-1.5 py-1">
-              <GitHubMetaRow icon="user" label="Reviewers">
-                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                  {pr.requestedReviewers.length === 0 ? (
-                    <span className="typography-micro text-muted-foreground">None</span>
-                  ) : (
-                    pr.requestedReviewers.map((reviewer) => (
-                      <span key={reviewer.login} className="inline-flex min-w-0 items-center gap-1 typography-micro text-muted-foreground">
-                        <GitHubAvatar login={reviewer.login} avatarUrl={reviewer.avatarUrl} size="xs" />
-                        <span className="truncate">{reviewer.login}</span>
-                      </span>
-                    ))
-                  )}
-                  <span className="typography-micro tabular-nums text-muted-foreground">
-                    {pr.reviewSummary.approvals} approvals · {pr.reviewSummary.changesRequested} changes requested ·{' '}
-                    {pr.reviewSummary.commented} commented
-                  </span>
-                </span>
-              </GitHubMetaRow>
-              <GitHubMetaRow icon="list-unordered" label="Labels">
-                <span className="flex min-w-0 flex-wrap items-center gap-1">
-                  {pr.labels.length === 0 ? (
-                    <span className="typography-micro text-muted-foreground">None</span>
-                  ) : (
-                    pr.labels.map((label) => (
-                      <GitHubLabelChip key={label.name} name={label.name} color={label.color} />
-                    ))
-                  )}
-                </span>
-              </GitHubMetaRow>
-            </div>
-
-            <GitHubSection
-              id={`pr-${number}-description`}
-              title="Description"
-              action={
-                !editingBody ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setBodyDraft(pr.body ?? '');
-                      setEditingBody(true);
-                    }}
-                    aria-label="Edit description"
-                    title={editGate.reason ?? 'Edit description'}
-                    disabled={!editGate.allowed}
-                  >
-                    Edit
-                  </Button>
-                ) : undefined
-              }
-            >
-              {editingBody ? (
-                <div className="flex flex-col gap-1.5">
-                  <textarea
-                    value={bodyDraft}
-                    onChange={(event) => setBodyDraft(event.target.value)}
-                    rows={6}
-                    aria-label="Pull request description"
-                    className="min-h-24 w-full rounded-md border border-border bg-[var(--surface-elevated)] p-2 typography-ui text-foreground"
-                  />
-                  <div className="flex gap-1.5">
-                    <Button type="button" variant="default" size="sm" onClick={() => void handleSaveBody()}>
-                      Save
-                    </Button>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setEditingBody(false)}>
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <GitHubCollapsibleBody markdown={pr.body ?? ''} html={pr.bodyHtml ?? null} fallbackUrl={pr.url} label="pull request description" />
-                  {!pr.body?.trim() ? (
-                    <p className="typography-micro text-muted-foreground">No description provided.</p>
-                  ) : null}
-                </>
-              )}
-            </GitHubSection>
-
-            <GitHubSection
-              id={`pr-${number}-comments`}
-              title={`Comments${orderedComments.length ? ` (${orderedComments.length})` : ''}`}
-              action={
-                <span className="inline-flex shrink-0 items-center gap-1">
-                  {props.hideFilesTab ? (
-                    <PullReviewControl
-                      directory={directory}
-                      repo={repo}
-                      number={number}
-                      github={github}
-                      access={access}
-                      size="xs"
-                      onReviewSubmitted={props.onRetryDetail}
-                    />
-                  ) : null}
-                  <GitHubCommentOrderToggle order={commentOrder} onToggle={() => setCommentOrder(commentOrder === 'newest' ? 'oldest' : 'newest')} />
-                </span>
-              }
-            >
-              <div className="flex flex-col gap-2">
-                <SectionError error={props.commentsError} onRetry={props.onRetryComments} label="Comments" />
-                {humanComments.map((comment) => (
-                  <GitHubThreadComment key={comment.id} comment={comment} />
-                ))}
-                <GitHubBotCommentGroup comments={botComments} />
-                {props.commentsLoading && orderedComments.length === 0 && !props.commentsError ? (
-                  <p className="typography-micro text-muted-foreground">Loading comments…</p>
-                ) : null}
-                {orderedComments.length === 0 && !props.commentsLoading && !props.commentsError ? (
-                  <p className="typography-micro text-muted-foreground">No comments yet.</p>
-                ) : null}
-                {orderedComments.length > visibleComments.length ? (
-                  <div>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setCommentsPage(commentsPage + 1)}>
-                      Show older comments
-                    </Button>
-                  </div>
-                ) : props.commentsHasMore ? (
-                  <div>
-                    <Button type="button" variant="outline" size="sm" onClick={props.onLoadMoreComments} disabled={props.commentsLoading}>
-                      {props.commentsLoading ? 'Loading…' : 'Load older comments'}
-                    </Button>
-                  </div>
-                ) : null}
-                <PullCommentForm
-                  directory={directory}
-                  repo={repo}
-                  number={number}
-                  github={github}
-                  pr={pr}
-                  access={access}
-                  onCommented={() => {
-                    props.onRetryComments();
-                    props.onRetryDetail();
-                  }}
-                />
-              </div>
-            </GitHubSection>
-          </>
-        ) : null}
-
-        {tab === 'files' && !props.hideFilesTab ? (
-          <PullFilesTab
-            key={`${repo}#${number}`}
-            files={props.files}
-            filesLoading={props.filesLoading}
-            filesError={props.filesError}
-            filesHasMore={props.filesHasMore}
-            onLoadMoreFiles={props.onLoadMoreFiles}
-            onRetryFiles={props.onRetryFiles}
-            threads={props.threads}
-            threadsError={sectionErrors?.threads ?? null}
-            onRetryDetail={props.onRetryDetail}
-            directory={directory}
-            repo={repo}
-            number={number}
-            github={github}
-            access={access}
-            headSha={pr.headSha ?? null}
-            onReviewSubmitted={props.onRetryDetail}
+          <GitHubDescription
+            id={`pr-${number}-description`}
+            body={pr.body ?? ''}
+            html={pr.bodyHtml ?? null}
+            url={pr.url}
+            gate={editGate}
+            onSave={(body) => update({ body })}
           />
-        ) : null}
-
-        {tab === 'checks' ? (
-          <PullChecksTab
-            directory={directory}
-            repo={repo}
-            number={number}
-            github={github}
-            checks={props.checks}
-            checksError={props.checksError}
-            checksLoading={props.checksLoading}
-            onRetryChecks={props.onRetryChecks}
-            onOpenFilesAtLine={props.onOpenFilesAtLine}
-          />
-        ) : null}
-      </div>
-      </GitHubDetailScaffold>
+          <GitHubComments
+            id={`pr-${number}-comments`}
+            comments={comments?.data?.comments ?? []}
+            loading={comments?.isLoading ?? false}
+            error={comments?.error ?? null}
+            hasMore={comments?.data?.nextCursor != null}
+            onLoadMore={() => void store().loadMoreComments(directory, repo, number, github)}
+            onRetry={() => void store().refreshComments(directory, repo, number, github)}
+            action={hideFilesTab ? <PullReviewControl directory={directory} repo={repo} number={number} github={github} access={access} /> : null}
+          >
+            <GitHubCommentComposer
+              kind="pr"
+              repo={repo}
+              number={number}
+              gate={gateComment(access)}
+              followUp={pr.state === 'merged' ? null : {
+                kind: pr.state === 'open' ? 'close' : 'reopen',
+                gate: gatePullAction(pr.state === 'open' ? 'close' : 'reopen', pr, access),
+                run: () => perform(pr.state === 'open' ? 'close' : 'reopen'),
+              }}
+              onPost={(body) => store().addComment(directory, repo, number, body, github)}
+            />
+          </GitHubComments>
+        </>
+      ) : null}
+      {pr && tab === 'files' ? (
+        <PullFilesTab
+          threads={detail?.threads ?? NO_THREADS}
+          threadsError={detail?.sectionErrors?.threads ?? null}
+          onRetryDetail={refresh}
+          directory={directory}
+          repo={repo}
+          number={number}
+          github={github}
+          access={access}
+          headSha={pr.headSha ?? null}
+        />
+      ) : null}
+      {pr && tab === 'checks' ? <PullChecksTab directory={directory} repo={repo} number={number} github={github} /> : null}
+    </GitHubDetailPage>
   );
 };

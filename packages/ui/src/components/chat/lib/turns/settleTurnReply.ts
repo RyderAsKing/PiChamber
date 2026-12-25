@@ -20,12 +20,6 @@ export const settleTurnReply = (turn: TurnRecord): TurnRecord => {
         ...turn,
         foldedReplyPartId: undefined,
         activityParts: turn.activityParts.filter((activity) => activity.id !== replyPartId),
-        activitySegments: turn.activitySegments
-            .map((segment) => ({
-                ...segment,
-                parts: segment.parts.filter((activity) => activity.id !== replyPartId),
-            }))
-            .filter((segment) => segment.parts.length > 0),
         revealedPartIds,
     };
 };

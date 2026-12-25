@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The mode extensions see by default: PiChamber hosts `ctx.ui.custom()`. */
-export const DEFAULT_EXTENSION_MODE = 'tui';
+const DEFAULT_EXTENSION_MODE = 'tui';
 
 /**
  * The `ctx.mode` a session's extensions are bound with, from the PiChamber
@@ -19,10 +19,10 @@ export const DEFAULT_EXTENSION_MODE = 'tui';
  * afterwards. A missing or unreadable file means the default; the settings
  * page reports an invalid file itself when it loads.
  */
-export const resolveExtensionMode = ({ dataDir, readFile = readFileSync } = {}) => {
+export const resolveExtensionMode = ({ dataDir } = {}) => {
   if (!dataDir) return DEFAULT_EXTENSION_MODE;
   try {
-    const settings = JSON.parse(readFile(join(dataDir, 'pi', 'settings.json'), 'utf8'));
+    const settings = JSON.parse(readFileSync(join(dataDir, 'pi', 'settings.json'), 'utf8'));
     return settings?.extensionUi === 'dialogs' ? 'rpc' : DEFAULT_EXTENSION_MODE;
   } catch {
     return DEFAULT_EXTENSION_MODE;

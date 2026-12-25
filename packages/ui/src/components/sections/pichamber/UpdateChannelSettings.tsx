@@ -26,6 +26,7 @@ import {
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { UpdateChannelSelect } from './UpdateChannelSelect';
 import { useServerUpdateChannel } from './useServerUpdateChannel';
+import { errorMessage } from '@/lib/errorMessage';
 
 declare const __APP_VERSION__: string | undefined;
 
@@ -141,7 +142,7 @@ export const UpdateChannelSettings: React.FC = () => {
         }
       })
       .catch((error) => {
-        if (!cancelled) setClientError(error instanceof Error ? error.message : `Unable to load the ${clientTarget.ariaLabel.toLowerCase()}.`);
+        if (!cancelled) setClientError(errorMessage(error, `Unable to load the ${clientTarget.ariaLabel.toLowerCase()}.`));
       })
       .finally(() => {
         if (!cancelled) setClientLoading(false);
@@ -169,7 +170,7 @@ export const UpdateChannelSettings: React.FC = () => {
       })
       .catch((error) => {
         setClientChannel(previous);
-        setClientError(error instanceof Error ? error.message : `Unable to save the ${clientTarget.ariaLabel.toLowerCase()}.`);
+        setClientError(errorMessage(error, `Unable to save the ${clientTarget.ariaLabel.toLowerCase()}.`));
       })
       .finally(() => setClientSaving(false));
   };

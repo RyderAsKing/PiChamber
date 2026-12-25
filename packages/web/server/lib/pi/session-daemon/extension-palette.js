@@ -1,8 +1,5 @@
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
 import { THEME_BG_COLORS, THEME_COLORS } from './extension-theme.js';
+import { importPiDistModule, importPiTuiModule } from './pi-dist-module.js';
 
 /**
  * Pi's colours for extension surfaces: the colours Pi would draw with in a
@@ -24,30 +21,15 @@ import { THEME_BG_COLORS, THEME_COLORS } from './extension-theme.js';
  * throws and surfaces keep PiChamber's own colours.
  */
 
-const PI_PACKAGE = '@earendil-works/pi-coding-agent';
 const TOKENS = new Set([...THEME_COLORS, ...THEME_BG_COLORS]);
 const HEX = /^#[0-9a-f]{6}$/i;
 
 const loadPiThemeModules = async () => {
-  const entry = fileURLToPath(import.meta.resolve(PI_PACKAGE));
-  const themeDir = join(dirname(entry), 'modes', 'interactive', 'theme');
-  // pi-tui is Pi's dependency, not ours: resolve it from Pi's package.
-  const tuiEntry = createRequire(join(dirname(dirname(entry)), 'package.json')).resolve('@earendil-works/pi-tui');
   const [theme, system, tui] = await Promise.all([
-    import(pathToFileURL(join(themeDir, 'theme.js')).href),
-    import(pathToFileURL(join(themeDir, 'system-theme.js')).href),
-    import(pathToFileURL(tuiEntry).href),
+    importPiDistModule('modes', 'interactive', 'theme', 'theme.js'),
+    importPiDistModule('modes', 'interactive', 'theme', 'system-theme.js'),
+    importPiTuiModule(),
   ]);
-  for (const name of ['resolveThemeSetting', 'getResolvedThemeColors', 'getThemeExportColors', 'getThemeByName', 'isLightTheme', 'getAvailableThemes']) {
-    if (typeof theme[name] !== 'function') throw new Error(`Pi's theme module has no ${name}()`);
-  }
-  for (const name of ['generateSystemThemeColors', 'terminalAppearance']) {
-    if (typeof system[name] !== 'function') throw new Error(`Pi's system theme module has no ${name}()`);
-  }
-  if (typeof system.SYSTEM_THEME_NAME !== 'string') throw new Error("Pi's system theme module has no SYSTEM_THEME_NAME");
-  for (const name of ['parseColor', 'colorToHex']) {
-    if (typeof tui[name] !== 'function') throw new Error(`pi-tui has no ${name}()`);
-  }
   return { theme, system, toHex: (value) => tui.colorToHex(tui.parseColor(value)) };
 };
 
@@ -56,14 +38,11 @@ const toRgb = (hex) => {
   return { r: value >> 16, g: (value >> 8) & 255, b: value & 255 };
 };
 
+const isHex = (value) => typeof value === 'string' && HEX.test(value);
+
 /** True for `{ background, foreground, palette }` of `#rrggbb` strings, 16 palette entries. */
-export const isTerminalColors = (value) => Boolean(
-  value && typeof value === 'object'
-  && typeof value.background === 'string' && HEX.test(value.background)
-  && typeof value.foreground === 'string' && HEX.test(value.foreground)
-  && Array.isArray(value.palette) && value.palette.length === 16
-  && value.palette.every((color) => typeof color === 'string' && HEX.test(color)),
-);
+export const isTerminalColors = (value) => isHex(value?.background) && isHex(value.foreground)
+  && Array.isArray(value.palette) && value.palette.length === 16 && value.palette.every(isHex);
 
 /**
  * Known tokens with concrete `#rrggbb` colours. Pi's "" (terminal default)
@@ -71,24 +50,17 @@ export const isTerminalColors = (value) => Boolean(
  * named theme `getResolvedThemeColors` fills those from Pi's process-wide
  * terminal colours or a guess, so `terminalDefaults` names them to drop.
  */
-const concreteColors = (colors, terminalDefaults = new Set()) => Object.fromEntries(
-  Object.entries(colors ?? {})
-    .filter(([token, color]) => TOKENS.has(token) && !terminalDefaults.has(token) && typeof color === 'string' && HEX.test(color))
+const concreteColors = (colors, terminalDefaults = []) => Object.fromEntries(
+  Object.entries(colors)
+    .filter(([token, color]) => TOKENS.has(token) && !terminalDefaults.includes(token) && isHex(color))
     .map(([token, color]) => [token, color.toLowerCase()]),
 );
 
-/** The tokens a named theme leaves to the terminal default. */
-const terminalDefaultTokens = (themeObject) => new Set([
-  ...(Array.isArray(themeObject?.defaultForegroundTokens) ? themeObject.defaultForegroundTokens : []),
-  ...(Array.isArray(themeObject?.defaultBackgroundTokens) ? themeObject.defaultBackgroundTokens : []),
-]);
-
 /** A theme's export colour as `#rrggbb`: Pi passes `#rgb` and `oklch()` through as written. */
 const exportHex = (value, toHex) => {
-  if (typeof value !== 'string' || value === '') return undefined;
   try {
-    const hex = toHex(value);
-    return typeof hex === 'string' && HEX.test(hex) ? hex.toLowerCase() : undefined;
+    const hex = value && toHex(value);
+    return isHex(hex) ? hex.toLowerCase() : undefined;
   } catch {
     return undefined;
   }
@@ -114,11 +86,11 @@ export const createExtensionPaletteResolver = ({ loadModules = loadPiThemeModule
     const background = toRgb(terminal.background);
     const foreground = toRgb(terminal.foreground);
     const terminalAppearance = system.terminalAppearance(background, foreground);
-    const requested = theme.resolveThemeSetting(typeof themeSetting === 'string' ? themeSetting : undefined, terminalAppearance);
-    const known = requested && requested !== system.SYSTEM_THEME_NAME && theme.getAvailableThemes().includes(requested);
-    if (known) {
+    const requested = theme.resolveThemeSetting(themeSetting, terminalAppearance);
+    if (requested && requested !== system.SYSTEM_THEME_NAME && theme.getAvailableThemes().includes(requested)) {
       try {
-        const colors = concreteColors(theme.getResolvedThemeColors(requested), terminalDefaultTokens(theme.getThemeByName(requested)));
+        const { defaultForegroundTokens = [], defaultBackgroundTokens = [] } = theme.getThemeByName(requested);
+        const colors = concreteColors(theme.getResolvedThemeColors(requested), [...defaultForegroundTokens, ...defaultBackgroundTokens]);
         const pageBg = exportHex(theme.getThemeExportColors(requested)?.pageBg, toHex);
         return {
           theme: requested,

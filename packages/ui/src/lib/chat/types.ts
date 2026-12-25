@@ -1,4 +1,4 @@
-import type { PiToolRender } from '@/lib/pi/protocol';
+import type { PiToolRender } from '@/lib/pi/types';
 
 /**
  * PiChamber-owned render/session types used by the restored PiChamber UI.
@@ -27,7 +27,6 @@ export interface Session {
     compacting?: number;
   };
   summary?: { additions?: number; deletions?: number };
-  share?: { url?: string; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -37,7 +36,6 @@ export interface Message {
   role?: string;
   time?: { created?: number; completed?: number };
   error?: { name?: string; message?: string; data?: { message?: string } };
-  agent?: string;
   model?: { providerID?: string; modelID?: string } | string;
   finish?: string;
   [key: string]: unknown;
@@ -47,7 +45,6 @@ export interface TextPart {
   id: string;
   type: 'text';
   text?: string;
-  synthetic?: boolean;
   [key: string]: unknown;
 }
 
@@ -77,6 +74,8 @@ export interface ToolState {
   error?: string;
   title?: string;
   metadata?: Record<string, unknown>;
+  /** The line counts of a patch too long to keep in `metadata`. */
+  patchLines?: { added: number; removed: number };
   time?: { start?: number; end?: number };
   [key: string]: unknown;
 }
@@ -96,13 +95,6 @@ export type Part = TextPart | ReasoningPart | FilePart | ToolPart | {
   text?: string;
   [key: string]: unknown;
 };
-
-export interface Todo {
-  id?: string;
-  content?: string;
-  status?: string;
-  [key: string]: unknown;
-}
 
 export type SessionMessageRecord = { info: Message; parts: Part[] };
 

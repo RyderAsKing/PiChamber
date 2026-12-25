@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatRunUsage, type SubagentRun } from './details';
@@ -42,15 +42,15 @@ function TaskText({ task }: { task: string }) {
 export function SubagentRunDetail({ run }: { run: SubagentRun }) {
   const model = splitRunModel(run.model);
   const modelName = useRunModelName(model);
-  const usage = formatRunUsage(run.usage);
   const facts = [
-    usage,
+    modelName || 'Session model',
+    formatRunUsage(run.usage),
     run.usage.cost > 0 ? `$${run.usage.cost.toFixed(4)}` : '',
   ].filter(Boolean);
 
   return (
     <div className="space-y-5">
-      <ItemDetailHeader item={runItem(run, 'run')} facts={[modelName || 'Session model', ...facts].join(' · ')} />
+      <ItemDetailHeader item={runItem(run, 'run')} facts={facts.join(' · ')} />
 
       <DetailSection title="Task">
         <TaskText task={run.task || 'No task given'} />
@@ -84,7 +84,7 @@ export function SubagentRunDetail({ run }: { run: SubagentRun }) {
 
       {run.output && run.status === 'done' ? (
         <DetailSection title="Answer">
-          <SimpleMarkdownRenderer content={run.output} className="max-w-none" />
+          <MarkdownRenderer content={run.output} className="max-w-none" />
         </DetailSection>
       ) : null}
     </div>

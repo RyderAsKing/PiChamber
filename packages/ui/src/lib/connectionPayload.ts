@@ -1,38 +1,18 @@
+import { isRecord } from './isRecord';
+
 const MAX_PAIRING_PAYLOAD_LENGTH = 16_384;
 
-// A pairing candidate is one way to reach the host's HTTP API. `type`
-// discriminates the transport:
-//   - lan / tunnel / tailscale: reach `url` directly (health-check, then redeem over fetch).
-//   - relay: no reachable URL — open the E2EE relay tunnel to `serverId` via
-//     `relayUrl`, trusting `hostEncPubJwk`, then redeem over the tunnel.
-// The `tailscale` type marks a Tailscale serve/funnel URL (tailnet or public)
-// so new clients can label it; it is redeemed exactly like a direct URL.
-// Backward compatibility: parsers drop unknown candidate types, so old
-// clients ignore `tailscale` candidates and use the remaining ones.
-// The one-time pairing `secret` (payload level) is the single auth credential,
-// redeemed over whichever transport connects first. Relay carries no embedded
-// bearer token — that is the v1 sin this format replaces.
-export type PairingDirectCandidate = {
+// A pairing candidate is one address of the server: health-check it, then redeem
+// the one-time `secret` there. `tailscale` marks a Tailscale serve/funnel URL
+// (tailnet or public) so clients can label it. Parsers drop types they do not
+// know, so links of newer and older versions still open by their other addresses.
+export type PairingEndpointCandidate = {
   type: 'lan' | 'tunnel' | 'tailscale';
   url: string;
   priority?: number;
   /** Present on `tailscale` candidates: 'private' (tailnet serve) or 'public' (funnel). */
   mode?: 'private' | 'public';
 };
-
-export type PairingRelayCandidate = {
-  type: 'relay';
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-  // One-time relay-infrastructure authorization. Reserved: the v1 relay worker
-  // ignores it (E2EE + the pairing secret are the actual gates). Plumbed for
-  // future relay-side per-device/traffic control. Never persisted.
-  grant?: string;
-  priority?: number;
-};
-
-export type PairingEndpointCandidate = PairingDirectCandidate | PairingRelayCandidate;
 
 export type PairingConnectionPayload = {
   v: 2;
@@ -44,151 +24,57 @@ export type PairingConnectionPayload = {
   candidates: PairingEndpointCandidate[];
 };
 
-const globalWithBuffer = globalThis as typeof globalThis & {
-  Buffer?: {
-    from: (value: string, encoding?: string) => { toString: (encoding: string) => string };
-  };
+export const base64UrlEncode = (value: string): string => {
+  const binary = Array.from(new TextEncoder().encode(value), (byte) => String.fromCharCode(byte)).join('');
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
-const base64UrlEncode = (value: string): string => {
-  if (globalWithBuffer.Buffer) {
-    return globalWithBuffer.Buffer.from(value, 'utf8').toString('base64url');
-  }
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+const base64UrlDecode = (value: string): string => {
+  const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
 };
 
-const base64UrlDecode = (value: string): string | null => {
+/** The http(s) address without its fragment or closing slashes. */
+const parseUrl = (value: unknown): string | null => {
   try {
-    if (globalWithBuffer.Buffer) {
-      return globalWithBuffer.Buffer.from(value, 'base64url').toString('utf8');
-    }
-    const padded = value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '=');
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return null;
-  }
-};
-
-const normalizeHttpUrl = (value: unknown): string | null => {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const parsed = new URL(trimmedText(value));
     parsed.hash = '';
-    return parsed.toString().replace(/\/+$/g, '');
+    return /^https?:$/.test(parsed.protocol) ? parsed.toString().replace(/\/+$/, '') : null;
   } catch {
     return null;
   }
 };
 
-// Relay endpoints are WebSocket URLs and keep their path (e.g. `/ws`, `/tunnel`),
-// so only the fragment is stripped — never the trailing path segment.
-const normalizeWsUrl = (value: unknown): string | null => {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return null;
-    parsed.hash = '';
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-};
-
-const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
-
-// EC P-256 public JWK (the relay E2EE trust anchor). Strict: only the four
-// public-key members are retained; a private `d` or any other member is dropped.
-const normalizeEcPublicJwk = (value: unknown): JsonWebKey | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const jwk = value as Record<string, unknown>;
-  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256') return null;
-  if (!isNonEmptyString(jwk.x) || !isNonEmptyString(jwk.y)) return null;
-  return { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
-};
-
-const normalizePriority = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+const trimmedText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
 const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | null => {
-  if (!value || typeof value !== 'object') return null;
-  const record = value as Record<string, unknown>;
-  const priority = normalizePriority(record.priority);
-
-  if (record.type === 'lan' || record.type === 'tunnel' || record.type === 'tailscale') {
-    const url = normalizeHttpUrl(record.url);
-    if (!url) return null;
-    const mode = record.type === 'tailscale' && (record.mode === 'private' || record.mode === 'public')
-      ? record.mode
-      : undefined;
-    return {
-      type: record.type,
-      url,
-      ...(mode ? { mode } : {}),
-      ...(priority === undefined ? {} : { priority }),
-    };
-  }
-
-  if (record.type === 'relay') {
-    const relayUrl = normalizeWsUrl(record.relayUrl);
-    if (!relayUrl) return null;
-    const serverId = typeof record.serverId === 'string' ? record.serverId.trim() : '';
-    if (!serverId) return null;
-    const hostEncPubJwk = normalizeEcPublicJwk(record.hostEncPubJwk);
-    if (!hostEncPubJwk) return null;
-    const grant = typeof record.grant === 'string' && record.grant.trim() ? record.grant.trim() : undefined;
-    return {
-      type: 'relay',
-      relayUrl,
-      serverId,
-      hostEncPubJwk,
-      ...(grant ? { grant } : {}),
-      ...(priority === undefined ? {} : { priority }),
-    };
-  }
-
-  return null;
+  if (!isRecord(value)) return null;
+  const { type, mode, priority } = value;
+  if (type !== 'lan' && type !== 'tunnel' && type !== 'tailscale') return null;
+  const url = parseUrl(value.url);
+  if (!url) return null;
+  return {
+    type,
+    url,
+    ...(type === 'tailscale' && (mode === 'private' || mode === 'public') ? { mode } : {}),
+    ...(typeof priority === 'number' && Number.isFinite(priority) ? { priority } : {}),
+  };
 };
 
 const normalizePairingPayload = (value: unknown): PairingConnectionPayload | null => {
-  if (!value || typeof value !== 'object') return null;
-  const record = value as Record<string, unknown>;
-  if (record.v !== 2) return null;
-  const pairingId = typeof record.pairingId === 'string' ? record.pairingId.trim() : '';
-  const secret = typeof record.secret === 'string' ? record.secret.trim() : '';
-  if (!pairingId || !secret) return null;
-  const candidates = Array.isArray(record.candidates)
-    ? record.candidates.map(normalizePairingCandidate).filter((candidate): candidate is PairingEndpointCandidate => Boolean(candidate))
-    : [];
-  if (candidates.length === 0) return null;
-  const expiresAt = typeof record.expiresAt === 'string' && record.expiresAt.trim() ? record.expiresAt.trim() : undefined;
-  if (expiresAt) {
-    const expiresTime = Date.parse(expiresAt);
-    if (!Number.isFinite(expiresTime) || expiresTime <= Date.now()) return null;
-  }
-  const label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : undefined;
-  const fingerprint = typeof record.fingerprint === 'string' && record.fingerprint.trim() ? record.fingerprint.trim() : undefined;
-  return {
-    v: 2,
-    pairingId,
-    secret,
-    ...(label ? { label } : {}),
-    ...(fingerprint ? { fingerprint } : {}),
-    ...(expiresAt ? { expiresAt } : {}),
-    candidates,
-  };
+  if (!isRecord(value) || value.v !== 2 || !Array.isArray(value.candidates)) return null;
+  const payload = buildPairingConnectionPayload({
+    pairingId: trimmedText(value.pairingId),
+    secret: trimmedText(value.secret),
+    label: trimmedText(value.label),
+    fingerprint: trimmedText(value.fingerprint),
+    expiresAt: trimmedText(value.expiresAt),
+    candidates: value.candidates.map(normalizePairingCandidate).filter((candidate) => candidate !== null),
+  });
+  if (!payload.pairingId || !payload.secret || payload.candidates.length === 0) return null;
+  // A date that cannot be read is NaN, which counts as expired.
+  if (payload.expiresAt && !(Date.parse(payload.expiresAt) > Date.now())) return null;
+  return payload;
 };
 
 export const buildPairingConnectionPayload = (input: Omit<PairingConnectionPayload, 'v'>): PairingConnectionPayload => ({
@@ -204,56 +90,21 @@ export const buildPairingConnectionPayload = (input: Omit<PairingConnectionPaylo
 export const encodePairingConnectionPayload = (payload: PairingConnectionPayload): string => {
   const normalized = normalizePairingPayload(payload);
   if (!normalized) throw new Error('Invalid pairing connection payload');
-  const params = new URLSearchParams();
-  params.set('v', '2');
-  params.set('p', base64UrlEncode(JSON.stringify(normalized)));
-  return `pichamber://connect?${params.toString()}`;
+  return `pichamber://connect?v=2&p=${base64UrlEncode(JSON.stringify(normalized))}`;
 };
 
+/**
+ * Reads a pairing link without the URL API: old Android WebViews (114) resolve
+ * `pichamber://connect` to an empty host and would refuse a valid link.
+ */
 export const parsePairingConnectionPayload = (value: string): PairingConnectionPayload | null => {
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
+  if (trimmed.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
+  const query = /^pichamber:\/\/connect\/?\?([^#]*)/i.exec(trimmed)?.[1];
+  const params = new URLSearchParams(query);
+  if (params.get('v') !== '2') return null;
   try {
-    const url = new URL(trimmed);
-    if (url.protocol !== 'pichamber:' || url.hostname !== 'connect') return null;
-    if (url.searchParams.get('v') !== '2') return null;
-    const encoded = url.searchParams.get('p') || '';
-    if (!encoded || encoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
-    const decoded = base64UrlDecode(encoded);
-    if (!decoded || decoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
-    return normalizePairingPayload(JSON.parse(decoded) as unknown);
-  } catch {
-    return null;
-  }
-};
-
-// URL-string-only sibling of parsePairingConnectionPayload. Old Android WebViews
-// (e.g. WebView 114) mis-parse non-special schemes: `new URL('pichamber://connect?...')`
-// yields hostname "" and pathname "//connect", so the URL-based parser above rejects a
-// perfectly valid pairing link. This parser never touches the URL/URLSearchParams APIs —
-// it matches the head with a regex and reads `v`/`p` straight off the query string.
-// Used by the Android QR-scan path after the standard parse fails; keeps every existing
-// validation (version, payload length, base64url, candidate normalization).
-export const parsePairingConnectionPayloadString = (value: string): PairingConnectionPayload | null => {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
-  const question = trimmed.indexOf('?');
-  if (question === -1 || !/^pichamber:\/\/connect\/?$/i.test(trimmed.slice(0, question))) return null;
-  let version: string | null = null;
-  let encoded: string | null = null;
-  for (const part of trimmed.slice(question + 1).split('&')) {
-    const eq = part.indexOf('=');
-    if (eq === -1) continue;
-    const key = part.slice(0, eq);
-    const value_ = part.slice(eq + 1);
-    if (key === 'v') version = value_;
-    else if (key === 'p') encoded = value_;
-  }
-  if (version !== '2' || !encoded || encoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
-  const decoded = base64UrlDecode(encoded);
-  if (!decoded || decoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
-  try {
-    return normalizePairingPayload(JSON.parse(decoded) as unknown);
+    return normalizePairingPayload(JSON.parse(base64UrlDecode(params.get('p') ?? '')));
   } catch {
     return null;
   }

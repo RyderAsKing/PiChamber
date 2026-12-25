@@ -6,10 +6,10 @@
 import { MAX_PAGE_CHARS, readPageOrImage } from './files.js';
 
 export const CHOICES_TOOL_NAME = 'render_choices';
-export const MIN_OPTIONS = 2;
+const MIN_OPTIONS = 2;
 export const MAX_OPTIONS = 6;
-export const MAX_QUESTION_CHARS = 200;
-export const MAX_LABEL_CHARS = 60;
+const MAX_QUESTION_CHARS = 200;
+const MAX_LABEL_CHARS = 60;
 export const MAX_DESCRIPTION_CHARS = 240;
 /** Every option's page or encoded image together, as kept in the session. */
 export const MAX_CHOICES_CHARS = 1_500_000;
@@ -47,8 +47,8 @@ const PARAMETERS = {
 const optionId = (index) => String.fromCharCode(97 + index);
 const optionName = (option) => `${option.id.toUpperCase()}: ${option.label}`;
 
-/** Validate the call and load every variant. Exported for tests. */
-export const renderChoices = async (params, { cwd } = {}) => {
+/** Validate the call and load every variant. */
+const renderChoices = async (params, { cwd } = {}) => {
   const title = typeof params?.title === 'string' ? params.title.trim() : '';
   if (title.length === 0) throw new Error('title is required.');
   if (title.length > MAX_QUESTION_CHARS) throw new Error(`title is longer than ${MAX_QUESTION_CHARS} characters.`);
@@ -95,7 +95,7 @@ export const renderChoices = async (params, { cwd } = {}) => {
  * client has no way to ask, else `{ asked: true, id?, note? }` with no `id`
  * when the question was closed without an answer.
  */
-export const askChoice = async (ctx, toolCallId, choices, signal) => {
+const askChoice = async (ctx, toolCallId, choices, signal) => {
   const ui = ctx?.ui;
   const { pichamber } = globalThis;
   if (typeof pichamber?.choose === 'function') {
@@ -123,8 +123,8 @@ export const askChoice = async (ctx, toolCallId, choices, signal) => {
   return { asked: false };
 };
 
-/** The tool result for an answer from `askChoice`. Exported for tests. */
-export const choiceResult = (choices, answer) => {
+/** The tool result for an answer from `askChoice`. */
+const choiceResult = (choices, answer) => {
   if (!answer.asked) {
     return {
       content: [{ type: 'text', text: `Showed ${choices.options.length} options for "${choices.title}", but this client cannot ask for a choice. Ask the user which one they want in your reply.` }],

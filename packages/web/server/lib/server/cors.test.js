@@ -1,43 +1,45 @@
-import { describe, expect, it } from 'vitest';
+import { expect, test } from 'vitest';
 
-import { applyUiCorsHeaders, isAllowedUiCorsOrigin, resolveAllowedCorsHeaders } from './cors.js';
+import { applyUiCorsHeaders } from './cors.js';
 
-describe('packaged UI CORS', () => {
-  it('allows the Electron custom-scheme origin and loopback HMR origins', () => {
-    expect(isAllowedUiCorsOrigin('pichamber-ui://app')).toBe(true);
-    expect(isAllowedUiCorsOrigin('capacitor://localhost')).toBe(true);
-    expect(isAllowedUiCorsOrigin('https://localhost')).toBe(true);
-    expect(isAllowedUiCorsOrigin('http://localhost')).toBe(true);
-    expect(isAllowedUiCorsOrigin('http://127.0.0.1:57123')).toBe(true);
-    expect(isAllowedUiCorsOrigin('https://example.test')).toBe(false);
+const answer = (origin, { method = 'OPTIONS', asks } = {}) => {
+  const headers = {};
+  const ended = applyUiCorsHeaders(
+    { method, headers: { origin, 'access-control-request-headers': asks } },
+    { setHeader: (name, value) => { headers[name] = value; } },
+  );
+  return { ended, headers };
+};
+
+const DEFAULT_HEADERS = 'Content-Type,Authorization,Accept,X-Requested-With,Cache-Control,'
+  + 'x-pichamber-directory,x-pichamber-filename,x-pichamber-mime';
+
+test.each([
+  'pichamber-ui://app', 'capacitor://localhost', 'https://localhost', 'http://localhost', 'http://127.0.0.1:57123',
+])('answers a preflight from the app at %s', (origin) => {
+  expect(answer(origin)).toEqual({
+    ended: true,
+    headers: expect.objectContaining({
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Expose-Headers': 'x-pichamber-file-revision,x-pichamber-file-exists',
+      Vary: 'Origin',
+    }),
   });
+  expect(answer(origin, { method: 'GET' }).ended).toBe(false);
+});
 
-  it('allows the custom headers used by packaged filesystem and attachment fetches', () => {
-    expect(resolveAllowedCorsHeaders('x-pichamber-directory,authorization')).toBe('x-pichamber-directory,authorization');
-    expect(resolveAllowedCorsHeaders('x-pichamber-directory')).toBe('x-pichamber-directory');
-    expect(resolveAllowedCorsHeaders('x-pichamber-filename')).toBe('x-pichamber-filename');
-    expect(resolveAllowedCorsHeaders('x-pichamber-mime')).toBe('x-pichamber-mime');
-    expect(resolveAllowedCorsHeaders('x-pichamber-filename,x-pichamber-mime')).toBe('x-pichamber-filename,x-pichamber-mime');
-    expect(resolveAllowedCorsHeaders('x-evil')).toBe(
-      'Content-Type,Authorization,Accept,X-Requested-With,Cache-Control,x-pichamber-directory,x-pichamber-filename,x-pichamber-mime',
-    );
-  });
+test.each([undefined, 'https://example.test', 'http://127.0.0.1.example.test:80', 'http://localhost:80.example.test'])(
+  'gives a page at %s nothing', (origin) => {
+    expect(answer(origin)).toEqual({ ended: false, headers: {} });
+  },
+);
 
-  it('answers Electron preflight with the requested custom headers', () => {
-    const headers = {};
-    const res = { setHeader(name, value) { headers[name] = value; } };
-    const ended = applyUiCorsHeaders({
-      method: 'OPTIONS',
-      headers: {
-        origin: 'pichamber-ui://app',
-        'access-control-request-headers': 'x-pichamber-directory,x-pichamber-filename,x-pichamber-mime,authorization',
-      },
-    }, res);
-    expect(ended).toBe(true);
-    expect(headers['Access-Control-Allow-Origin']).toBe('pichamber-ui://app');
-    expect(headers['Access-Control-Allow-Headers']).toBe('x-pichamber-directory,x-pichamber-filename,x-pichamber-mime,authorization');
-    expect(headers['Access-Control-Expose-Headers']).toBe(
-      'x-pichamber-file-revision,x-pichamber-file-exists',
-    );
-  });
+test.each([
+  [undefined, DEFAULT_HEADERS],
+  ['x-evil', DEFAULT_HEADERS],
+  ['x-evil, Authorization', 'Authorization'],
+  ['x-pichamber-directory,x-pichamber-filename,x-pichamber-mime,authorization', 'x-pichamber-directory,x-pichamber-filename,x-pichamber-mime,authorization'],
+])('a request to send %s may send %s', (asks, allowed) => {
+  expect(answer('pichamber-ui://app', { asks }).headers['Access-Control-Allow-Headers']).toBe(allowed);
 });

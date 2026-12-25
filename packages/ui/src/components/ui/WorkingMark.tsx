@@ -18,7 +18,8 @@ const cn = (...classes: Array<string | false | undefined>) => classes.filter(Boo
  * `className` sizes the box the grid sits in (pass the icon size it
  * replaces, such as `size-4`), so swapping it for an icon never moves
  * layout. `size` picks the grid: `sm` (11px) for 12-14px spots, `md` (15px)
- * for 16px and up. The colour is the text colour.
+ * for 16px and up. The colour is the text colour. In a line of text it centres
+ * itself: the grid has no baseline of its own and would hang below the words.
  * ───────────────────────────────────────────────────────── */
 
 const CHEVRON_DELAYS_MS: ReadonlyArray<number> = Array.from({ length: 9 }, (_, i) => {
@@ -40,7 +41,7 @@ export const WorkingMark: React.FC<WorkingMarkProps> = ({ size = 'md', className
   const small = size === 'sm';
   return (
     <span
-      className={cn('inline-flex shrink-0 items-center justify-center', className)}
+      className={cn('inline-flex shrink-0 items-center justify-center align-middle', className)}
       {...(label ? { role: 'status', 'aria-label': label } : { 'aria-hidden': true })}
       data-working-mark=""
     >

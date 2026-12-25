@@ -1,643 +1,434 @@
 import { EventEmitter } from 'node:events';
-import http from 'node:http';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+
 import express from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 
+import { afterTest, request } from '../http.test-kit.js';
 import { createRequestSecurityRuntime } from '../security/request-security.js';
 import { createTerminalRuntime } from './runtime.js';
 import { createTerminalWsControlFrame, readTerminalWsControlFrame } from './terminal-ws-protocol.js';
 
-function createResponse() {
-  return {
-    statusCode: 200,
-    body: null,
-    status(code) {
-      this.statusCode = code;
-      return this;
-    },
-    json(payload) {
-      this.body = payload;
-      return this;
-    },
-  };
-}
+const ESC = '\u001b';
+const ST = `${ESC}\\`;
 
-function createRuntime(server, overrides = {}) {
-  const app = overrides.app ?? {
-    post() {},
-    get() {},
-    delete() {},
-  };
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
 
-  return createTerminalRuntime({
+const folder = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-terminal-'));
+  afterTest(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+/**
+ * The terminal routes and socket on a real server, with made-up shells in
+ * /bin. A process has no pid, so nothing real is ever signalled.
+ */
+const start = async ({ shells = ['sh', 'bash', 'zsh'], ignoresTerm = false, ...options } = {}) => {
+  const processes = [];
+  const spawn = (file, args, { cwd, env }) => {
+    const events = new EventEmitter();
+    const listen = (event) => (handler) => {
+      events.on(event, handler);
+      return { dispose: () => events.off(event, handler) };
+    };
+    const pty = {
+      // Linux starts the shell through `env -u ARGV0`; bun-pty would bring the variable back.
+      command: file.endsWith('/env') ? args.slice(2) : [file, ...args],
+      wrapped: file.endsWith('/env') ? args.slice(0, 2) : null,
+      cwd,
+      env,
+      writes: [],
+      sizes: [],
+      kills: [],
+      write: (data) => pty.writes.push(data),
+      resize: (cols, rows) => pty.sizes.push([cols, rows]),
+      onData: listen('data'),
+      onExit: listen('exit'),
+      print: (data) => events.emit('data', data),
+      exit: (exitCode = 0) => events.emit('exit', { exitCode, signal: 0 }),
+      kill(signal = 'SIGTERM') {
+        pty.kills.push(signal);
+        if (!ignoresTerm) pty.exit();
+      },
+    };
+    processes.push(pty);
+    return pty;
+  };
+  const app = express().use(express.json());
+  const server = http.createServer(app);
+  const executables = shells.map((name) => `/bin/${name}`);
+  const runtime = createTerminalRuntime({
     app,
     server,
-    express: { text: () => (_req, _res, next) => next?.() },
-    fs,
+    fs: { promises: { stat: (file) => fs.promises.stat(file), readFile: async () => '# shells\n/bin/false\n' } },
     path,
     uiAuthController: null,
-    buildAugmentedPath: () => process.env.PATH || '',
-    searchPathFor: () => null,
-    isExecutable: () => false,
-    isRequestOriginAllowed: async () => true,
-    isCrossSiteRequest: async () => false,
-    rejectWebSocketUpgrade() {},
-    TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 30_000,
-    TERMINAL_INPUT_WS_REBIND_WINDOW_MS: 1_000,
-    TERMINAL_INPUT_WS_MAX_REBINDS_PER_WINDOW: 3,
-    ...overrides,
+    buildAugmentedPath: () => '/bin',
+    findExecutable: (name) => executables.find((file) => file === `/bin/${name}`) ?? null,
+    isExecutable: (file) => executables.includes(file),
+    security: createRequestSecurityRuntime(),
+    loadPtyProvider: async () => ({ backend: 'fake-pty', spawn }),
+    terminalTerminationGraceMs: 10,
+    ...options,
   });
-}
-
-describe('terminal runtime', () => {
-  const createHarness = (overrides = {}) => {
-    const routes = { get: new Map(), post: new Map(), delete: new Map() };
-    const processes = [];
-    const app = {
-      post(route, handler) { routes.post.set(route, handler); },
-      get(route, handler) { routes.get.set(route, handler); },
-      delete(route, handler) { routes.delete.set(route, handler); },
-    };
-    const loadPtyProvider = async () => ({
-      backend: 'fake-pty',
-      spawn: (shell, args, options) => {
-        const dataHandlers = new Set();
-        const exitHandlers = new Set();
-        const process = {
-          pid: 123 + processes.length,
-          shell,
-          args,
-          options,
-          writes: [],
-          resizes: [],
-          killed: false,
-          kills: [],
-          write(data) { this.writes.push(data); },
-          resize(cols, rows) { this.resizes.push([cols, rows]); },
-          kill(signal) { this.killed = true; this.kills.push(signal ?? 'SIGTERM'); },
-          onData(handler) { dataHandlers.add(handler); return { dispose: () => dataHandlers.delete(handler) }; },
-          onExit(handler) { exitHandlers.add(handler); return { dispose: () => exitHandlers.delete(handler) }; },
-          emitData(data) { for (const handler of dataHandlers) handler(data); },
-          emitExit(exitCode = 0, signal = 0) { for (const handler of exitHandlers) handler({ exitCode, signal }); },
-        };
-        processes.push(process);
-        return process;
-      },
-    });
-    const server = new EventEmitter();
-    const runtime = createRuntime(server, {
-      app,
-      loadPtyProvider,
-      terminalTerminationGraceMs: 10,
-      fs: { promises: { stat: async () => ({ isDirectory: () => true }) } },
-      searchPathFor: () => '/bin/sh',
-      isExecutable: () => true,
-      ...overrides,
-    });
-    return { routes, processes, runtime };
-  };
-
-  it('rejects regular files as terminal working directories', async () => {
-    const postRoutes = new Map();
-    const app = {
-      post(route, ...handlers) {
-        postRoutes.set(route, handlers.at(-1));
-      },
-      get() {},
-      delete() {},
-    };
-    const server = new EventEmitter();
-    const runtime = createRuntime(server, {
-      app,
-      fs: {
-        promises: {
-          stat: async () => ({ isDirectory: () => false }),
-        },
-      },
-      uiAuthController: { enabled: false },
-      buildAugmentedPath: () => '',
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
-      TERMINAL_INPUT_WS_REBIND_WINDOW_MS: 1000,
-    });
-
-    try {
-      const createRoute = postRoutes.get('/api/terminal/create');
-      const res = createResponse();
-
-      await createRoute({ body: { cwd: '/tmp/not-a-directory' } }, res);
-
-      expect(res.statusCode).toBe(400);
-      expect(res.body).toEqual({ error: 'Invalid working directory' });
-    } finally {
-      await runtime.shutdown();
-    }
-  });
-
-  it('removes its websocket upgrade listener on shutdown', async () => {
-    const server = new EventEmitter();
-    const runtime = createRuntime(server);
-
-    expect(server.listenerCount('upgrade')).toBe(1);
-
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  afterTest(async () => {
     await runtime.shutdown();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const cwd = folder();
+  const post = (address, body) => request(`${base}/api/terminal/${address}`, { method: 'POST', body });
+  return {
+    base,
+    cwd,
+    processes,
+    spawn,
+    runtime,
+    post,
+    create: (body) => post('create', { sessionId: 'term', cwd, ...body }),
+    close: (id = 'term') => request(`${base}/api/terminal/${id}`, { method: 'DELETE' }),
+    shells: async () => (await request(`${base}/api/terminal/shells`)).body,
+  };
+};
 
-    expect(server.listenerCount('upgrade')).toBe(0);
+/** A device's terminal socket. `next` waits for the next message about a terminal. */
+const connect = async (base) => {
+  const socket = new WebSocket(`${base.replace('http', 'ws')}/api/terminal/ws`);
+  const messages = [];
+  socket.on('message', (raw) => messages.push(readTerminalWsControlFrame(raw)));
+  await new Promise((resolve, reject) => socket.once('open', resolve).once('error', reject));
+  afterTest(() => socket.terminate());
+  const send = (message) => socket.send(createTerminalWsControlFrame({ v: 3, ...message }));
+  const next = (match) => vi.waitFor(() => {
+    const index = messages.findIndex((message) => Object.entries(match).every(([key, value]) => message[key] === value));
+    if (index < 0) throw new Error(`No ${JSON.stringify(match)} in ${JSON.stringify(messages)}`);
+    return messages.splice(index, 1)[0];
+  });
+  const attach = async (id = 'term') => {
+    send({ t: 'attach', s: id });
+    return next({ t: 'snapshot', s: id });
+  };
+  /** Once this is answered, everything sent before it was handled. */
+  const roundTrip = async () => {
+    send({ t: 'ping' });
+    await next({ t: 'pong' });
+  };
+  return { socket, send, next, attach, roundTrip, messages };
+};
+
+describe('starting a terminal', () => {
+  it('runs the shell in its folder, without what belongs to the server process', async () => {
+    vi.stubEnv('ARGV0', '/path/to/PiChamber.AppImage');
+    vi.stubEnv('ELECTRON_RUN_AS_NODE', '1');
+    vi.stubEnv('BASH_ENV', '/etc/server-only');
+    const { create, cwd, processes } = await start();
+    expect((await create({ cols: 120, rows: 40, themeMode: 'light' })).body).toEqual({ sessionId: 'term', cols: 120, rows: 40, status: 'running' });
+    const [shell] = processes;
+    expect(shell.cwd).toBe(cwd);
+    expect(shell.wrapped).toEqual(process.platform === 'linux' ? ['-u', 'ARGV0'] : null);
+    expect(shell.env).toMatchObject({ PATH: '/bin', COLORFGBG: '0;15', NODE_CHANNEL_FD: '', PICHAMBER_SERVER_TERMINAL: '1' });
+    expect(Object.keys(shell.env).filter((name) => ['ARGV0', 'ELECTRON_RUN_AS_NODE', 'BASH_ENV'].includes(name))).toEqual([]);
   });
 
-  it('creates client-identified sessions and forwards bounded resize operations', async () => {
-    const harness = createHarness();
-    try {
-      const response = createResponse();
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-1', cwd: '/repo', cols: 120, rows: 40, themeMode: 'light', terminalBackground: '#faf8f0', terminalForeground: '#1b1b1b' } }, response);
-      expect(response.body).toEqual({ sessionId: 'term-1', cols: 120, rows: 40, status: 'running' });
-      expect(harness.processes[0].options.cwd).toBe('/repo');
-      expect(harness.processes[0].options.env.COLORFGBG).toBe('0;15');
-      expect(harness.processes[0].options.env.NODE_CHANNEL_FD).toBe('');
-      expect(harness.processes[0].options.env.PICHAMBER_SERVER_TERMINAL).toBe('1');
-      expect(harness.processes[0].options.env).not.toHaveProperty('ARGV0');
-      expect(harness.processes[0].options.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
-      if (process.platform === 'linux') {
-        expect(harness.processes[0].shell).toMatch(/\/env$/);
-        expect(harness.processes[0].args.slice(0, 3)).toEqual(['-u', 'ARGV0', expect.any(String)]);
-      }
-      harness.processes[0].emitData('\u001b[?2031h\u001b]10;?\u0007\u001b]11;?\u0007\u001b[0c');
-      expect(harness.processes[0].writes).toEqual(['\u001b]10;rgb:1b1b/1b1b/1b1b\u001b\\', '\u001b]11;rgb:fafa/f8f8/f0f0\u001b\\', '\u001b[?1;2c']);
-
-      const appearance = createResponse();
-      harness.routes.post.get('/api/terminal/:sessionId/appearance')({ params: { sessionId: 'term-1' }, body: { themeMode: 'dark' } }, appearance);
-      expect(appearance.body).toEqual({ success: true });
-      expect(harness.processes[0].writes.at(-1)).toBe('\u001b[?997;1n');
-
-      const resize = createResponse();
-      harness.routes.post.get('/api/terminal/:sessionId/resize')({ params: { sessionId: 'term-1' }, body: { cols: 200, rows: 60 } }, resize);
-      expect(resize.statusCode).toBe(200);
-      expect(harness.processes[0].resizes).toEqual([[200, 60]]);
-
-      const invalid = createResponse();
-      harness.routes.post.get('/api/terminal/:sessionId/resize')({ params: { sessionId: 'term-1' }, body: { cols: 1001, rows: 60 } }, invalid);
-      expect(invalid.statusCode).toBe(400);
-    } finally { await harness.runtime.shutdown(); }
+  it.each([
+    [{ shell: 'zsh' }, ['/bin/zsh']],
+    [{ shell: 'zsh', loginShell: true }, ['/bin/zsh', '-l']],
+    [{ shell: 'fish', loginShell: true }, ['/bin/fish', '--login']],
+    [{ shell: 'nu', loginShell: true }, ['/bin/nu', '--login']],
+    [{ shell: 'pwsh', loginShell: true }, ['/bin/pwsh', '-Login', '-NoExit', '-Command', expect.stringContaining(']7373;prompt')]],
+    // Auto takes the environment's choice before the platform's.
+    [{}, ['/bin/bash']],
+  ])('with %j runs %j', async (body, command) => {
+    vi.stubEnv('PICHAMBER_TERMINAL_SHELL', '/bin/bash');
+    const { create, processes } = await start({ shells: ['sh', 'bash', 'zsh', 'fish', 'nu', 'pwsh'] });
+    await create(body);
+    expect(processes[0].command).toEqual(command);
   });
 
-  it('strips AppImage ARGV0 from PTY child environments', async () => {
-    const previousArgv0 = process.env.ARGV0;
-    process.env.ARGV0 = '/path/to/PiChamber/PiChamber-1.17.2-linux-x86_64.AppImage';
-    const harness = createHarness();
-    try {
-      const response = createResponse();
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-argv0', cwd: '/repo', cols: 80, rows: 24 } }, response);
-      expect(response.statusCode).toBe(200);
-      expect(harness.processes[0].options.env).not.toHaveProperty('ARGV0');
-      if (process.platform === 'linux') {
-        expect(harness.processes[0].shell).toMatch(/\/env$/);
-        expect(harness.processes[0].args[0]).toBe('-u');
-        expect(harness.processes[0].args[1]).toBe('ARGV0');
-      }
-    } finally {
-      if (previousArgv0 === undefined) delete process.env.ARGV0;
-      else process.env.ARGV0 = previousArgv0;
-      await harness.runtime.shutdown();
-    }
+  it.each([
+    [{ cwd: import.meta.filename }, 'Invalid working directory'],
+    [{ cols: 1001 }, 'Invalid terminal dimensions'],
+    [{ rows: 0 }, 'Invalid terminal dimensions'],
+    [{ sessionId: 'x'.repeat(129) }, 'Invalid terminal session id'],
+    [{ shell: 'zsh -c whoami' }, 'Invalid terminal shell'],
+    [{ shell: 'fish' }, 'Terminal shell "fish" is not available'],
+    [{ loginShell: 'true' }, 'Invalid terminal login mode'],
+    [{ shell: 'sh', loginShell: true }, 'Terminal shell "sh" does not support login mode'],
+  ])('refuses %j', async (body, error) => {
+    const { create, processes } = await start();
+    expect(await create(body)).toMatchObject({ status: 400, body: { error } });
+    expect(processes).toEqual([]);
   });
 
-  it('lists available shells and uses the selected shell for create and restart', async () => {
-    const executables = new Set(['/bin/zsh', '/bin/bash', '/bin/sh']);
-    const harness = createHarness({
-      fs: {
-        promises: {
-          stat: async () => ({ isDirectory: () => true }),
-          readFile: async () => '/bin/zsh\n/bin/bash\n/bin/false\n',
-        },
-      },
-      searchPathFor: (name) => executables.has(`/bin/${name}`) ? `/bin/${name}` : null,
-      isExecutable: (candidate) => executables.has(candidate),
-    });
-    try {
-      const listed = createResponse();
-      await harness.routes.get.get('/api/terminal/shells')({}, listed);
-      expect(listed.body).toEqual(expect.arrayContaining([
-        { id: 'auto', name: 'Auto', supportsLogin: true },
-        { id: 'zsh', name: 'zsh', supportsLogin: true },
-        { id: 'bash', name: 'bash', supportsLogin: true },
-        { id: 'sh', name: 'sh', supportsLogin: false },
-      ]));
-
-      const created = createResponse();
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-shell', cwd: '/repo', shell: 'zsh', loginShell: true } }, created);
-      expect(created.statusCode).toBe(200);
-      if (process.platform === 'linux') {
-        expect(harness.processes[0].shell).toMatch(/\/env$/);
-        expect(harness.processes[0].args).toEqual(['-u', 'ARGV0', '/bin/zsh', '-l']);
-      } else {
-        expect(harness.processes[0].shell).toBe('/bin/zsh');
-        expect(harness.processes[0].args).toEqual(['-l']);
-      }
-
-      const restarted = createResponse();
-      await harness.routes.post.get('/api/terminal/:sessionId/restart')({ params: { sessionId: 'term-shell' }, body: { shell: 'bash', loginShell: true } }, restarted);
-      expect(restarted.statusCode).toBe(200);
-      if (process.platform === 'linux') {
-        expect(harness.processes[1].shell).toMatch(/\/env$/);
-        expect(harness.processes[1].args).toEqual(['-u', 'ARGV0', '/bin/bash', '-l']);
-      } else {
-        expect(harness.processes[1].shell).toBe('/bin/bash');
-        expect(harness.processes[1].args).toEqual(['-l']);
-      }
-    } finally { await harness.runtime.shutdown(); }
+  it('shares one terminal between creates with one id, unless they want different ones', async () => {
+    let load;
+    const loadPtyProvider = vi.fn(() => new Promise((resolve) => { load = resolve; }));
+    const { create, processes, spawn } = await start({ loadPtyProvider });
+    const first = create();
+    await vi.waitFor(() => expect(loadPtyProvider).toHaveBeenCalled());
+    const same = create();
+    const refusals = await Promise.all([{ shell: 'zsh' }, { loginShell: true }, { cwd: folder() }].map(create));
+    load({ backend: 'fake-pty', spawn });
+    expect([await first, await same, await create()].map(({ status }) => status)).toEqual([200, 200, 200]);
+    refusals.push(await create({ cwd: folder() }));
+    expect(refusals.map(({ body }) => body.error)).toEqual([
+      'Terminal session is already being created with a different shell',
+      'Terminal session is already being created with a different login mode',
+      'Terminal session belongs to a different working directory',
+      'Terminal session belongs to a different working directory',
+    ]);
+    expect(processes).toHaveLength(1);
   });
 
-  it('rejects invalid and unavailable explicit shells', async () => {
-    const harness = createHarness({
-      fs: {
-        promises: {
-          stat: async () => ({ isDirectory: () => true }),
-          readFile: async () => '/bin/sh\n',
-        },
-      },
-      searchPathFor: (name) => name === 'sh' ? '/bin/sh' : null,
-      isExecutable: (candidate) => candidate === '/bin/sh',
-    });
-    try {
-      for (const [shell, error] of [
-        ['zsh -c whoami', 'Invalid terminal shell'],
-        ['fish', 'Terminal shell "fish" is not available'],
-      ]) {
-        const response = createResponse();
-        await harness.routes.post.get('/api/terminal/create')({ body: { cwd: '/repo', shell } }, response);
-        expect(response.statusCode).toBe(400);
-        expect(response.body).toEqual({ error });
-      }
-      expect(harness.processes).toHaveLength(0);
-    } finally { await harness.runtime.shutdown(); }
+  it('stops at twenty', async () => {
+    const { create } = await start();
+    const statuses = await Promise.all(Array.from({ length: 21 }, async (_, index) => (await create({ sessionId: `term-${index}` })).status));
+    expect(statuses.sort()).toEqual([...Array(20).fill(200), 429]);
   });
 
-  it('rejects invalid and unsupported login modes', async () => {
-    const harness = createHarness({
-      fs: {
-        promises: {
-          stat: async () => ({ isDirectory: () => true }),
-          readFile: async () => '/bin/sh\n',
-        },
-      },
-      searchPathFor: (name) => name === 'sh' ? '/bin/sh' : null,
-      isExecutable: (candidate) => candidate === '/bin/sh',
-    });
-    try {
-      for (const [loginShell, error] of [
-        ['true', 'Invalid terminal login mode'],
-        [true, 'Terminal shell "sh" does not support login mode'],
-      ]) {
-        const response = createResponse();
-        await harness.routes.post.get('/api/terminal/create')({ body: { cwd: '/repo', shell: 'sh', loginShell } }, response);
-        expect(response.statusCode).toBe(400);
-        expect(response.body).toEqual({ error });
-      }
-      expect(harness.processes).toHaveLength(0);
-    } finally { await harness.runtime.shutdown(); }
+  it('lists the shells it can run, and which have a login mode', async () => {
+    vi.stubEnv('SHELL', '/bin/zsh');
+    const { shells } = await start();
+    expect(await shells()).toEqual([
+      { id: 'auto', name: 'Auto', supportsLogin: true },
+      { id: 'zsh', name: 'zsh', supportsLogin: true },
+      { id: 'bash', name: 'bash', supportsLogin: true },
+      { id: 'sh', name: 'sh', supportsLogin: false },
+    ]);
+  });
+});
+
+describe('a running terminal', () => {
+  it('keeps devices up to date, each terminal apart, and shows a new one what was missed', async () => {
+    const { base, create, processes, close } = await start();
+    await create();
+    await create({ sessionId: 'other' });
+    const [term, other] = processes;
+    const device = await connect(base);
+    expect(await device.attach()).toMatchObject({ q: 0, history: '', status: 'running' });
+    await device.attach('other');
+    for (const [s, d] of [['term', 'echo ok\r'], ['other', 'pwd\r'], ['term', 'echo next\r']]) device.send({ t: 'write', s, d });
+    await device.roundTrip();
+    expect([term.writes, other.writes]).toEqual([['echo ok\r', 'echo next\r'], ['pwd\r']]);
+
+    term.print('ok\r\n');
+    expect(await device.next({ t: 'output' })).toMatchObject({ s: 'term', q: 1, d: 'ok\r\n' });
+    device.send({ t: 'detach', s: 'other' });
+    await device.roundTrip();
+    other.print('unseen');
+    await device.roundTrip();
+    expect(device.messages.filter(({ t }) => t === 'output')).toEqual([]);
+
+    const later = await connect(base);
+    expect(await later.attach()).toMatchObject({ q: 1, history: 'ok\r\n', status: 'running' });
+    term.exit(7);
+    expect(await later.next({ t: 'exit' })).toMatchObject({ s: 'term', q: 2, exitCode: 7 });
+    // An exited terminal stays until it is closed.
+    expect(await (await connect(base)).attach()).toMatchObject({ history: 'ok\r\n', status: 'exited', exitCode: 7 });
+    await close();
+    expect(await later.next({ t: 'error' })).toMatchObject({ s: 'term', code: 'CLOSED', fatal: true });
   });
 
-  it('preserves the running process when a replacement shell is unavailable', async () => {
-    const harness = createHarness({
-      fs: {
-        promises: {
-          stat: async () => ({ isDirectory: () => true }),
-          readFile: async () => '/bin/sh\n',
-        },
-      },
-      searchPathFor: (name) => name === 'sh' ? '/bin/sh' : null,
-      isExecutable: (candidate) => candidate === '/bin/sh',
-    });
-    try {
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-1', cwd: '/repo', shell: 'sh' } }, createResponse());
-      const restarted = createResponse();
-
-      await harness.routes.post.get('/api/terminal/:sessionId/restart')({ params: { sessionId: 'term-1' }, body: { shell: 'fish' } }, restarted);
-
-      expect(restarted.statusCode).toBe(400);
-      expect(restarted.body.error).toBe('Terminal shell "fish" is not available');
-      expect(harness.processes).toHaveLength(1);
-      expect(harness.processes[0].killed).toBe(false);
-    } finally { await harness.runtime.shutdown(); }
+  it.each([
+    ['colors, asked when it starts', [`${ESC}]10;?\u0007${ESC}]11;?${ST}x`], [`${ESC}]10;rgb:1b1b/1b1b/1b1b${ST}`, `${ESC}]11;rgb:fafa/f8f8/f0f0${ST}`], 'x'],
+    ['a color, asked across two chunks', [`a${ESC}]11;`, `?${ST}b`, 'c'], [`${ESC}]11;rgb:fafa/f8f8/f0f0${ST}`], 'abc'],
+    ['the appearance, each time it is asked', [`${ESC}[?996n${ESC}[?996n`], [`${ESC}[?997;2n`, `${ESC}[?997;2n`], ''],
+    ['whether it reports appearance changes', [`${ESC}[?2031$p${ESC}[?2031h${ESC}[?2031$p`], [`${ESC}[?2031;2$y`, `${ESC}[?2031;1$y`], ''],
+    // Fish waits ten seconds at startup for this one.
+    ['what it is, asked across two chunks', [`${ESC}[0`, 'c'], [`${ESC}[?1;2c`], ''],
+    ['nothing else, but keeps questions and answers out of the history', [`a${ESC}[6n${ESC}[12;40R${ESC}[>0cb`], [], 'ab'],
+    ['nothing to colors and titles, which stay in the history', [`${ESC}[31mred${ESC}[0m${ESC}]0;title\u0007`], [], `${ESC}[31mred${ESC}[0m${ESC}]0;title\u0007`],
+  ])('answers %s', async (_name, chunks, answers, history) => {
+    const { base, create, processes } = await start();
+    await create({ themeMode: 'light', terminalForeground: '#1b1b1b', terminalBackground: '#faf8f0' });
+    const live = await connect(base);
+    await live.attach();
+    for (const chunk of chunks) processes[0].print(chunk);
+    expect(processes[0].writes).toEqual(answers);
+    expect(await (await connect(base)).attach()).toMatchObject({ history });
+    // Devices still get every byte.
+    await live.roundTrip();
+    expect(live.messages.filter(({ t }) => t === 'output').map(({ d }) => d)).toEqual(chunks);
   });
 
-  it('deduplicates concurrent creates and rejects cross-directory id reuse', async () => {
-    const harness = createHarness();
-    try {
-      const create = harness.routes.post.get('/api/terminal/create');
-      const first = createResponse();
-      const second = createResponse();
-      await Promise.all([
-        create({ body: { sessionId: 'term-shared', cwd: '/repo' } }, first),
-        create({ body: { sessionId: 'term-shared', cwd: '/repo' } }, second),
-      ]);
-      expect(harness.processes).toHaveLength(1);
-      expect(first.body.sessionId).toBe('term-shared');
-      expect(second.body.sessionId).toBe('term-shared');
-
-      const conflicting = createResponse();
-      await create({ body: { sessionId: 'term-shared', cwd: '/other' } }, conflicting);
-      expect(conflicting.statusCode).toBe(400);
-      expect(conflicting.body.error).toBe('Terminal session belongs to a different working directory');
-      expect(harness.processes).toHaveLength(1);
-    } finally { await harness.runtime.shutdown(); }
+  it('keeps the newest 512 KiB, never half a character', async () => {
+    const { base, create, processes } = await start();
+    await create();
+    processes[0].print(`${'é'.repeat(256 * 1024)}z`);
+    const { history } = await (await connect(base)).attach();
+    expect(history).toBe(`${'é'.repeat(256 * 1024 - 1)}z`);
   });
 
-  it('rejects concurrent creates with conflicting shell preferences', async () => {
-    const harness = createHarness();
-    try {
-      const create = harness.routes.post.get('/api/terminal/create');
-      const first = createResponse();
-      const conflicting = createResponse();
-      await Promise.all([
-        create({ body: { sessionId: 'term-shared', cwd: '/repo', shell: 'auto' } }, first),
-        create({ body: { sessionId: 'term-shared', cwd: '/repo', shell: 'zsh' } }, conflicting),
-      ]);
-
-      expect(first.statusCode).toBe(200);
-      expect(conflicting.statusCode).toBe(400);
-      expect(conflicting.body.error).toBe('Terminal session is already being created with a different shell');
-      expect(harness.processes).toHaveLength(1);
-    } finally { await harness.runtime.shutdown(); }
+  it('is resized, and told of a new appearance only when it asked to be', async () => {
+    const { create, post, processes } = await start();
+    await create({ themeMode: 'light' });
+    expect(await post('term/resize', { cols: 200, rows: 60 })).toMatchObject({ status: 200, body: { cols: 200, rows: 60 } });
+    expect((await post('term/resize', { cols: 1001, rows: 60 })).status).toBe(400);
+    expect(processes[0].sizes).toEqual([[200, 60]]);
+    await post('term/appearance', { themeMode: 'dark' });
+    processes[0].print(`${ESC}[?2031h`);
+    for (const themeMode of ['light', 'light', 'dark']) await post('term/appearance', { themeMode });
+    expect(processes[0].writes).toEqual([`${ESC}[?997;2n`, `${ESC}[?997;1n`]);
   });
 
-  it('rejects concurrent creates with conflicting login modes', async () => {
-    const harness = createHarness();
-    try {
-      const create = harness.routes.post.get('/api/terminal/create');
-      const first = createResponse();
-      const conflicting = createResponse();
-      await Promise.all([
-        create({ body: { sessionId: 'term-shared', cwd: '/repo', shell: 'auto', loginShell: false } }, first),
-        create({ body: { sessionId: 'term-shared', cwd: '/repo', shell: 'auto', loginShell: true } }, conflicting),
-      ]);
-
-      expect(first.statusCode).toBe(200);
-      expect(conflicting.statusCode).toBe(400);
-      expect(conflicting.body.error).toBe('Terminal session is already being created with a different login mode');
-      expect(harness.processes).toHaveLength(1);
-    } finally { await harness.runtime.shutdown(); }
+  it.skipIf(process.platform === 'win32')('knows when a command runs in a real shell', async () => {
+    const { base, cwd, create } = await start({ loadPtyProvider: async () => ({ backend: 'node-pty', spawn: (await import('node-pty')).spawn }) });
+    fs.mkdirSync(path.join(cwd, 'wait'));
+    await create({ shell: 'sh' });
+    const atPrompt = async () => (await request(`${base}/api/terminal/term/prompt`)).body.atPrompt;
+    const device = await connect(base);
+    await device.attach();
+    await vi.waitFor(async () => expect(await atPrompt()).toBe(true));
+    device.send({ t: 'write', s: 'term', d: 'while [ -d wait ]; do sleep 0.05; done | cat\r' });
+    await vi.waitFor(async () => expect(await atPrompt()).toBe(false));
+    fs.rmdirSync(path.join(cwd, 'wait'));
+    await vi.waitFor(async () => expect(await atPrompt()).toBe(true));
   });
 
-  it('restarts atomically with the same identity and closes the previous process', async () => {
-    const harness = createHarness();
-    try {
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-1', cwd: '/repo' } }, createResponse());
-      const restarted = createResponse();
-      await harness.routes.post.get('/api/terminal/:sessionId/restart')({ params: { sessionId: 'term-1' }, body: { cwd: '/other', cols: 90, rows: 30 } }, restarted);
-      expect(restarted.body).toEqual({ sessionId: 'term-1', cols: 90, rows: 30, status: 'running' });
-      expect(harness.processes).toHaveLength(2);
-      expect(harness.processes[0].killed).toBe(true);
-      expect(harness.processes[1].options.cwd).toBe('/other');
-    } finally { await harness.runtime.shutdown(); }
+  it.each([
+    ['text', 'BAD_FRAME'],
+    [createTerminalWsControlFrame({ t: 'attach', v: 2, s: 'term' }), 'BAD_FRAME'],
+    [createTerminalWsControlFrame({ t: 'attach', v: 3 }), 'BAD_FRAME'],
+    [createTerminalWsControlFrame({ t: 'attach', v: 3, s: 'unknown' }), 'SESSION_NOT_FOUND'],
+    [createTerminalWsControlFrame({ t: 'write', v: 3, s: 'term', d: '' }), 'BAD_INPUT'],
+    [createTerminalWsControlFrame({ t: 'write', v: 3, s: 'done', d: 'x' }), 'NOT_RUNNING'],
+  ])('answers the frame %s with %s', async (frame, code) => {
+    const { base, create, processes } = await start();
+    await create();
+    await create({ sessionId: 'done' });
+    processes[1].exit();
+    const device = await connect(base);
+    device.socket.send(frame);
+    expect(await device.next({ t: 'error' })).toMatchObject({ code });
+  });
+});
+
+describe('ending a terminal', () => {
+  it('restarts one after the other, keeping the id and only the last process', async () => {
+    const { base, create, post, processes } = await start();
+    await create();
+    processes[0].print('old');
+    const device = await connect(base);
+    await device.attach();
+    const [first, second] = [folder(), folder()];
+    const answers = await Promise.all([post('term/restart', { cwd: first }), post('term/restart', { cwd: second, cols: 90, rows: 30, shell: 'zsh', loginShell: true })]);
+    expect(answers[1].body).toEqual({ sessionId: 'term', cols: 90, rows: 30, status: 'running' });
+    expect(processes.map(({ kills }) => kills.length)).toEqual([1, 1, 0]);
+    // The order the two requests arrive in is the network's.
+    expect(processes.slice(1).map(({ cwd }) => cwd).sort()).toEqual([first, second].sort());
+    // What the old process still prints or how it ends is not the new one's.
+    processes[0].print('late');
+    expect(await device.next({ t: 'restarted' })).toMatchObject({ s: 'term', history: '' });
+    expect(await (await connect(base)).attach()).toMatchObject({ history: '', status: 'running' });
   });
 
-  it('serializes concurrent restarts without orphaning replacement processes', async () => {
-    const harness = createHarness();
-    try {
-      const create = harness.routes.post.get('/api/terminal/create');
-      const restart = harness.routes.post.get('/api/terminal/:sessionId/restart');
-      await create({ body: { sessionId: 'term-1', cwd: '/repo' } }, createResponse());
-      const first = createResponse();
-      const second = createResponse();
-
-      await Promise.all([
-        restart({ params: { sessionId: 'term-1' }, body: { cwd: '/first' } }, first),
-        restart({ params: { sessionId: 'term-1' }, body: { cwd: '/second' } }, second),
-      ]);
-
-      expect(first.statusCode).toBe(200);
-      expect(second.statusCode).toBe(200);
-      expect(harness.processes).toHaveLength(3);
-      expect(harness.processes[0].killed).toBe(true);
-      expect(harness.processes[1].killed).toBe(true);
-      expect(harness.processes[2].killed).toBe(false);
-      expect(harness.processes[2].options.cwd).toBe('/second');
-    } finally { await harness.runtime.shutdown(); }
+  it('keeps the running process when its replacement cannot start', async () => {
+    const { create, post, processes } = await start();
+    await create();
+    expect(await post('term/restart', { shell: 'fish' })).toMatchObject({ status: 400, body: { error: 'Terminal shell "fish" is not available' } });
+    expect(processes.map(({ kills }) => kills)).toEqual([[]]);
   });
 
-  it('retains exited sessions until explicit close', async () => {
-    const harness = createHarness();
-    try {
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-1', cwd: '/repo' } }, createResponse());
-      harness.processes[0].emitData('last output');
-      harness.processes[0].emitExit(7, 0);
-      const resize = createResponse();
-      harness.routes.post.get('/api/terminal/:sessionId/resize')({ params: { sessionId: 'term-1' }, body: { cols: 80, rows: 24 } }, resize);
-      expect(resize.statusCode).toBe(200);
-      const closed = createResponse();
-      await harness.routes.delete.get('/api/terminal/:sessionId')({ params: { sessionId: 'term-1' } }, closed);
-      expect(closed.body).toEqual({ success: true });
-    } finally { await harness.runtime.shutdown(); }
+  it('leaves no process behind when it is closed while it restarts', async () => {
+    let load;
+    const { create, post, close, processes } = await start();
+    await create();
+    const folderIsThere = vi.spyOn(fs.promises, 'stat').mockImplementationOnce(() => new Promise((resolve) => { load = () => resolve({ isDirectory: () => true }); }));
+    afterTest(() => folderIsThere.mockRestore());
+    const restarting = post('term/restart', {});
+    await vi.waitFor(() => expect(load).toBeTruthy());
+    await close();
+    load();
+    expect((await restarting).status).toBe(400);
+    expect(processes.map(({ kills }) => kills.length > 0)).toEqual([true, true]);
   });
 
-  it('escalates close to SIGKILL when a running process ignores SIGTERM', async () => {
-    const harness = createHarness();
-    try {
-      await harness.routes.post.get('/api/terminal/create')({ body: { sessionId: 'term-1', cwd: '/repo' } }, createResponse());
-      await harness.routes.delete.get('/api/terminal/:sessionId')({ params: { sessionId: 'term-1' } }, createResponse());
-      expect(harness.processes[0].kills).toEqual(['SIGTERM', 'SIGKILL']);
-    } finally { await harness.runtime.shutdown(); }
+  it('kills a process that ignores being closed', async () => {
+    const { create, close, processes } = await start({ ignoresTerm: true });
+    await create();
+    expect((await close()).body).toEqual({ success: true });
+    expect(processes[0].kills).toEqual(['SIGTERM', 'SIGKILL']);
+    expect((await close()).status).toBe(404);
   });
 
-  it('runs snapshot-first attach, scoped I/O, replay, reconnect, and close over a real websocket', async () => {
-    const app = express();
-    app.use(express.json());
-    const server = http.createServer(app);
-    const processes = [];
-    const loadPtyProvider = async () => ({
-      backend: 'fake-pty',
-      spawn: () => {
-        const data = new Set();
-        const exits = new Set();
-        const process = {
-          pid: 99123,
-          killed: false,
-          writes: [],
-          write(value) { this.writes.push(value); }, resize() {}, kill() { this.killed = true; },
-          onData(handler) { data.add(handler); return { dispose: () => data.delete(handler) }; },
-          onExit(handler) { exits.add(handler); return { dispose: () => exits.delete(handler) }; },
-          emitData(value) { for (const handler of data) handler(value); },
-          emitExit(exitCode) { for (const handler of exits) handler({ exitCode, signal: 0 }); },
-        };
-        processes.push(process);
-        return process;
-      },
-    });
-    const runtime = createRuntime(server, {
-      app, loadPtyProvider,
-      terminalTerminationGraceMs: 10,
-      fs: { promises: { stat: async () => ({ isDirectory: () => true }) } },
-      searchPathFor: () => '/bin/sh', isExecutable: () => true,
-    });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    const base = `http://127.0.0.1:${address.port}`;
-    const socketUrl = `ws://127.0.0.1:${address.port}/api/terminal/ws`;
-    const sockets = [];
-
-    const open = async () => {
-      const socket = new WebSocket(socketUrl);
-      sockets.push(socket);
-      const messages = [];
-      socket.on('message', (raw) => messages.push(readTerminalWsControlFrame(raw)));
-      await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
-      const next = async (type, sessionId) => {
-        for (let attempt = 0; attempt < 100; attempt += 1) {
-          const index = messages.findIndex((message) => message?.t === type && (!sessionId || message.s === sessionId));
-          if (index >= 0) return messages.splice(index, 1)[0];
-          await new Promise((resolve) => setTimeout(resolve, 2));
-        }
-        throw new Error(`Timed out waiting for ${type}`);
-      };
-      await next('hello');
-      return { socket, next, messages };
-    };
-
-    try {
-      const created = await fetch(`${base}/api/terminal/create`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'term-live', cwd: '/repo', cols: 80, rows: 24 }),
-      });
-      expect(created.status).toBe(200);
-      const secondCreated = await fetch(`${base}/api/terminal/create`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'term-second', cwd: '/other', cols: 80, rows: 24 }),
-      });
-      expect(secondCreated.status).toBe(200);
-
-      const first = await open();
-      first.socket.send(createTerminalWsControlFrame({ t: 'attach', v: 3, s: 'term-live' }));
-      first.socket.send(createTerminalWsControlFrame({ t: 'attach', v: 3, s: 'term-second' }));
-      expect(await first.next('snapshot', 'term-live')).toMatchObject({ s: 'term-live', q: 0, history: '', status: 'running' });
-      expect(await first.next('snapshot', 'term-second')).toMatchObject({ s: 'term-second', q: 0, history: '', status: 'running' });
-      first.socket.send(createTerminalWsControlFrame({ t: 'write', v: 3, s: 'term-live', d: 'echo ok\r' }));
-      first.socket.send(createTerminalWsControlFrame({ t: 'write', v: 3, s: 'term-second', d: 'pwd\r' }));
-      first.socket.send(createTerminalWsControlFrame({ t: 'write', v: 3, s: 'term-live', d: 'echo next\r' }));
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      expect(processes[0].writes).toEqual(['echo ok\r', 'echo next\r']);
-      expect(processes[1].writes).toEqual(['pwd\r']);
-
-      processes[1].emitData('/other\r\n');
-      expect(await first.next('output', 'term-second')).toMatchObject({ s: 'term-second', q: 1, d: '/other\r\n' });
-      first.socket.send(createTerminalWsControlFrame({ t: 'detach', v: 3, s: 'term-second' }));
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      processes[1].emitData('detached\r\n');
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      expect(first.messages.some((message) => message?.t === 'output' && message.s === 'term-second')).toBe(false);
-
-      processes[0].emitData('ok\r\n');
-      expect(await first.next('output', 'term-live')).toMatchObject({ s: 'term-live', q: 1, d: 'ok\r\n' });
-      processes[0].emitData('\u001b[6n');
-      expect(await first.next('output', 'term-live')).toMatchObject({ s: 'term-live', q: 2, d: '\u001b[6n', r: '' });
-      const secondClosed = await fetch(`${base}/api/terminal/term-second`, { method: 'DELETE' });
-      expect(secondClosed.status).toBe(200);
-      first.socket.close();
-
-      const second = await open();
-      second.socket.send(createTerminalWsControlFrame({ t: 'attach', v: 3, s: 'term-live' }));
-      expect(await second.next('snapshot')).toMatchObject({ s: 'term-live', q: 2, history: 'ok\r\n', status: 'running' });
-      processes[0].emitExit(7);
-      expect(await second.next('exit')).toMatchObject({ s: 'term-live', q: 3, exitCode: 7 });
-
-      const closed = await fetch(`${base}/api/terminal/term-live`, { method: 'DELETE' });
-      expect(closed.status).toBe(200);
-      expect(await second.next('error')).toMatchObject({ s: 'term-live', code: 'CLOSED', fatal: true });
-
-      await fetch(`${base}/api/terminal/create`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'term-kill', cwd: '/repo' }),
-      });
-      second.socket.send(createTerminalWsControlFrame({ t: 'attach', v: 3, s: 'term-kill' }));
-      await second.next('snapshot');
-      const killed = await fetch(`${base}/api/terminal/force-kill`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ cwd: '/repo' }),
-      });
-      expect(await killed.json()).toEqual({ success: true, killedCount: 1, killedSessionIds: ['term-kill'] });
-      expect(await second.next('error')).toMatchObject({ s: 'term-kill', code: 'KILLED', fatal: true });
-      expect(processes[2].killed).toBe(true);
-    } finally {
-      for (const socket of sockets) socket.terminate();
-      await runtime.shutdown();
-      server.closeAllConnections?.();
-      await new Promise((resolve) => server.close(resolve));
-    }
-  }, 15_000);
-
-  it('skips handleUpgrade when principal tracking throws', async () => {
-    const { WebSocketServer } = await import('ws');
-    const originalHandleUpgrade = WebSocketServer.prototype.handleUpgrade;
-    let handleUpgradeCalls = 0;
-    WebSocketServer.prototype.handleUpgrade = function () {
-      handleUpgradeCalls += 1;
-      return undefined;
-    };
-    const server = new EventEmitter();
-    const runtime = createRuntime(server, {
-      uiAuthController: {
-        enabled: true,
-        ensureSessionToken: async () => 'client:thrower',
-      },
-      isRequestOriginAllowed: async () => true,
-      rejectWebSocketUpgrade: () => {},
-      liveRevocation: {
-        getGeneration: () => 0,
-        trackLiveConnection: () => { throw new Error('tracker boom'); },
-      },
-    });
-    try {
-      const socket = new EventEmitter();
-      socket.destroyed = false;
-      socket.destroy = function () { this.destroyed = true; };
-      server.emit('upgrade', { url: '/api/terminal/ws', headers: {} }, socket, Buffer.alloc(0));
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(socket.destroyed).toBe(true);
-      expect(handleUpgradeCalls).toBe(0);
-    } finally {
-      WebSocketServer.prototype.handleUpgrade = originalHandleUpgrade;
-      await runtime.shutdown();
-    }
+  it('kills all terminals of a folder at once', async () => {
+    const { base, create, post, cwd, processes } = await start();
+    await create();
+    await create({ sessionId: 'elsewhere', cwd: folder() });
+    const device = await connect(base);
+    await device.attach();
+    expect((await post('force-kill', { cwd })).body).toEqual({ success: true, killedCount: 1, killedSessionIds: ['term'] });
+    expect(await device.next({ t: 'error' })).toMatchObject({ s: 'term', code: 'KILLED', fatal: true });
+    expect(processes.map(({ kills }) => kills)).toEqual([['SIGKILL'], []]);
   });
 
-  it('refuses a WebSocket from another site while UI auth is off', async () => {
-    const { WebSocketServer } = await import('ws');
-    const originalHandleUpgrade = WebSocketServer.prototype.handleUpgrade;
-    const upgradedOrigins = [];
-    WebSocketServer.prototype.handleUpgrade = function (req) {
-      upgradedOrigins.push(req.headers.origin ?? null);
-      return undefined;
-    };
-    const security = createRequestSecurityRuntime();
-    const rejections = [];
-    const server = new EventEmitter();
-    const runtime = createRuntime(server, {
-      uiAuthController: null,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: (_socket, status) => rejections.push(status),
-    });
-    const upgrade = async (origin) => {
-      const socket = new EventEmitter();
-      socket.destroyed = false;
-      socket.destroy = function () { this.destroyed = true; };
-      const headers = { host: '127.0.0.1:3001', ...(origin ? { origin } : {}) };
-      server.emit('upgrade', { url: '/api/terminal/ws', headers }, socket, Buffer.alloc(0));
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    };
-    try {
-      await upgrade('https://evil.example.com');
-      expect(rejections).toEqual([403]);
-      expect(upgradedOrigins).toEqual([]);
-      await upgrade('http://127.0.0.1:3001');
-      await upgrade(null);
-      expect(rejections).toEqual([403]);
-      expect(upgradedOrigins).toEqual(['http://127.0.0.1:3001', null]);
-    } finally {
-      WebSocketServer.prototype.handleUpgrade = originalHandleUpgrade;
-      await runtime.shutdown();
-    }
+  it('kills one nobody watches or uses for half an hour, and all of them on shutdown', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const { base, create, processes, runtime } = await start();
+    await create();
+    await create({ sessionId: 'watched' });
+    await (await connect(base)).attach('watched');
+    vi.advanceTimersByTime(36 * 60_000);
+    expect(processes.map(({ kills }) => kills)).toEqual([['SIGKILL'], []]);
+    await runtime.shutdown();
+    expect(processes[1].kills).toEqual(['SIGKILL']);
+  });
+});
+
+describe('who may open the terminal socket', () => {
+  const signedIn = (principal) => ({ enabled: true, ensureSessionToken: async () => principal });
+
+  it('survives a client that drops the connection while its sign-in is checked', async () => {
+    let upgrading;
+    let finish;
+    const uiAuthController = { enabled: true, ensureSessionToken: (req) => { upgrading = req.socket; return new Promise((resolve) => { finish = resolve; }); } };
+    const { base, shells } = await start({ uiAuthController });
+    const client = http.get(`${base}/api/terminal/ws`, { headers: { connection: 'Upgrade', upgrade: 'websocket', origin: base } }).on('error', () => {});
+    await vi.waitFor(() => expect(upgrading).toBeTruthy());
+    client.socket.resetAndDestroy();
+    await new Promise((resolve) => upgrading.once('close', resolve));
+    finish('client');
+    expect(await shells()).toHaveLength(4);
+  });
+
+  it('is pinged every half minute, not all the time', async () => {
+    const { base } = await start();
+    const { socket } = await connect(base);
+    let pings = 0;
+    socket.on('ping', () => { pings += 1; });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(pings).toBe(0);
+  });
+  const refusedByTracker = { getGeneration: () => 1, trackLiveConnection: ({ close }) => { close(); return { active: false, end: () => {} }; } };
+  const brokenTracker = { getGeneration: () => 1, trackLiveConnection: () => { throw new Error('tracker failed'); } };
+
+  it.each([
+    ['this site', (base) => base, {}, 'open'],
+    ['an app that sends no origin', () => undefined, {}, 'open'],
+    ['another site while sign-in is off', () => 'https://evil.example.com', {}, 403],
+    ['another site with a session', () => 'https://evil.example.com', { uiAuthController: signedIn('client') }, 403],
+    ['someone not signed in', (base) => base, { uiAuthController: signedIn(null) }, 401],
+    ['a session revoked meanwhile', (base) => base, { uiAuthController: signedIn('client'), liveRevocation: refusedByTracker }, 'dropped'],
+    ['a session that cannot be tracked', (base) => base, { uiAuthController: signedIn('client'), liveRevocation: brokenTracker }, 500],
+  ])('%s', async (_name, originFor, options, expected) => {
+    const { base } = await start(options);
+    const origin = originFor(base);
+    const socket = new WebSocket(`${base.replace('http', 'ws')}/api/terminal/ws`, { headers: origin ? { origin } : {} });
+    afterTest(() => socket.terminate());
+    expect(await new Promise((resolve) => {
+      socket.on('open', () => resolve('open'));
+      socket.on('unexpected-response', (_req, res) => resolve(res.statusCode));
+      socket.on('error', () => resolve('dropped'));
+    })).toBe(expected);
   });
 });

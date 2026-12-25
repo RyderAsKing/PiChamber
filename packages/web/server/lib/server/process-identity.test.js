@@ -1,107 +1,95 @@
-import { describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
+import { describe, expect, test } from 'vitest';
 
-import { createDarwinStartReader, isRecordedProcess, parseProcessStat, parsePsLine, readProcessStart } from './process-identity.js';
+import { createDarwinStartReader, isRecordedProcess, parseProcessStat, readProcessStart } from './process-identity.js';
 
-describe('process identity', () => {
-  it('reads state and start ticks past a command name holding spaces and parentheses', () => {
-    const rest = ['S', ...Array.from({ length: 18 }, (_, index) => String(index + 4)), '777', '0'].join(' ');
-    expect(parseProcessStat(`36 (pi (a) b) ${rest}`)).toEqual({ state: 'S', ticks: '777' });
-    expect(parseProcessStat('36 (pi) S 1 2')).toBeNull();
-    expect(parseProcessStat('garbage')).toBeNull();
-    expect(parseProcessStat(null)).toBeNull();
+const statFields = ['S', ...Array.from({ length: 18 }, (_, index) => String(index + 4)), '777', '0'].join(' ');
+
+test.each([
+  // The command name may hold spaces and parentheses.
+  [`36 (pi (a) b) ${statFields}`, { state: 'S', ticks: '777' }],
+  ['36 (pi) S 1 2', null],
+  ['garbage', null],
+  [null, null],
+])('/proc stat text %j', (text, expected) => {
+  expect(parseProcessStat(text)).toEqual(expected);
+});
+
+const startOf = (...date) => ({ id: `darwin-${Date.UTC(...date) / 1_000}`, startedAtMs: Date.UTC(...date) });
+
+test.each([
+  ['Ss   Thu Dec 10 00:25:44 2026\n', startOf(2026, 11, 10, 0, 25, 44)],
+  ['S    Mon Jan  5 09:01:02 2026', startOf(2026, 0, 5, 9, 1, 2)],
+  ['Z    Thu Dec 10 00:25:44 2026\n', { gone: true }],
+  ['S    Thu Foo 10 00:25:44 2026', null],
+  ['', null],
+])('macOS ps line %j', async (line, expected) => {
+  const read = createDarwinStartReader((_file, _args, _options, callback) => callback(null, line));
+  await expect(read(36)).resolves.toEqual(expected);
+});
+
+test.each([
+  ['a pid ps does not list leaves ps in use', (callback) => callback(Object.assign(new Error('exit 1'), { code: 1 }), ''), 2],
+  ['a sandbox that refuses ps is asked once', () => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }); }, 1],
+])('%s, and the start is unknown', async (_name, run, runs) => {
+  let calls = 0;
+  const read = createDarwinStartReader((_file, _args, _options, callback) => {
+    calls += 1;
+    run(callback);
+  });
+  await expect(read(36)).resolves.toBeNull();
+  await expect(read(37)).resolves.toBeNull();
+  expect(calls).toBe(runs);
+});
+
+describe('whether the process holding a pid is the recorded one', () => {
+  const recordedAt = '2026-12-08T00:29:29.148Z';
+  const recordedMs = Date.parse(recordedAt);
+  const startedAfter = (ms) => ({ id: 'x', startedAtMs: recordedMs + ms });
+
+  test.each([
+    ['same start and boot', { startId: '100@boot-a' }, { id: '100@boot-a' }, true],
+    ['another start', { startId: '100@boot-a' }, { id: '101@boot-a' }, false],
+    ['same start after a reboot', { startId: '100@boot-a' }, { id: '100@boot-b' }, false],
+    ['a record without a boot id', { startId: '100' }, { id: '100@boot-a' }, true],
+    ['a boot id that cannot be read now', { startId: '100@boot-a' }, { id: '100' }, true],
+    ['same macOS start', { startId: 'darwin-1765326344' }, { id: 'darwin-1765326344' }, true],
+    ['another macOS start', { startId: 'darwin-1765326344' }, { id: 'darwin-1765326345' }, false],
+    ['a start that cannot be read', { startId: '100@boot-a' }, null, true],
+    ['a zombie', { startId: '100@boot-a' }, { gone: true }, false],
+    // Records of older builds hold no start id: judged by when the process started.
+    ['started before the record', { recordedAt }, startedAfter(-60_000), true],
+    ['started within the clock slack', { recordedAt }, startedAfter(2_000), true],
+    ['started after the record', { recordedAt }, startedAfter(60_000), false],
+    ['started after a record in milliseconds', { recordedAt: recordedMs }, startedAfter(60_000), false],
+    ['a forged start id that is not text', { startId: 100, recordedAt }, startedAfter(60_000), false],
+    ['no record time', {}, startedAfter(60_000), true],
+    ['an unreadable record time', { recordedAt: 'never' }, startedAfter(60_000), true],
+    ['an unknown start time', { recordedAt }, { id: 'x', startedAtMs: null }, true],
+  ])('%s', async (_name, record, now, expected) => {
+    await expect(isRecordedProcess({ pid: 36, ...record }, { readStart: async () => now })).resolves.toBe(expected);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('on this machine', () => {
+  test('a process keeps its name and a later one gets another', async () => {
+    const own = await readProcessStart(process.pid);
+    expect(await readProcessStart(process.pid)).toEqual(own);
+
+    // macOS counts whole seconds.
+    if (process.platform === 'darwin') await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+    try {
+      const later = await readProcessStart(child.pid);
+      expect(later.id).not.toBe(own.id);
+      expect(later.startedAtMs).toBeGreaterThan(own.startedAtMs);
+      expect(later.startedAtMs).toBeLessThanOrEqual(Date.now() + 5_000);
+    } finally {
+      child.kill();
+    }
   });
 
-  it('reads state and start second from a macOS ps line printed in UTC', () => {
-    expect(parsePsLine('Ss   Thu Dec 10 00:25:44 2026\n')).toEqual({ state: 'Ss', startedAtMs: Date.UTC(2026, 11, 10, 0, 25, 44) });
-    expect(parsePsLine('S    Mon Jan  5 09:01:02 2026')).toEqual({ state: 'S', startedAtMs: Date.UTC(2026, 0, 5, 9, 1, 2) });
-    expect(parsePsLine('')).toBeNull();
-    expect(parsePsLine('S    Thu Foo 10 00:25:44 2026')).toBeNull();
-  });
-
-  describe('on macOS, through ps', () => {
-    it('reads a start, and a zombie as gone', async () => {
-      let line = 'Ss   Thu Dec 10 00:25:44 2026\n';
-      const read = createDarwinStartReader((file, args, options, callback) => callback(null, line));
-      await expect(read(36)).resolves.toEqual({ id: `darwin-${Date.UTC(2026, 11, 10, 0, 25, 44) / 1_000}`, startedAtMs: Date.UTC(2026, 11, 10, 0, 25, 44) });
-      line = 'Z    Thu Dec 10 00:25:44 2026\n';
-      await expect(read(36)).resolves.toEqual({ gone: true });
-    });
-
-    it('reads nothing, and stops trying, where a sandbox refuses to run ps', async () => {
-      let calls = 0;
-      const read = createDarwinStartReader(() => {
-        calls += 1;
-        throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM', syscall: 'spawn' });
-      });
-      await expect(read(36)).resolves.toBeNull();
-      await expect(read(37)).resolves.toBeNull();
-      expect(calls).toBe(1);
-    });
-
-    it('reads nothing for a pid ps does not list', async () => {
-      const read = createDarwinStartReader((file, args, options, callback) => callback(Object.assign(new Error('exit 1'), { code: 1 }), ''));
-      await expect(read(36)).resolves.toBeNull();
-    });
-  });
-
-  describe('isRecordedProcess', () => {
-    const recordedAt = '2026-12-08T00:29:29.148Z';
-    const recorded = Date.parse(recordedAt);
-    const now = (id, startedAtMs = null) => async () => ({ id, startedAtMs });
-
-    it('matches start ids by start, and by boot id where both have one', async () => {
-      expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: now('100@boot-a') })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: now('101@boot-a') })).toBe(false);
-      expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: now('100@boot-b') })).toBe(false);
-      expect(await isRecordedProcess({ pid: 36, startId: '100' }, { readStart: now('100@boot-a') })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: now('100') })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, startId: 'darwin-1765326344' }, { readStart: now('darwin-1765326344') })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, startId: 'darwin-1765326344' }, { readStart: now('darwin-1765326345') })).toBe(false);
-    });
-
-    it('trusts the pid when nothing can be read, and not a zombie', async () => {
-      expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: async () => null })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: async () => ({ gone: true }) })).toBe(false);
-    });
-
-    it('judges a record without a start id by when the process started', async () => {
-      expect(await isRecordedProcess({ pid: 36, recordedAt }, { readStart: now('x', recorded - 60_000) })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, recordedAt }, { readStart: now('x', recorded + 2_000) })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, recordedAt }, { readStart: now('x', recorded + 60_000) })).toBe(false);
-      // Milliseconds are accepted as well as ISO text.
-      expect(await isRecordedProcess({ pid: 36, recordedAt: recorded }, { readStart: now('x', recorded + 60_000) })).toBe(false);
-      // A start id that is not a string (a forged file) counts as none.
-      expect(await isRecordedProcess({ pid: 36, startId: 100, recordedAt }, { readStart: now('x', recorded + 60_000) })).toBe(false);
-      // No usable record time or start time: the pid is trusted.
-      expect(await isRecordedProcess({ pid: 36 }, { readStart: now('x', recorded + 60_000) })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, recordedAt: 'never' }, { readStart: now('x', recorded + 60_000) })).toBe(true);
-      expect(await isRecordedProcess({ pid: 36, recordedAt }, { readStart: now('x', null) })).toBe(true);
-    });
-  });
-
-  describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('on this machine', () => {
-    it('names this process the same way every time, and a later process differently', async () => {
-      const own = await readProcessStart(process.pid);
-      expect(own?.id).toMatch(process.platform === 'linux' ? /^\d+(@[0-9a-f-]+)?$/ : /^darwin-\d+$/);
-      expect(await readProcessStart(process.pid)).toEqual(own);
-      expect(own.startedAtMs).toBeLessThanOrEqual(Date.now() + 5_000);
-
-      // macOS counts whole seconds.
-      await new Promise((resolve) => setTimeout(resolve, process.platform === 'darwin' ? 1_100 : 30));
-      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
-      try {
-        const later = await readProcessStart(child.pid);
-        expect(later?.id).not.toBe(own.id);
-        expect(later.startedAtMs).toBeGreaterThan(own.startedAtMs);
-      } finally {
-        child.kill();
-      }
-    });
-
-    it('reads nothing for a pid that is not running', async () => {
-      expect(await readProcessStart(987_654_321)).toBeNull();
-      expect(await readProcessStart(0)).toBeNull();
-    });
+  test.each([987_654_321, 0])('pid %i has no start', async (pid) => {
+    expect(await readProcessStart(pid)).toBeNull();
   });
 });

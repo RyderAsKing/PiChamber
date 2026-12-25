@@ -8,21 +8,21 @@ import { fileURLToPath } from 'node:url';
 // PiChamber instead of opening a browser on the server. Every bash command and
 // extension the daemon runs inherits this environment.
 
-export const OPEN_URL_SOCKET_ENV = 'PICHAMBER_OPEN_URL_SOCKET';
-export const ORIGINAL_BROWSER_ENV = 'PICHAMBER_ORIGINAL_BROWSER';
+const OPEN_URL_SOCKET_ENV = 'PICHAMBER_OPEN_URL_SOCKET';
+const ORIGINAL_BROWSER_ENV = 'PICHAMBER_ORIGINAL_BROWSER';
 const OPEN_URL_LAUNCHER_NAME = 'pichamber-open-url';
 
 const BROWSER_HANDLER_ENTRYPOINT = join(dirname(fileURLToPath(import.meta.url)), 'browser-handler.mjs');
 
 // Many tools split `$BROWSER` on whitespace or `:` (the BROWSER list
 // convention), so the launcher path must contain neither.
-export const isSafeBrowserCommandPath = (value) => typeof value === 'string'
+const isSafeBrowserCommandPath = (value) => typeof value === 'string'
   && value.length > 0
   && !/[\s:'"\\$`]/.test(value);
 
 const shellQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`;
 
-export const buildLauncherScript = ({ execPath, handlerPath, runAsNode }) => [
+const buildLauncherScript = ({ execPath, handlerPath, runAsNode }) => [
   '#!/bin/sh',
   '# PiChamber $BROWSER handler: hands URLs to the PiChamber server.',
   `exec ${runAsNode ? 'env ELECTRON_RUN_AS_NODE=1 ' : ''}${shellQuote(execPath)} ${shellQuote(handlerPath)} "$@"`,
@@ -38,7 +38,7 @@ const WATCHDOG_INTERVAL_MS = 60_000;
  * `$BROWSER` cannot hold). A temp candidate is created fresh with `mkdtemp`,
  * so its name cannot be predicted and claimed by another user first.
  */
-export const listLauncherDirectories = ({ socketPath, privateDir, tmpdir }) => {
+const listLauncherDirectories = ({ socketPath, privateDir, tmpdir }) => {
   const candidates = [dirname(socketPath), ...(privateDir ? [privateDir] : [])]
     .filter((dir) => isSafeBrowserCommandPath(join(dir, OPEN_URL_LAUNCHER_NAME)))
     .map((dir) => ({ dir, temporary: false }));

@@ -88,7 +88,7 @@ export function parseThinkingLevelEntries(value: string): string[] {
   return entries;
 }
 
-export function validateThinkingMapText(value: string | undefined): {
+function validateThinkingMapText(value: string | undefined): {
   value?: PiProviderAddModelDetails["thinkingLevelMap"];
   error?: string;
 } {

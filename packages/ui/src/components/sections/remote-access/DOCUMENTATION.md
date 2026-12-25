@@ -29,45 +29,39 @@
 
 ## State hooks
 
-- `useTailscaleAccessState`: initial load + polling (fast ~2s while
-  starting/needs-approval, slow ~15s otherwise, paused while hidden),
-  generation-guarded mutations reconciling to the authoritative PUT/POST
-  response. A failed fetch preserves prior state and surfaces distinctly.
-- `useAddDeviceState`: creating → ready ⇄ expired → succeeded; closing
-  without success cancels the pending session server-side.
-- `useRemoteDevicesState`: paired + pending lists with scoped reload.
-- `useDesktopLanAccessState`: desktop LAN/password draft with one
+- `useTailscaleAccessState`: reads the status on opening, then every 2 s while
+  Tailscale is starting or waits for approval, otherwise every 15 s; paused
+  while hidden or saving. Only the newest request may change what is shown, so
+  a slow read cannot undo a change made after it. A read that fails keeps the
+  last status, or reports `loadError` when there is none.
+- `useAddDeviceState`: one `step` (`creating`, `unreachable`, `failed`, `code`,
+  or null while closed). A code that is replaced or closed is canceled on the
+  server, also when it arrives after the dialog closed. The dialog closes by
+  itself only when a client with this `pairingId` appears: the server drops an
+  expired pairing from its pending list, so a missing entry says nothing.
+- `useRemoteDevicesState`: paired and pending lists with silent reload.
+- `useDesktopLanAccessState`: desktop LAN and password draft with one
   save-and-restart flow.
 
 ## View models
 
-- `presentTailscaleStatus(status)`: status → pill/tone/headline/actions.
-  Prerequisites derive from `installed`/`running`/`loggedIn` regardless of
-  `state`, so `off` + not-installed renders Not installed, never Off.
-- `isTailscaleModeAllowed(status, mode)`: per-mode server `authGate`
-  (`privateAllowed`/`publicAllowed`); missing gate allows both.
-- `requiresPublicConfirm(current, target)`: Public needs confirmation when
-  switching on from Off/Private.
-- `addDeviceViewModel`: single-session input, loopback-only detection
-  (`publicUrl` and `requestUrl` count as reachable unless their host is
-  loopback or unspecified), route chips (the
-  configured public URL, else an https direct candidate, is
-  `Public address · host`; other http ones are `Local network · host`), countdown formatting/announcement, phase
-  derivation.
+- `presentTailscaleStatus(status)`: status → pill, tone, headline, and `missing`
+  (what this computer lacks). `installed`, `running`, and `loggedIn` are read
+  ahead of `state`, which stays `off` on a computer without Tailscale.
+- `isTailscaleModeAllowed(status, mode)`: the server's `authGate` per mode; a
+  server that sends none allows both.
+- `addDeviceViewModel`: `isReachable(transports)`, the names of the routes a
+  code carries (`getIncludedRoutes`), and the countdown for eyes and for a
+  screen reader, which hears it once a minute.
 
 ## Invariants
 
-- No QR without a reachable route: loopback-only transports show the
-  "can't reach this computer yet" callout (pointing at Ways to connect),
-  never a loopback QR.
-- Public needs confirmation every time it is switched on from Off/Private.
-- Fetch failure ≠ off: null status renders Checking…/Unknown with retry,
-  never the Off pill or an empty device list.
-- One failed entity never clears unrelated state (per-directory device
-  handling, per-mode Tailscale gating, generation-guarded async).
-- Mutations always give visible feedback: Saving… while in flight, then the
-  authoritative status or an inline `role="alert"` error with the server
-  code (403/422/network mapped to readable copy).
-- Auth is core-enforced (`checkTailscaleAuthGate` in
-  `packages/web/server/lib/tailscale/`), never UI-only; the UI additionally
-  disables disallowed modes up front with "Set a UI password first".
+- No QR code without a reachable route: a server only reachable from its own
+  computer shows what to set up instead.
+- Public needs confirmation every time it is switched on from Off or Private.
+- A failed read is not Off: it shows Unknown with Try again, or keeps what it
+  showed.
+- Changes give feedback: Saving… while in flight, then the server's status or
+  its error with the code.
+- The server enforces the password rule (`checkTailscaleAuthGate` in
+  `packages/web/server/lib/tailscale/`); the page only disables what it refuses.

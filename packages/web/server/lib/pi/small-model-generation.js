@@ -32,14 +32,15 @@ const readAssistantText = (messages) => {
     .trim();
 };
 
+/**
+ * `sessionModels` is an open session's Pi `ModelRuntime`. This run loads no
+ * extensions, so it takes a model only an extension provides from there.
+ */
 export const createSmallModelGenerator = ({
   agentDir,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   createServices = async (options) => (await loadPiSdk()).createAgentSessionServices(options),
-  createSession = async (options) => (await loadPiSdk()).createAgentSessionFromServices(options),
-  createRuntime = async (factory, options) => (await loadPiSdk()).createAgentSessionRuntime(factory, options),
-  inMemorySession = async (cwd) => (await loadPiSdk()).SessionManager.inMemory(cwd),
-} = {}) => async ({ directory, prompt, model, thinkingLevel }) => {
+} = {}) => async ({ directory, prompt, model, thinkingLevel, sessionModels }) => {
   if (typeof directory !== 'string' || directory.length === 0) throw new Error('Small-model directory is required');
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('Small-model prompt is required');
   if (!model || typeof model.providerId !== 'string' || typeof model.modelId !== 'string') {
@@ -48,8 +49,9 @@ export const createSmallModelGenerator = ({
     throw error;
   }
 
+  const { SessionManager, createAgentSessionFromServices, createAgentSessionRuntime } = await loadPiSdk();
   const runtimeFactory = async ({ cwd, agentDir: runtimeAgentDir, sessionManager, sessionStartEvent }) => {
-    const services = await createServices({
+    const cleanServices = await createServices({
       cwd,
       agentDir: runtimeAgentDir,
       resourceLoaderOptions: {
@@ -60,14 +62,18 @@ export const createSmallModelGenerator = ({
         systemPromptOverride: () => SMALL_MODEL_SYSTEM_PROMPT,
       },
     });
-    const selectedModel = services.modelRuntime.getModel(model.providerId, model.modelId);
+    const find = (runtime) => runtime?.getModel(model.providerId, model.modelId);
+    const services = !find(cleanServices.modelRuntime) && find(sessionModels)
+      ? { ...cleanServices, modelRuntime: sessionModels }
+      : cleanServices;
+    const selectedModel = find(services.modelRuntime);
     if (!selectedModel) {
       const error = new Error('The configured small model is unavailable');
       error.code = 'SMALL_MODEL_UNAVAILABLE';
       throw error;
     }
     return {
-      ...(await createSession({
+      ...(await createAgentSessionFromServices({
         services,
         sessionManager,
         sessionStartEvent,
@@ -81,17 +87,18 @@ export const createSmallModelGenerator = ({
     };
   };
 
-  const runtime = await createRuntime(runtimeFactory, {
+  const runtime = await createAgentSessionRuntime(runtimeFactory, {
     cwd: directory,
     agentDir: agentDir ?? await resolveAgentDir(),
-    sessionManager: await inMemorySession(directory),
+    sessionManager: SessionManager.inMemory(directory),
   });
 
   let timer;
   try {
-    await runtime.session.sendUserMessage(prompt.trim(), { expandPromptTemplates: false });
     await Promise.race([
-      runtime.session.waitForIdle(),
+      // Pi settles this only when the turn ends, so the clock starts with it.
+      runtime.session.sendUserMessage(prompt.trim(), { expandPromptTemplates: false })
+        .then(() => runtime.session.waitForIdle()),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           void runtime.session.abort().catch(() => undefined);

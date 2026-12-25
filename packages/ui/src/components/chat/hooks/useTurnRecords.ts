@@ -1,120 +1,28 @@
 import React from 'react';
+import { RecentMap } from '@/lib/recentMap';
+import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 import { projectTurnRecords } from '../lib/turns/projectTurnRecords';
 import type { ChatMessageEntry, TurnProjectionResult, TurnRecord } from '../lib/turns/types';
-import { buildProjectionCacheKey, getCachedProjection, setCachedProjection } from '../lib/turns/turnProjectionCache';
-import { streamPerfMeasure } from '@/stores/utils/streamDebug';
 
-interface UseTurnRecordsOptions {
-    sessionKey?: string;
-    showTextJustificationActivity: boolean;
-    /** True also shows every mid-turn response above the reply; see projectTurnActivity. */
-    revealAllJustification?: boolean;
-}
+/** The turns of sessions seen lately: only a turn that changed is made again. */
+const projections = new RecentMap<TurnProjectionResult>(4);
 
-export interface TurnRecordsResult {
-    projection: TurnProjectionResult;
-    staticTurns: TurnProjectionResult['turns'];
-    streamingTurn: TurnProjectionResult['turns'][number] | undefined;
-}
+export const useTurnRecords = (messages: ChatMessageEntry[], sessionId: string, revealAll: boolean) => {
+    const projection = React.useMemo(() => streamPerfMeasure('ui.turns.projection_ms', () => {
+        const key = `${revealAll}:${sessionId}`;
+        const next = projectTurnRecords(messages, { previousProjection: projections.get(key), revealAll });
+        projections.set(key, next);
+        return next;
+    }), [messages, revealAll, sessionId]);
 
-export const useTurnRecords = (
-    messages: ChatMessageEntry[],
-    options: UseTurnRecordsOptions,
-): TurnRecordsResult => {
-    const previousProjectionRef = React.useRef<TurnProjectionResult | null>(null);
-    const staticTurnsRef = React.useRef<TurnRecord[]>([]);
-    const streamingTurnRef = React.useRef<TurnRecord | undefined>(undefined);
-    const previousSessionKeyRef = React.useRef<string | undefined>(options.sessionKey);
-    const revealAll = options.revealAllJustification === true;
-    const previousShowTextJustificationActivityRef = React.useRef(options.showTextJustificationActivity);
-    const previousRevealAllRef = React.useRef(revealAll);
-
-    if (
-        previousSessionKeyRef.current !== options.sessionKey
-        || previousShowTextJustificationActivityRef.current !== options.showTextJustificationActivity
-        || previousRevealAllRef.current !== revealAll
-    ) {
-        previousSessionKeyRef.current = options.sessionKey;
-        previousShowTextJustificationActivityRef.current = options.showTextJustificationActivity;
-        previousRevealAllRef.current = revealAll;
-        previousProjectionRef.current = null;
-        staticTurnsRef.current = [];
-        streamingTurnRef.current = undefined;
-    }
-
-    React.useEffect(() => {
-        previousProjectionRef.current = null;
-        staticTurnsRef.current = [];
-        streamingTurnRef.current = undefined;
-    }, [options.sessionKey, options.showTextJustificationActivity, revealAll]);
-
-    const projection = React.useMemo(() => {
-        const sessionKey = options.sessionKey ?? '';
-        const cacheKey = buildProjectionCacheKey(
-            sessionKey,
-            messages,
-            options.showTextJustificationActivity,
-            'merge',
-            revealAll,
-        );
-        const cached = getCachedProjection(cacheKey);
-        if (cached) {
-            previousProjectionRef.current = cached;
-            return cached;
-        }
-
-        return streamPerfMeasure('ui.turns.projection_ms', () => {
-            const nextProjection = projectTurnRecords(messages, {
-                previousProjection: previousProjectionRef.current,
-                showTextJustificationActivity: options.showTextJustificationActivity,
-                revealAllJustification: revealAll,
-                mergeHiddenUserTurns: true,
-            });
-            previousProjectionRef.current = nextProjection;
-
-            setCachedProjection(cacheKey, nextProjection);
-
-            return nextProjection;
-        });
-    }, [messages, options.showTextJustificationActivity, options.sessionKey, revealAll]);
-
-    const staticTurns = React.useMemo(() => {
-        const nextStatic = projection.turns.length <= 1
-            ? []
-            : projection.turns.slice(0, -1);
-        const previousStatic = staticTurnsRef.current;
-
-        if (previousStatic.length === nextStatic.length) {
-            let isSame = true;
-            for (let index = 0; index < nextStatic.length; index += 1) {
-                if (previousStatic[index] !== nextStatic[index]) {
-                    isSame = false;
-                    break;
-                }
-            }
-            if (isSame) {
-                return previousStatic;
-            }
-        }
-
-        staticTurnsRef.current = nextStatic;
-        return nextStatic;
+    // The same list while only the last turn changes, as it does for each word of a reply.
+    const earlier = React.useRef<TurnRecord[]>([]);
+    const earlierTurns = React.useMemo(() => {
+        const next = projection.turns.slice(0, -1);
+        const isSame = next.length === earlier.current.length && next.every((turn, index) => turn === earlier.current[index]);
+        if (!isSame) earlier.current = next;
+        return earlier.current;
     }, [projection.turns]);
 
-    const streamingTurn = React.useMemo(() => {
-        const nextStreamingTurn = projection.turns.length === 0
-            ? undefined
-            : projection.turns[projection.turns.length - 1];
-        if (streamingTurnRef.current === nextStreamingTurn) {
-            return streamingTurnRef.current;
-        }
-        streamingTurnRef.current = nextStreamingTurn;
-        return nextStreamingTurn;
-    }, [projection.turns]);
-
-    return {
-        projection,
-        staticTurns,
-        streamingTurn,
-    };
+    return { ungroupedMessageIds: projection.ungroupedMessageIds, earlierTurns, lastTurn: projection.turns.at(-1) };
 };

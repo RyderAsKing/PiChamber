@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import express from 'express';
 import { WebSocket } from 'ws';
 
@@ -22,8 +21,6 @@ const loadModules = async () => ({
   createRequestSecurityRuntime: (await import('../security/request-security.js')).createRequestSecurityRuntime,
   createTerminalRuntime: (await import('../terminal/runtime.js')).createTerminalRuntime,
   createSttRuntime: (await import('../stt/runtime.js')).createSttRuntime,
-  createTunnelHost: (await import('../relay/tunnel-host.js')).createTunnelHost,
-  tunnelCodec: await import('../relay/tunnel-codec.js'),
 });
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -83,7 +80,7 @@ describe('live credential revocation across transports', () => {
     } = await loadModules();
 
     const storePath = path.join(dataDir, 'remote-clients.json');
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     // Bounded poll: in-process revocations close immediately through the
     // revoke route; this interval also bounds cross-process convergence.
     const liveRevocation = createRevocationCoordinator({
@@ -162,12 +159,9 @@ describe('live credential revocation across transports', () => {
       uiAuthController,
       liveRevocation,
       buildAugmentedPath: () => process.env.PATH || '',
-      searchPathFor: () => '/bin/sh',
+      findExecutable: () => '/bin/sh',
       isExecutable: () => true,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
+      security,
       loadPtyProvider: fakePtyProvider,
       terminalTerminationGraceMs: 10,
     });
@@ -175,9 +169,7 @@ describe('live credential revocation across transports', () => {
       app, server: realServer, express,
       uiAuthController,
       liveRevocation,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+      security,
       modelsDir: path.join(dataDir, 'speech-models'),
       configFile: path.join(dataDir, 'stt', 'config.json'),
     });
@@ -203,22 +195,11 @@ describe('live credential revocation across transports', () => {
       };
       const urlTokenA = await mintToken(deviceA.token);
 
-      // Device A: direct SSE, relay-classified SSE (header only — NOT a true
-      // relay tunnel; it exercises transport classification/usesRelay healing
-      // through the same server-side auth gate), terminal WS, dictation WS.
-      // True tunnel dispatch (loopback fetch with overwritten origin) is
-      // covered by the disposable tunnel-host integration below.
-      const sseDirect = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceA.token}` } });
-      expect(sseDirect.status).toBe(200);
-      const sseRelayClassified = await fetch(`${base}/api/pi/events`, {
-        headers: { authorization: `Bearer ${deviceA.token}`, 'x-pichamber-relay-connection': 'tunnel-conn-1' },
-      });
-      expect(sseRelayClassified.status).toBe(200);
+      // Device A: SSE, terminal WS, dictation WS.
+      const sseA = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceA.token}` } });
+      expect(sseA.status).toBe(200);
       const sseOther = await fetch(`${base}/api/pi/events`, { headers: { authorization: `Bearer ${deviceB.token}` } });
       expect(sseOther.status).toBe(200);
-      // Relay traffic must not be misclassified: the store heals usesRelay.
-      const listedA = (await remoteClientAuthRuntime.listClients()).find((client) => client.id === deviceA.client.id);
-      expect(listedA.usesRelay).toBe(true);
 
       const wsHeaders = { origin };
       const terminalSocket = await openWebSocket(`${base}/api/terminal/ws?oc_url_token=${encodeURIComponent(urlTokenA)}`, wsHeaders);
@@ -226,8 +207,8 @@ describe('live credential revocation across transports', () => {
       const sttSocket = await openWebSocket(`${base}/api/stt/ws?oc_url_token=${encodeURIComponent(urlTokenA)}`, wsHeaders);
       expect(sttSocket.result).toBe('open');
 
-      // Four live connections for A, none for B.
-      expect(liveRevocation.countPrincipal(`client:${deviceA.client.id}`)).toBe(4);
+      // Three live connections for A, one for B.
+      expect(liveRevocation.countPrincipal(`client:${deviceA.client.id}`)).toBe(3);
       expect(liveRevocation.countPrincipal(`client:${deviceB.client.id}`)).toBe(1);
 
       // Revoke A through the route: the response reports the closed sockets.
@@ -238,12 +219,11 @@ describe('live credential revocation across transports', () => {
       expect(revokeResponse.status).toBe(200);
       const revokeBody = await revokeResponse.json();
       expect(revokeBody.revoked).toBe(true);
-      expect(revokeBody.closedConnections).toBe(4);
+      expect(revokeBody.closedConnections).toBe(3);
 
       // Every A connection ends bounded (destroy surfaces as either a clean
       // end or a connection reset, depending on flush timing); B survives.
-      expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseDirect));
-      expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseRelayClassified));
+      expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseA));
       expect(await waitForSocketClose(terminalSocket.socket)).toBe('closed');
       expect(await waitForSocketClose(sttSocket.socket)).toBe('closed');
       await wait(60);
@@ -267,7 +247,7 @@ describe('live credential revocation across transports', () => {
       // picked up by the bounded poll when storage reads succeed (healthy
       // storage). While polls fail, established cross-process connections are
       // retained (degraded); new establishment stays authoritatively gated.
-      const secondProcessRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+      const secondProcessRuntime = createRemoteClientAuthRuntime({ storePath });
       await secondProcessRuntime.revokeClient(deviceB.client.id);
       // B's stream only ends once the poll observes the cross-process write.
       expect(['ended', 'destroyed']).toContain(await waitForSseEnd(sseOther));
@@ -288,7 +268,7 @@ describe('live credential revocation across transports', () => {
       createTerminalRuntime,
     } = await loadModules();
     const storePath = path.join(dataDir, `remote-clients-origin-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -313,12 +293,9 @@ describe('live credential revocation across transports', () => {
       uiAuthController,
       liveRevocation,
       buildAugmentedPath: () => process.env.PATH || '',
-      searchPathFor: () => '/bin/sh',
+      findExecutable: () => '/bin/sh',
       isExecutable: () => true,
-      isRequestOriginAllowed: security.isRequestOriginAllowed,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
+      security,
       loadPtyProvider: async () => ({
         backend: 'fake-pty',
         spawn: () => ({
@@ -362,7 +339,7 @@ describe('live credential revocation across transports', () => {
     }
   }, 20_000);
 
-  it('rejects a WebSocket racing revocation during the origin gate without calling handleUpgrade', async () => {
+  it('refuses a WebSocket whose device is revoked just after its credential was checked', async () => {
     const {
       createUiAuth,
       createRemoteClientAuthRuntime,
@@ -371,7 +348,7 @@ describe('live credential revocation across transports', () => {
       createTerminalRuntime,
     } = await loadModules();
     const storePath = path.join(dataDir, `remote-clients-race-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
+    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath });
     const liveRevocation = createRevocationCoordinator({
       listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
       pollIntervalMs: 60_000,
@@ -387,20 +364,6 @@ describe('live credential revocation across transports', () => {
       void uiAuthController.handleUrlAuthToken(req, res);
     });
     const realServer = http.createServer(app);
-    // Deterministic verify-registration race: the origin gate awaits, and the
-    // revocation commits inside that window — after ensureSessionToken
-    // already resolved the principal, before trackLiveConnection runs.
-    const racingOriginGate = async (req) => {
-      const allowed = await security.isRequestOriginAllowed(req);
-      if (allowed && req.__revokeTarget) {
-        await remoteClientAuthRuntime.revokeClient(req.__revokeTarget);
-        liveRevocation.clientRevoked(req.__revokeTarget);
-      }
-      return allowed;
-    };
-    // Tag the racing request by wrapping ensureSessionToken:stash the client
-    // id on the req object the origin gate can read. The URL token embeds
-    // `client:<id>`; decoding is unnecessary — the test knows the id.
     const deviceForRace = await remoteClientAuthRuntime.createClient({ label: 'Racer' });
     const terminalRuntime = createTerminalRuntime({
       app,
@@ -413,18 +376,16 @@ describe('live credential revocation across transports', () => {
         enabled: true,
         ensureSessionToken: async (req) => {
           const principal = await uiAuthController.ensureSessionToken(req, null);
-          if (principal === `client:${deviceForRace.client.id}`) req.__revokeTarget = deviceForRace.client.id;
+          await remoteClientAuthRuntime.revokeClient(deviceForRace.client.id);
+          liveRevocation.clientRevoked(deviceForRace.client.id);
           return principal;
         },
       },
       liveRevocation,
       buildAugmentedPath: () => process.env.PATH || '',
-      searchPathFor: () => '/bin/sh',
+      findExecutable: () => '/bin/sh',
       isExecutable: () => true,
-      isRequestOriginAllowed: racingOriginGate,
-      isCrossSiteRequest: security.isCrossSiteRequest,
-      rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
-      TERMINAL_INPUT_WS_HEARTBEAT_INTERVAL_MS: 1000,
+      security,
       loadPtyProvider: async () => ({
         backend: 'fake-pty',
         spawn: () => ({
@@ -448,12 +409,9 @@ describe('live credential revocation across transports', () => {
       });
       expect(mint.status).toBe(200);
       const urlToken = (await mint.json()).token;
-      // The principal verified, then the revoke committed during the origin
-      // await; the coordinator's revoked memory must reject the late
-      // registration so handleUpgrade never runs and the socket never opens.
       const raced = await openWebSocket(`${base}/api/terminal/ws?oc_url_token=${encodeURIComponent(urlToken)}`, { origin: base });
       expect(raced.result).toBe('error');
-      expect(coordinatorHasNoLiveConnection(liveRevocation, deviceForRace.client.id)).toBe(true);
+      expect(liveRevocation.countPrincipal(`client:${deviceForRace.client.id}`)).toBe(0);
     } finally {
       liveRevocation.dispose();
       await terminalRuntime.shutdown().catch(() => {});
@@ -462,106 +420,4 @@ describe('live credential revocation across transports', () => {
       await fs.promises.rm(storePath, { force: true }).catch(() => {});
     }
   }, 20_000);
-
-  it('dispatches authenticated HTTP through the true tunnel host with loopback origin (disposable)', async () => {
-    const {
-      createUiAuth,
-      createRemoteClientAuthRuntime,
-      createRevocationCoordinator,
-      createTunnelHost,
-      tunnelCodec,
-    } = await loadModules();
-    const { TunnelFrameType, encodeTunnelFrame, decodeTunnelFrame, encodeJsonPayload } = tunnelCodec;
-    const storePath = path.join(dataDir, `remote-clients-tunnel-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
-    const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto, storePath });
-    const liveRevocation = createRevocationCoordinator({
-      listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
-      pollIntervalMs: 60_000,
-    });
-    const uiAuthController = createUiAuth({
-      password: 'secret',
-      clientAuthController: remoteClientAuthRuntime,
-      liveRevocation,
-    });
-    const app = express();
-    // Echo route behind the real auth gate: proves the tunneled bearer was
-    // authenticated and shows which origin/relay headers the host presented.
-    app.get('/api/echo-tunnel', (req, res) => {
-      void uiAuthController.requireAuth(req, res, () => {
-        res.json({
-          origin: req.headers.origin ?? null,
-          relay: req.headers['x-pichamber-relay-connection'] ?? null,
-        });
-      });
-    });
-    const realServer = http.createServer(app);
-    await new Promise((resolve) => realServer.listen(0, '127.0.0.1', resolve));
-    const port = realServer.address().port;
-    const loopbackOrigin = `http://127.0.0.1:${port}`;
-    const outbound = [];
-    const host = createTunnelHost({
-      connectionId: 'tunnel-conn-true',
-      getLocalPort: () => port,
-      sendFrame: (frame) => { outbound.push(frame); },
-      getBufferedAmount: () => 0,
-    });
-    const waitForFrames = async (predicate, ms = 3000) => {
-      const start = Date.now();
-      for (;;) {
-        if (predicate()) return;
-        if (Date.now() - start > ms) throw new Error('timed out waiting for tunnel frames');
-        await wait(10);
-      }
-    };
-    try {
-      const device = await remoteClientAuthRuntime.createClient({ label: 'Tunnel device' });
-      const decodeOutbound = () => outbound.map((frame) => decodeTunnelFrame(frame));
-      // Authenticated request through the true host: client-supplied origin
-      // must be overwritten with the loopback origin being dialed.
-      outbound.length = 0;
-      await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 1, encodeJsonPayload({
-        method: 'GET',
-        path: '/api/echo-tunnel',
-        query: '',
-        headers: { authorization: `Bearer ${device.token}`, origin: 'https://evil.example' },
-      })));
-      await waitForFrames(() => decodeOutbound().some((f) => f.frameType === TunnelFrameType.StreamEnd));
-      const frames = decodeOutbound();
-      const response = frames.find((f) => f.frameType === TunnelFrameType.HttpResponse);
-      expect(response).toBeTruthy();
-      const responsePayload = JSON.parse(Buffer.from(response.payload).toString('utf8'));
-      expect(responsePayload.status).toBe(200);
-      const bodyFrame = frames.find((f) => f.frameType === TunnelFrameType.HttpBody);
-      expect(bodyFrame).toBeTruthy();
-      const body = JSON.parse(Buffer.from(bodyFrame.payload).toString('utf8'));
-      expect(body.origin).toBe(loopbackOrigin);
-      expect(body.relay).toBe('tunnel-conn-true');
-      // Unauthenticated request through the same host is denied by the same
-      // server-side gate (no credentials injected by the host).
-      outbound.length = 0;
-      await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, 3, encodeJsonPayload({
-        method: 'GET',
-        path: '/api/echo-tunnel',
-        query: '',
-        headers: { origin: 'https://evil.example' },
-      })));
-      await waitForFrames(() => decodeOutbound().some((f) => f.frameType === TunnelFrameType.StreamEnd));
-      const denied = decodeOutbound().find((f) => f.frameType === TunnelFrameType.HttpResponse);
-      expect(JSON.parse(Buffer.from(denied.payload).toString('utf8')).status).toBe(401);
-    } finally {
-      host.close();
-      liveRevocation.dispose();
-      uiAuthController.dispose?.();
-      realServer.closeAllConnections?.();
-      await new Promise((resolve) => realServer.close(resolve));
-      await fs.promises.rm(storePath, { force: true }).catch(() => {});
-    }
-    // Gap label: this proves true-tunnel HTTP auth + origin overwrite. It
-    // does not prove tunneled WebSocket upgrades or long-lived SSE streaming
-    // through the tunnel — those paths reuse the same server-side
-    // ensureSessionToken/origin gates but have no disposable integration here.
-  }, 20_000);
 });
-
-const coordinatorHasNoLiveConnection = (coordinator, clientId) =>
-  coordinator.countPrincipal(`client:${clientId}`) === 0;

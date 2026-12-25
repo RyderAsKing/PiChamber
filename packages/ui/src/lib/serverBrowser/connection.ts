@@ -1,4 +1,4 @@
-import type { RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
+import type { RuntimeWebSocket } from '@/lib/runtime-socket';
 
 import type { ServerBrowserSocketOpener } from './api';
 import {
@@ -40,7 +40,7 @@ type Dependencies = {
  * server has the tab under its key, or reopens it at its last address.
  */
 export class ServerBrowserConnection {
-  private socket: RelayTunnelWebSocket | null = null;
+  private socket: RuntimeWebSocket | null = null;
   private active = false;
   private disposed = false;
   private failures = 0;
@@ -141,7 +141,6 @@ export class ServerBrowserConnection {
       return;
     }
     this.socket = socket;
-    socket.binaryType = 'arraybuffer';
     let didOpen = false;
     socket.onopen = () => {
       didOpen = true;

@@ -1,14 +1,14 @@
 import React from 'react';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
-import { getDesktopBridge, invokeDesktop, isElectronShell } from '@/lib/desktopBridge';
+import { getDesktopBridge, isDesktopShell } from '@/lib/desktopBridge';
 import { subscribeToDesktopMenuEvents } from '@/lib/desktopMenuEvents';
 import { sessionEvents } from '@/lib/sessionEvents';
+import { getEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { openDraftMiniChat } from '@/components/session/openMiniChat';
 import { addSelectionToChat } from '@/lib/addSelectionToChat';
 import { cycleSessionFolder } from '@/lib/folderCycle';
 import { isPerfHudEnabled, setPerfHudEnabled } from '@/lib/perf/perfFlags';
-import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
-import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useUIStore } from '@/stores/useUIStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { getSyncSessions } from '@/sync/sync-refs';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -50,8 +50,6 @@ export function useDesktopMenuActions(): void {
         ui.setCommandPaletteOpen(true);
         return;
       case 'new-session':
-        ui.setActiveMainTab('chat');
-        ui.setSessionSwitcherOpen(false);
         useSessionUIStore.getState().openNewSessionDraft();
         return;
       case 'change-workspace':
@@ -61,18 +59,13 @@ export function useDesktopMenuActions(): void {
         addSelectionToChat();
         return;
       case 'open-right-sidebar': {
-        const directory = useDirectoryStore.getState().currentDirectory;
-        if (!directory) return;
-        const key = normalizeContextPanelDirectoryKey(directory);
-        const panel = ui.contextPanelByDirectory[key];
-        if (panel?.isOpen) return;
-        if (panel?.activeTabId) ui.setActiveContextPanelTab(key, panel.activeTabId);
-        else ui.openContextSurface(key, 'git');
+        const directory = getEffectiveDirectory();
+        if (directory) ui.showContextPanel(directory);
         return;
       }
       case 'toggle-terminal': {
-        const directory = useDirectoryStore.getState().currentDirectory;
-        if (directory) ui.openContextSurface(normalizeContextPanelDirectoryKey(directory), 'terminal');
+        const directory = getEffectiveDirectory();
+        if (directory) ui.openContextSurface(directory, 'terminal');
         return;
       }
       case 'theme-light':
@@ -85,8 +78,7 @@ export function useDesktopMenuActions(): void {
         setThemeMode('system');
         return;
       case 'toggle-sidebar':
-        if (ui.isMobile) ui.setSessionSwitcherOpen(!ui.isSessionSwitcherOpen);
-        else ui.toggleSidebar();
+        ui.toggleSidebar();
         return;
       case 'toggle-memory-debug':
         setPerfHudEnabled(!isPerfHudEnabled());
@@ -129,25 +121,15 @@ export function useDesktopMenuActions(): void {
     void useUpdateStore.getState().checkForUpdates();
   }, []);
 
-  const handleOpenMiniChat = React.useCallback(() => {
-    const activeProject = useProjectsStore.getState().getActiveProject();
-    void invokeDesktop('desktop_open_draft_mini_chat_window', {
-      directory: useDirectoryStore.getState().currentDirectory || activeProject?.path || '',
-      projectId: activeProject?.id ?? null,
-    }).catch((error) => {
-      console.warn('[desktop-menu] failed to open draft mini chat window', error);
-    });
-  }, []);
-
   React.useEffect(() => {
-    if (!isElectronShell()) return;
+    if (!isDesktopShell()) return;
 
     let disposed = false;
     let unsubscribe: () => void = () => undefined;
     void subscribeToDesktopMenuEvents(getDesktopBridge(), {
       onAction: handleAction,
       onCheckForUpdates: handleCheckForUpdates,
-      onOpenMiniChat: handleOpenMiniChat,
+      onOpenMiniChat: openDraftMiniChat,
     }).then((stop) => {
       if (disposed) stop();
       else unsubscribe = stop;
@@ -159,5 +141,5 @@ export function useDesktopMenuActions(): void {
       disposed = true;
       unsubscribe();
     };
-  }, [handleAction, handleCheckForUpdates, handleOpenMiniChat]);
+  }, [handleAction, handleCheckForUpdates]);
 }

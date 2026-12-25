@@ -12,6 +12,7 @@ import {
     TOOL_ROW_DESCRIPTION_CLASS,
     TOOL_ROW_TITLE_CLASS,
 } from '../toolPartStyles';
+import { errorMessage } from '@/lib/errorMessage';
 
 export type BashExecutionRowState =
     | { kind: 'recorded'; details: PiBashRecordedDetails }
@@ -118,7 +119,7 @@ export const BashExecutionRow: React.FC<BashExecutionRowProps> = ({
         setStopping(true);
         abortShellCommand(sessionId)
             .catch((error: unknown) => {
-                toast.error(error instanceof Error && error.message ? error.message : 'Failed to stop the command');
+                toast.error(errorMessage(error, 'Failed to stop the command'));
             })
             .finally(() => setStopping(false));
     }, [sessionId, stopping]);

@@ -36,7 +36,7 @@ export const isAllowedUiCorsOrigin = (origin) => (
   && (ALLOWED_UI_CORS_ORIGINS.has(origin) || LOOPBACK_HTTP_ORIGIN.test(origin))
 );
 
-export const resolveAllowedCorsHeaders = (requestHeaders) => {
+const resolveAllowedCorsHeaders = (requestHeaders) => {
   const requested = String(requestHeaders || '')
     .split(',')
     .map((value) => value.trim())

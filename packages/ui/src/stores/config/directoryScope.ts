@@ -1,6 +1,7 @@
 import { normalizePath } from '@/lib/pathNormalization';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/useWorktreeStore';
@@ -14,152 +15,98 @@ export const toDirectoryKey = (directory: string | null | undefined): string => 
 
 export const fromDirectoryKey = (key: string): string | null => (key === DIRECTORY_KEY_GLOBAL ? null : key);
 
-export const resolveInitialDirectoryKey = (): string => {
-    if (typeof window === 'undefined') {
-        return DIRECTORY_KEY_GLOBAL;
-    }
+export const resolveInitialDirectoryKey = (): string =>
+    toConfigDirectoryKey(useDirectoryStore.getState().currentDirectory);
 
-    return toConfigDirectoryKey(useDirectoryStore.getState().currentDirectory);
-};
-
-// Persisted worktree→project mapping. The runtime `useWorktreeStore` topology
-// is populated by async Git discovery and isn't
-// ready when initializeApp runs on startup — so without this, a worktree's first
-// config load can't resolve to its project and duplicates the project's load.
-// We cache resolved mappings to localStorage so subsequent launches resolve the
-// project synchronously at init time. worktree→project is effectively immutable,
-// so a cached entry is safe to trust.
+// Which project a worktree belongs to, kept between visits. Git finds the
+// worktrees only after the app started, and until then a worktree would load
+// its project's config a second time. The answer never changes for a path.
 const WORKTREE_PROJECT_MAP_KEY = 'oc.worktreeProjectMap.v2';
 const LEGACY_WORKTREE_PROJECT_MAP_KEY = 'oc.worktreeProjectMap';
 const MAX_WORKTREE_PROJECT_RUNTIME_MAPS = 8;
+type WorktreeProjectMap = Record<string, string>;
 type WorktreeProjectMapEnvelope = {
     version: 2;
+    /** Whether a server already took over the older map, which was not kept per server. */
     legacyClaimed: boolean;
-    runtimes: Record<string, { updatedAt: number; entries: Record<string, string> }>;
+    runtimes: Record<string, { updatedAt: number; entries: WorktreeProjectMap }>;
 };
-const _worktreeProjectMaps = new Map<string, Record<string, string>>();
+
+const worktreeProjectMaps = new Map<string, WorktreeProjectMap>();
+
+const readStoredJson = <T>(key: string): Partial<T> | null => {
+    try {
+        return JSON.parse(getSafeStorage().getItem(key) ?? 'null') as Partial<T> | null;
+    } catch {
+        return null;
+    }
+};
+
 const readWorktreeProjectEnvelope = (): WorktreeProjectMapEnvelope => {
-    try {
-        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(WORKTREE_PROJECT_MAP_KEY) : null;
-        if (!raw) return { version: 2, legacyClaimed: false, runtimes: {} };
-        const parsed = JSON.parse(raw) as Partial<WorktreeProjectMapEnvelope>;
-        if (parsed.version !== 2 || !parsed.runtimes || typeof parsed.runtimes !== 'object') {
-            return { version: 2, legacyClaimed: false, runtimes: {} };
-        }
-        return { version: 2, legacyClaimed: parsed.legacyClaimed === true, runtimes: parsed.runtimes };
-    } catch {
-        return { version: 2, legacyClaimed: false, runtimes: {} };
-    }
+    const stored = readStoredJson<WorktreeProjectMapEnvelope>(WORKTREE_PROJECT_MAP_KEY);
+    return stored?.version === 2 && stored.runtimes && typeof stored.runtimes === 'object'
+        ? { version: 2, legacyClaimed: stored.legacyClaimed === true, runtimes: stored.runtimes }
+        : { version: 2, legacyClaimed: false, runtimes: {} };
 };
-const writeWorktreeProjectEnvelope = (envelope: WorktreeProjectMapEnvelope): void => {
-    const runtimes = Object.fromEntries(
-        Object.entries(envelope.runtimes)
-            .sort(([, left], [, right]) => right.updatedAt - left.updatedAt)
-            .slice(0, MAX_WORKTREE_PROJECT_RUNTIME_MAPS),
-    );
-    localStorage.setItem(WORKTREE_PROJECT_MAP_KEY, JSON.stringify({ ...envelope, runtimes }));
+
+const saveWorktreeProjectMap = (runtimeKey: string, entries: WorktreeProjectMap): void => {
+    const runtimes = { ...readWorktreeProjectEnvelope().runtimes, [runtimeKey]: { updatedAt: Date.now(), entries } };
+    const newest = Object.entries(runtimes)
+        .sort(([, left], [, right]) => right.updatedAt - left.updatedAt)
+        .slice(0, MAX_WORKTREE_PROJECT_RUNTIME_MAPS);
+    const envelope: WorktreeProjectMapEnvelope = {
+        version: 2,
+        legacyClaimed: true,
+        runtimes: Object.fromEntries(newest),
+    };
+    getSafeStorage().setItem(WORKTREE_PROJECT_MAP_KEY, JSON.stringify(envelope));
+    getSafeStorage().removeItem(LEGACY_WORKTREE_PROJECT_MAP_KEY);
 };
-const getWorktreeProjectMap = (): Record<string, string> => {
-    const runtimeKey = getRuntimeKey() || 'default';
-    const existing = _worktreeProjectMaps.get(runtimeKey);
-    if (existing) return existing;
+
+const getWorktreeProjectMap = (runtimeKey: string): WorktreeProjectMap => {
+    const loaded = worktreeProjectMaps.get(runtimeKey);
+    if (loaded) return loaded;
+
     const envelope = readWorktreeProjectEnvelope();
-    let map = envelope.runtimes[runtimeKey]?.entries ?? null;
+    let map = envelope.runtimes[runtimeKey]?.entries;
     if (!map && !envelope.legacyClaimed) {
-        try {
-            const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LEGACY_WORKTREE_PROJECT_MAP_KEY) : null;
-            map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-            envelope.legacyClaimed = true;
-            envelope.runtimes[runtimeKey] = { updatedAt: Date.now(), entries: map };
-            writeWorktreeProjectEnvelope(envelope);
-            localStorage.removeItem(LEGACY_WORKTREE_PROJECT_MAP_KEY);
-        } catch {
-            map = {};
-        }
+        map = (readStoredJson<WorktreeProjectMap>(LEGACY_WORKTREE_PROJECT_MAP_KEY) ?? {}) as WorktreeProjectMap;
+        saveWorktreeProjectMap(runtimeKey, map);
     }
-    const result = map ?? {};
-    _worktreeProjectMaps.set(runtimeKey, result);
-    return result;
-};
-const rememberWorktreeProject = (worktree: string, project: string): void => {
-    if (!worktree || !project || worktree === project) return;
-    const map = getWorktreeProjectMap();
-    if (map[worktree] === project) return;
-    map[worktree] = project;
-    try {
-        const runtimeKey = getRuntimeKey() || 'default';
-        const envelope = readWorktreeProjectEnvelope();
-        envelope.legacyClaimed = true;
-        envelope.runtimes[runtimeKey] = { updatedAt: Date.now(), entries: map };
-        writeWorktreeProjectEnvelope(envelope);
-        localStorage.removeItem(LEGACY_WORKTREE_PROJECT_MAP_KEY);
-    } catch {
-        // localStorage quota exceeded — ignore; live resolution still works.
-    }
-};
-
-const normalizeConfigPath = (value: string | null | undefined): string | null => {
-    const result = normalizePath(value);
-    if (result === null) return null;
-    return result || '/';
-};
-
-const getKnownProjectDirectories = (): string[] => {
-    try {
-        return useProjectsStore.getState().projects
-            .map((project) => normalizeConfigPath(project.path))
-            .filter((path): path is string => Boolean(path));
-    } catch {
-        return [];
-    }
+    map ??= {};
+    worktreeProjectMaps.set(runtimeKey, map);
+    return map;
 };
 
 export const getFallbackProjectDirectory = (): string | null => {
-    try {
-        const { projects, activeProjectId } = useProjectsStore.getState();
-        const active = activeProjectId
-            ? projects.find((project) => project.id === activeProjectId)
-            : null;
-        return normalizeConfigPath(active?.path ?? projects[0]?.path ?? null);
-    } catch {
-        return null;
-    }
+    const { projects, activeProjectId } = useProjectsStore.getState();
+    const active = projects.find((project) => project.id === activeProjectId);
+    return normalizePath((active ?? projects[0])?.path);
 };
 
 /**
- * Map a directory to its CONFIG scope. Providers/agents/defaults are defined at
- * the PROJECT level (Pi.json), so a worktree must inherit its parent
- * project's config instead of maintaining — and re-fetching — its own
- * per-worktree snapshot. Returns the owning project's path when the directory is
- * a known worktree, else the directory unchanged.
+ * The folder whose providers and defaults apply in `directory`: a project's
+ * own, or for a worktree its project's. Null when neither is known.
  */
 export const resolveConfigDirectory = (directory: string | null | undefined): string | null => {
-    const dir = normalizeConfigPath(directory);
-    const projects = getKnownProjectDirectories();
+    const dir = normalizePath(directory);
     if (!dir) return null;
-    if (projects.includes(dir)) return dir;
-
-    // 1. Persisted mapping — resolves synchronously when the async worktree
-    //    discovery has not populated the runtime map yet.
-    const cached = normalizeConfigPath(getWorktreeProjectMap()[dir]);
+    const { projects } = useProjectsStore.getState();
+    if (projects.some((project) => normalizePath(project.path) === dir)) return dir;
+    const runtimeKey = getRuntimeKey() || 'default';
+    const map = getWorktreeProjectMap(runtimeKey);
+    const cached = normalizePath(map[dir]);
     if (cached) return cached;
-    // 2. Live resolution via projects + discovered worktree map; cache the hit.
-    try {
-        const registeredProjects = useProjectsStore.getState().projects;
-        const project = resolveProjectForSessionDirectory(
-            registeredProjects,
-            buildAvailableWorktreesByProject(registeredProjects, useWorktreeStore.getState()),
-            dir,
-        );
-        const projectPath = normalizeConfigPath(project?.path ?? null);
-        if (projectPath && projectPath !== dir) {
-            rememberWorktreeProject(dir, projectPath);
-            return projectPath;
-        }
-    } catch {
-        return null;
-    }
-    return null;
+    const project = resolveProjectForSessionDirectory(
+        projects,
+        buildAvailableWorktreesByProject(projects, useWorktreeStore.getState()),
+        dir,
+    );
+    const projectPath = normalizePath(project?.path);
+    if (!projectPath) return null;
+    map[dir] = projectPath;
+    saveWorktreeProjectMap(runtimeKey, map);
+    return projectPath;
 };
 
 export const toConfigDirectoryKey = (directory: string | null | undefined): string =>

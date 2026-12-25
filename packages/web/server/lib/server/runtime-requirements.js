@@ -11,7 +11,7 @@ export const NO_SUPPORTED_RUNTIME_MESSAGE =
   `No supported server runtime found. Install Node.js ${MIN_NODE_VERSION_STRING} or newer, or Bun ${MIN_BUN_VERSION_STRING} or newer.`;
 const NODE_PROBE_BIN = 'node';
 
-export function getBunBinary(env = process.env) {
+function getBunBinary(env = process.env) {
   if (env && typeof env.BUN_BINARY === 'string' && env.BUN_BINARY.trim().length > 0) {
     return env.BUN_BINARY.trim();
   }
@@ -65,15 +65,14 @@ export function isSupportedBunVersion(value) {
   return compareVersion(parsed, MIN_BUN_VERSION) >= 0;
 }
 
-function probeVersionOutput(bin, spawnSyncFn = spawnSync, timeoutMs = RUNTIME_PROBE_TIMEOUT_MS) {
+function probeVersionOutput(bin, spawnSyncFn) {
   if (typeof bin !== 'string' || bin.trim().length === 0) return null;
-  const runner = typeof spawnSyncFn === 'function' ? spawnSyncFn : spawnSync;
   try {
-    const result = runner(bin.trim(), ['--version'], {
+    const result = spawnSyncFn(bin.trim(), ['--version'], {
       encoding: 'utf8',
       stdio: 'pipe',
       windowsHide: true,
-      timeout: timeoutMs,
+      timeout: RUNTIME_PROBE_TIMEOUT_MS,
     });
     if (!result || result.error || result.status !== 0) return null;
     const output = typeof result.stdout === 'string' ? result.stdout.trim() : '';
@@ -81,11 +80,6 @@ function probeVersionOutput(bin, spawnSyncFn = spawnSync, timeoutMs = RUNTIME_PR
   } catch {
     return null;
   }
-}
-
-function resolveProbeTimeout(options = {}) {
-  const candidate = options.probeTimeoutMs ?? options.timeoutMs ?? RUNTIME_PROBE_TIMEOUT_MS;
-  return Number.isFinite(candidate) && candidate > 0 ? candidate : RUNTIME_PROBE_TIMEOUT_MS;
 }
 
 function getCurrentNodeExecutable(options = {}) {
@@ -112,19 +106,18 @@ function getCurrentBunExecutable(options = {}) {
 function findSupportedNodeExecutable(options = {}) {
   const current = getCurrentNodeExecutable(options);
   if (current) return current;
-  const nodeBin = options.nodeBin ?? NODE_PROBE_BIN;
   const spawnSyncFn = options.spawnSyncFn ?? spawnSync;
   // Bounded: probe errors (ENOENT, timeout, non-zero) return null so
   // resolution falls through to Bun instead of throwing.
-  const probedVersion = probeVersionOutput(nodeBin, spawnSyncFn, resolveProbeTimeout(options));
-  if (probedVersion && isSupportedNodeVersion(probedVersion)) return nodeBin;
+  const probedVersion = probeVersionOutput(NODE_PROBE_BIN, spawnSyncFn);
+  if (probedVersion && isSupportedNodeVersion(probedVersion)) return NODE_PROBE_BIN;
   return null;
 }
 
 function isBunInstalled(options = {}) {
   const bunBin = options.bunBin ?? getBunBinary(options.env ?? process.env);
   const spawnSyncFn = options.spawnSyncFn ?? spawnSync;
-  const probedVersion = probeVersionOutput(bunBin, spawnSyncFn, resolveProbeTimeout(options));
+  const probedVersion = probeVersionOutput(bunBin, spawnSyncFn);
   if (!probedVersion) return false;
   return isSupportedBunVersion(probedVersion);
 }

@@ -6,7 +6,8 @@ import { EXTENSION_ITEM_ID_PATTERN, EXTENSION_PANEL_ID_PATTERN } from '@/lib/pi/
 import { cn } from '@/lib/utils';
 import { useSessionDirectory } from '@/sync/sync-context';
 import { VISUAL_MESSAGE_KEY, buildVisualDocument, canOpenLink, pageUserActive, readVisualTheme } from '@/plugins/visuals/document';
-import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from '@/plugins/visuals/frameHeights';
+import { contentKey } from '@/lib/hash';
+import { pageHeights } from '@/plugins/visuals/frameHeights';
 import { useNearViewport } from '@/plugins/visuals/frameHooks';
 import { PageFrame } from '@/plugins/visuals/VisualFrame';
 import { runSessionCommand } from './runCommand';
@@ -90,10 +91,10 @@ export const ExtensionFrame: React.FC<ExtensionFrameProps> = ({
     const mounted = layout === 'fill' || near;
     const [height, setHeight] = React.useState<number | null>(null);
     // The height this page had last time, until it reports one.
-    const heightKey = React.useMemo(() => pageHeightKey(html), [html]);
+    const heightKey = React.useMemo(() => contentKey(html), [html]);
     const handleHeight = React.useCallback((next: number) => {
         const fitted = Math.min(MAX_INLINE_HEIGHT, Math.max(MIN_HEIGHT, next));
-        rememberPageHeight(heightKey, fitted);
+        pageHeights.set(heightKey, fitted);
         setHeight(fitted);
     }, [heightKey]);
 
@@ -177,7 +178,7 @@ export const ExtensionFrame: React.FC<ExtensionFrameProps> = ({
             </div>
         );
     }
-    const shown = height ?? rememberedPageHeight(heightKey) ?? PLACEHOLDER_HEIGHT;
+    const shown = height ?? pageHeights.get(heightKey) ?? PLACEHOLDER_HEIGHT;
     // Pulled out by the page's 8px gutter, so its content lines up with the reply text.
     return (
         <div ref={hostRef} className={cn('-mx-2', className)} style={{ height: shown }} data-extension-frame="inline">

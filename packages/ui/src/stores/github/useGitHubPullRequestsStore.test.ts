@@ -95,13 +95,13 @@ describe('useGitHubPullRequestsStore collections', () => {
       }) as never,
     });
     const store = useGitHubPullRequestsStore.getState();
-    await store.ensureCollection(directory, repo, 'open', api);
+    await store.refreshCollections(directory, repo, 'open', api);
     await store.loadMoreCollection(directory, repo, 'open', api);
     expect(getPullsCollectionEntry(repo, 'open')?.data?.items.map((item) => item.number)).toEqual([1, 2]);
 
     // A failing next page must not drop the loaded first page or the cursor.
     useGitHubPullRequestsStore.getState().resetForRuntimeSwitch();
-    await useGitHubPullRequestsStore.getState().ensureCollection(directory, repo, 'open', api);
+    await useGitHubPullRequestsStore.getState().refreshCollections(directory, repo, 'open', api);
     shouldFail = true;
     await useGitHubPullRequestsStore.getState().loadMoreCollection(directory, repo, 'open', api);
     const entry = getPullsCollectionEntry(repo, 'open');
@@ -146,7 +146,7 @@ describe('useGitHubPullRequestsStore collections', () => {
       }) as never,
     });
     const store = useGitHubPullRequestsStore.getState();
-    await store.ensureCollection(directory, repo, 'open', api);
+    await store.refreshCollections(directory, repo, 'open', api);
     const query = { state: 'open' as const, involvement: 'all' as const, q: 'boom' };
     await store.searchRemote(directory, repo, query, api);
     const remote = getPullsRemoteEntry(repo, query);

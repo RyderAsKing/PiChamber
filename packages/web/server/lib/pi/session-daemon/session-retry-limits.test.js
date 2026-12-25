@@ -1,53 +1,37 @@
-import { describe, expect, test } from 'vitest';
-import { join } from 'node:path';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import {
-  PI_FALLBACK_RETRY_LIMIT,
-  resolveEffectiveRetryLimitFromDataDir as resolveEffectiveRetryLimit,
-} from './session-retry-limits.js';
+import { join } from 'node:path';
 
-const makeDataDir = (sidecar) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'pichamber-retry-'));
-  if (sidecar !== undefined) {
-    mkdirSync(join(dataDir, 'pi'), { recursive: true });
-    writeFileSync(join(dataDir, 'pi', 'settings.json'), JSON.stringify(sidecar));
-  }
-  return dataDir;
+import { afterEach, expect, it } from 'vitest';
+
+import { resolveEffectiveRetryLimit } from './session-retry-limits.js';
+
+let dataDir;
+const saveSettings = (text) => {
+  dataDir = mkdtempSync(join(tmpdir(), 'pichamber-retry-'));
+  mkdirSync(join(dataDir, 'pi'));
+  if (text !== undefined) writeFileSync(join(dataDir, 'pi', 'settings.json'), text);
 };
+afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
 
-describe('resolveEffectiveRetryLimit', () => {
-  test('explicit payload value wins and is validated', async () => {
-    await expect(resolveEffectiveRetryLimit({ payloadRetryLimit: 7, dataDir: makeDataDir({ defaultRetryLimit: 2 }) })).resolves.toBe(7);
-    await expect(resolveEffectiveRetryLimit({ payloadRetryLimit: -1, dataDir: undefined })).rejects.toThrow('between 0 and 10');
-    await expect(resolveEffectiveRetryLimit({ payloadRetryLimit: 11, dataDir: undefined })).rejects.toThrow('between 0 and 10');
-    await expect(resolveEffectiveRetryLimit({ payloadRetryLimit: 2.5, dataDir: undefined })).rejects.toThrow('between 0 and 10');
-  });
+it.each([
+  ['the session\'s own limit', 7, '{"defaultRetryLimit":2}', 7],
+  ['the saved default', undefined, '{"defaultRetryLimit":9}', 9],
+  ['Pi\'s own with no settings file', undefined, undefined, undefined],
+  ['Pi\'s own with no default saved', undefined, '{"version":1}', undefined],
+  ['Pi\'s own with a cleared default', undefined, '{"defaultRetryLimit":null}', undefined],
+])('uses %s', async (_case, payloadRetryLimit, saved, limit) => {
+  saveSettings(saved);
+  expect(await resolveEffectiveRetryLimit({ payloadRetryLimit, dataDir })).toBe(limit);
+});
 
-  test('sidecar default applies when no explicit value is given', async () => {
-    const dataDir = makeDataDir({ version: 1, defaultRetryLimit: 9 });
-    await expect(resolveEffectiveRetryLimit({ dataDir })).resolves.toBe(9);
-  });
+it.each([-1, 11, 2.5, 'five'])('refuses %j, asked for or saved', async (limit) => {
+  saveSettings(JSON.stringify({ defaultRetryLimit: limit }));
+  await expect(resolveEffectiveRetryLimit({ dataDir })).rejects.toThrow('between 0 and 10');
+  await expect(resolveEffectiveRetryLimit({ payloadRetryLimit: limit, dataDir })).rejects.toThrow('between 0 and 10');
+});
 
-  test(`no sidecar resolves to undefined so Pi stays authoritative (built-in fallback ${PI_FALLBACK_RETRY_LIMIT})`, async () => {
-    // No settings file at all.
-    await expect(resolveEffectiveRetryLimit({ dataDir: makeDataDir(undefined) })).resolves.toBeUndefined();
-    // File exists but has no retry key.
-    await expect(resolveEffectiveRetryLimit({ dataDir: makeDataDir({ version: 1 }) })).resolves.toBeUndefined();
-    // null is treated as "no override", matching the store's normalize().
-    await expect(resolveEffectiveRetryLimit({ dataDir: makeDataDir({ version: 1, defaultRetryLimit: null }) })).resolves.toBeUndefined();
-  });
-
-  test('a malformed sidecar value fails loudly instead of silently falling back', async () => {
-    const badTypes = [3.5, -1, 11, 'five'];
-    for (const defaultRetryLimit of badTypes) {
-      const dataDir = makeDataDir({ version: 1, defaultRetryLimit });
-      await expect(resolveEffectiveRetryLimit({ dataDir })).rejects.toThrow(/retry limit|JSON/i);
-    }
-    // Malformed JSON surfaces as a syntax error, not a silent undefined.
-    const dataDir = mkdtempSync(join(tmpdir(), 'pichamber-retry-'));
-    mkdirSync(join(dataDir, 'pi'), { recursive: true });
-    writeFileSync(join(dataDir, 'pi', 'settings.json'), '{ not json');
-    await expect(resolveEffectiveRetryLimit({ dataDir })).rejects.toThrow();
-  });
+it('fails on a settings file that is not JSON', async () => {
+  saveSettings('{ not json');
+  await expect(resolveEffectiveRetryLimit({ dataDir })).rejects.toThrow(SyntaxError);
 });

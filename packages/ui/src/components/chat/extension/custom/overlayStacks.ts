@@ -1,10 +1,18 @@
 import { stripAnsi } from '@/lib/pi/ansi';
 import type { PiExtensionSurfaceState } from '@/lib/pi/reducers/customSurfaceReducers';
+import { LINE_HEIGHT } from './surfaceDom';
 
-/**
- * Tab stacks for overlay panels: which panels share a stack, what each tab is called, and where a
- * stack sits. Pure, so the rules are testable without a DOM.
- */
+/** Where overlays go on the pane, and how the panels one command opened share a tab stack. */
+
+/** Px of PiChamber's surface around an overlay's cells: 4 px padding and a 1 px border. */
+export const OVERLAY_FRAME = 5;
+/** The raised surface every overlay sits on; stacked cards behind use it too. */
+export const OVERLAY_SURFACE = 'rounded-lg border border-border/80 bg-card shadow-md';
+
+/** An overlay's place and size, in cells. */
+export const layoutOf = (surface: PiExtensionSurfaceState): { row: number; col: number; width: number; height: number } => (
+  surface.frame?.layout ?? { row: 0, col: 0, width: 40, height: 1 }
+);
 
 /** An overlay drawn on the pane screen right now. */
 export const isShownOverlay = (surface: PiExtensionSurfaceState): boolean => (
@@ -107,3 +115,13 @@ export const titleTabSpot = (
   if (top + box.height + space <= screenHeight) return 'below';
   return 'inside';
 };
+
+/**
+ * Puts a box at the daemon's cell position, kept inside this pane (surface
+ * edge included) while a narrower client waits for its redraw.
+ */
+export const placementStyle = (layout: ReturnType<typeof layoutOf>): React.CSSProperties => ({
+  left: `max(0px, min(${layout.col}ch, 100% - ${layout.width}ch - ${2 * OVERLAY_FRAME}px))`,
+  top: `max(0px, min(${layout.row * LINE_HEIGHT}px, 100% - ${layout.height * LINE_HEIGHT + 2 * OVERLAY_FRAME}px))`,
+  maxWidth: '100%',
+});

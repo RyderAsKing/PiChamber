@@ -44,48 +44,24 @@ export const PIERRE_STICKY_SCROLLBAR_HIDE_CSS = `
   }
 `;
 
-/**
- * Find every live horizontal scroller under `host`. Covers both Pierre
- * hosts (`FileDiff` and `File` render `<diffs-container>`) and both modes
- * (unified: one `[data-code]`; split: deletions + additions).
- */
-export function findPierreScrollers(host: Element | null): HTMLElement[] {
+/** Every live Pierre shadow root under `host`: `FileDiff` and `File` both render `<diffs-container>`. */
+function findShadowRoots(host: Element | null): ShadowRoot[] {
   if (!host) return [];
-  const containers: Element[] = [];
-  if (host.tagName === 'DIFFS-CONTAINER') containers.push(host);
-  const found = host.querySelectorAll('diffs-container');
-  for (const container of found) containers.push(container);
-  const scrollers: HTMLElement[] = [];
-  for (const container of containers) {
-    const shadowRoot = (container as HTMLElement).shadowRoot;
-    if (!shadowRoot) continue;
-    const codes = shadowRoot.querySelectorAll('[data-code]');
-    for (const code of codes) scrollers.push(code as HTMLElement);
-  }
-  return scrollers;
+  const containers = host.tagName === 'DIFFS-CONTAINER' ? [host] : [];
+  containers.push(...host.querySelectorAll('diffs-container'));
+  return containers.flatMap((container) => container.shadowRoot ?? []);
 }
 
-/** Find every Pierre shadow root under `host` (for change observation). */
-export function findPierreShadowRoots(host: Element | null): ShadowRoot[] {
-  if (!host) return [];
-  const containers: Element[] = [];
-  if (host.tagName === 'DIFFS-CONTAINER') containers.push(host);
-  const found = host.querySelectorAll('diffs-container');
-  for (const container of found) containers.push(container);
-  const roots: ShadowRoot[] = [];
-  for (const container of containers) {
-    const shadowRoot = (container as HTMLElement).shadowRoot;
-    if (shadowRoot) roots.push(shadowRoot);
-  }
-  return roots;
-}
+/** Every horizontal scroller in them: one `[data-code]` per unified view, two per split one. */
+const findScrollers = (roots: ShadowRoot[]): HTMLElement[] =>
+  roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>('[data-code]')]);
 
 /**
  * Copy `scrollLeft` from `source` to every target whose position differs.
  * Assigning an unchanged `scrollLeft` fires no scroll event, so
  * proxy<->scroller echoes converge instead of looping.
  */
-export function syncScrollLeft(
+function syncScrollLeft(
   source: Pick<HTMLElement, 'scrollLeft'>,
   targets: Array<Pick<HTMLElement, 'scrollLeft'>>,
 ): void {
@@ -103,7 +79,7 @@ export function syncScrollLeft(
  * (virtualized diffs only render the visible window), so this is
  * recomputed as rows render.
  */
-export function maxScrollOverflowOf(
+function maxScrollOverflowOf(
   scrollers: Array<Pick<HTMLElement, 'scrollWidth' | 'clientWidth'>>,
 ): number {
   let max = 0;
@@ -114,19 +90,14 @@ export function maxScrollOverflowOf(
   return max;
 }
 
-/** The proxy bar is only useful when content actually overflows (1px tolerance). */
-export function isHorizontallyOverflowing(overflow: number): boolean {
-  return overflow > 1;
-}
-
-export interface StickyScrollbarController {
+interface StickyScrollbarController {
   /** Re-discover scrollers and recompute width/visibility. */
   refresh: () => void;
   /** Remove every listener/observer. */
   dispose: () => void;
 }
 
-export interface StickyScrollbarControllerOptions {
+interface StickyScrollbarControllerOptions {
   /** The sticky proxy bar (scrolls horizontally, drives the scrollers). */
   proxy: HTMLElement;
   /** Inner spacer whose width mirrors the widest scroller content. */
@@ -182,12 +153,7 @@ export function createStickyScrollbarController(
     if (syncing) return;
     syncing = true;
     try {
-      syncScrollLeft(source, [proxy]);
-      for (const scroller of scrollers) {
-        if (scroller !== source && scroller.scrollLeft !== source.scrollLeft) {
-          scroller.scrollLeft = source.scrollLeft;
-        }
-      }
+      syncScrollLeft(source, [proxy, ...scrollers]);
     } finally {
       syncing = false;
     }
@@ -195,8 +161,8 @@ export function createStickyScrollbarController(
 
   const refresh = (): void => {
     if (disposed) return;
-    const host = getHost();
-    const next = findPierreScrollers(host);
+    const roots = findShadowRoots(getHost());
+    const next = findScrollers(roots);
     if (!sameMembers(scrollers, next)) {
       detachScrollerListeners?.();
       scrollers = next;
@@ -209,12 +175,13 @@ export function createStickyScrollbarController(
       detachScrollerListeners = () => {
         for (const cleanup of cleanups) cleanup();
       };
-      observeShadowRoots();
+      observeShadowRoots(roots);
       observeSizes();
     }
     const overflow = maxScrollOverflowOf(scrollers);
     spacer.style.width = `${proxy.clientWidth + overflow}px`;
-    setVisible(isHorizontallyOverflowing(overflow));
+    // The bar is only useful when code overflows by more than a rounding error.
+    setVisible(overflow > 1);
   };
 
   const scheduleRefresh = (): void => {
@@ -229,11 +196,11 @@ export function createStickyScrollbarController(
     }
   };
 
-  const observeShadowRoots = (): void => {
+  const observeShadowRoots = (roots: ShadowRoot[]): void => {
     for (const observer of shadowObservers) observer.disconnect();
     shadowObservers = [];
     if (typeof MutationObserver === 'undefined') return;
-    for (const root of findPierreShadowRoots(getHost())) {
+    for (const root of roots) {
       const observer = new MutationObserver(scheduleRefresh);
       observer.observe(root, { childList: true, subtree: true });
       shadowObservers.push(observer);

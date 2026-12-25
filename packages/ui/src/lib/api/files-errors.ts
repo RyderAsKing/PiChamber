@@ -22,19 +22,16 @@ export class FilesystemError extends Error {
 export class FileRevisionConflictError extends FilesystemError {
   readonly currentRevision: string | null;
   readonly exists: boolean;
-  readonly filePath: string;
 
   constructor(message: string, options: {
     currentRevision?: string | null;
     exists?: boolean;
-    path?: string;
     status?: number;
   } = {}) {
     super(message, { reason: 'file-revision-conflict', status: options.status ?? 409 });
     this.name = 'FileRevisionConflictError';
     this.currentRevision = options.currentRevision ?? null;
     this.exists = options.exists ?? (options.currentRevision != null);
-    this.filePath = options.path ?? '';
   }
 }
 

@@ -2,6 +2,7 @@ import dns from 'node:dns';
 import net from 'node:net';
 
 import { isServerNetworkHost, isServerNetworkSource } from '../security/server-network-host.js';
+import { within } from './within.js';
 
 // A page's load waits this long for the server-network check of its name.
 const NAME_CHECK_TIMEOUT_MS = 5_000;
@@ -22,24 +23,11 @@ const hostOf = (value) => {
 
 /** Whether a page at `url` is a public page (not about:blank, data:, or the server's network). */
 const isPublicPage = (url) => {
-  const host = typeof url === 'string' ? hostOf(url) : null;
+  const host = hostOf(url);
   return Boolean(host) && !isServerNetworkSource(host);
 };
 
-/**
- * Whether a page load to `url` must be refused because it would reach the
- * server's own network from a public page. `from` is the address that caused
- * the load: the page showing, or the page that redirected. Loads the person
- * asked for (typed, back, forward, reload) pass `from = null`.
- */
-export const isBlockedServerNetworkLoad = ({ url, from }) => {
-  const host = hostOf(url);
-  if (!host || !isServerNetworkHost(host)) return false;
-  if (from === null) return false;
-  return isPublicPage(from);
-};
-
-const lookupAll = (host) => dns.promises.lookup(host, { all: true });
+const lookupAll = async (host) => dns.promises.lookup(host, { all: true });
 
 const remember = (map, key, value) => {
   map.set(key, value);
@@ -56,15 +44,14 @@ const remember = (map, key, value) => {
  * Pages register an owner:
  * - `sourceUrl()`: the address loads in the page come from;
  * - `consumeUserLoad(url)`: whether a main-frame load is one the person asked for;
- * - `blocked(url, { mainFrame })`: a load was refused;
- * - optional `admit(url, { mainFrame })`: return false to cancel an allowed load.
+ * - `blocked(url, { mainFrame })`: a load was refused.
  *
  * A request is linked to its page through its frame: the page's own target,
  * or a chain of parent frames reported by the page (`frameAttached`) or by
  * Chrome (out-of-process frames). A request whose page cannot be found is
  * judged as coming from a public page.
  */
-export const createNetworkGuard = ({ lookup = lookupAll, onPopupTarget = () => null, log = () => {} } = {}) => {
+export const createNetworkGuard = ({ lookup = lookupAll, onPopupTarget, log }) => {
   let session = null;
   const owners = new Map();
   const parents = new Map();
@@ -103,9 +90,13 @@ export const createNetworkGuard = ({ lookup = lookupAll, onPopupTarget = () => n
 
   const send = (method, params) => session?.send(method, params).catch(() => {});
 
-  const decide = async ({ url, from, unknownSource }) => {
-    if (from === null) return 'allow';
-    if (!unknownSource && !isPublicPage(from)) return 'allow';
+  /**
+   * Whether a load of `url` may go on: 'allow', 'block', or the reason it
+   * fails. `from` is the address of the page it comes from, or undefined when
+   * that page is unknown.
+   */
+  const decide = async (url, from) => {
+    if (from !== undefined && !isPublicPage(from)) return 'allow';
     const host = hostOf(url);
     if (!host) return 'allow';
     if (isServerNetworkHost(host)) return 'block';
@@ -114,50 +105,30 @@ export const createNetworkGuard = ({ lookup = lookupAll, onPopupTarget = () => n
     // Chrome resolves the name again itself, so a name that changes its
     // answer in between (DNS rebinding) is not caught. A name that cannot be
     // checked does not load: Chrome shows its own error page for it.
-    let timer;
-    const timedOut = new Promise((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), NAME_CHECK_TIMEOUT_MS);
-      timer.unref?.();
-    });
-    try {
-      const addresses = await Promise.race([Promise.resolve().then(() => lookup(host)), timedOut]);
-      if (addresses === 'timeout') return 'TimedOut';
-      if (!Array.isArray(addresses) || addresses.length === 0) return 'NameNotResolved';
-      return addresses.some((entry) => isServerNetworkHost(entry.address)) ? 'block' : 'allow';
-    } catch {
-      return 'NameNotResolved';
-    } finally {
-      clearTimeout(timer);
-    }
+    const addresses = await within(lookup(host).catch(() => []), NAME_CHECK_TIMEOUT_MS, null);
+    if (!addresses) return 'TimedOut';
+    if (addresses.length === 0) return 'NameNotResolved';
+    return addresses.some((entry) => isServerNetworkHost(entry.address)) ? 'block' : 'allow';
   };
 
-  const onRequestPaused = async ({ requestId, request, frameId, redirectedRequestId }) => {
-    const url = request?.url || '';
+  const onRequestPaused = async ({ requestId, request: { url }, frameId, redirectedRequestId }) => {
     remember(requestUrls, requestId, url);
     const found = ownerOf(frameId) ?? await waitForOwner(frameId);
     const mainFrame = found?.mainFrame === true;
-    let from;
-    if (redirectedRequestId && requestUrls.has(redirectedRequestId)) from = requestUrls.get(redirectedRequestId);
-    else if (mainFrame && found.owner.consumeUserLoad(url)) from = null;
-    else from = found ? found.owner.sourceUrl() : undefined;
-    const outcome = await decide({ url, from, unknownSource: !found && from === undefined });
-    if (outcome === 'block') {
+    const redirectedFrom = requestUrls.get(redirectedRequestId);
+    const asked = !redirectedFrom && mainFrame && found.owner.consumeUserLoad(url);
+    const outcome = asked ? 'allow' : await decide(url, redirectedFrom ?? found?.owner.sourceUrl());
+    if (outcome === 'allow') {
+      await send('Fetch.continueRequest', { requestId });
+    } else if (outcome === 'block') {
       // Cancel rather than fail: the current page stays, with no error page
       // standing in for the blocked address that Reload would then load.
       await send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
       if (found) found.owner.blocked(url, { mainFrame });
       else log(`[server-browser] blocked a frame of an unknown page from loading ${hostOf(url)}`);
-      return;
-    }
-    if (outcome !== 'allow') {
+    } else {
       await send('Fetch.failRequest', { requestId, errorReason: outcome });
-      return;
     }
-    if (found?.owner.admit && found.owner.admit(url, { mainFrame }) === false) {
-      await send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
-      return;
-    }
-    await send('Fetch.continueRequest', { requestId });
   };
 
   return {
@@ -180,11 +151,8 @@ export const createNetworkGuard = ({ lookup = lookupAll, onPopupTarget = () => n
         }
         // A popup: its first request pauses after this.
         if (targetInfo.type === 'page' && targetInfo.openerId && owners.has(targetInfo.openerId) && !owners.has(targetInfo.targetId)) {
-          const owner = onPopupTarget({ targetId: targetInfo.targetId, opener: owners.get(targetInfo.openerId) });
-          if (owner) {
-            owners.set(targetInfo.targetId, owner);
-            notify();
-          }
+          owners.set(targetInfo.targetId, onPopupTarget({ targetId: targetInfo.targetId, opener: owners.get(targetInfo.openerId) }));
+          notify();
         }
       });
       session.on('Target.targetDestroyed', ({ targetId }) => {
@@ -208,7 +176,7 @@ export const createNetworkGuard = ({ lookup = lookupAll, onPopupTarget = () => n
     },
 
     removePage(targetId, owner) {
-      if (!owner || owners.get(targetId) === owner) owners.delete(targetId);
+      if (owners.get(targetId) === owner) owners.delete(targetId);
     },
 
     /** A page reported a frame in its own process. */

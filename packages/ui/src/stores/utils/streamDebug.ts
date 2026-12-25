@@ -1,22 +1,11 @@
 import { isPerfHudEnabled } from '@/lib/perf/perfFlags';
+import { getSafeStorage } from './safeStorage';
 
-export const streamDebugEnabled = (): boolean => {
-    if (typeof window === 'undefined') return false;
-    try {
-        return window.localStorage.getItem('pichamber_stream_debug') === '1';
-    } catch {
-        return false;
-    }
-};
+export const streamDebugEnabled = (): boolean => getSafeStorage().getItem('pichamber_stream_debug') === '1';
 
 const STREAM_PERF_STORAGE_KEY = 'pichamber_stream_perf';
 
-type PerfCounter = {
-    count: number;
-    total: number;
-    max: number;
-    last: number;
-};
+type PerfCounter = { count: number; total: number; max: number; last: number };
 
 type StreamPerfState = {
     counters: Map<string, PerfCounter>;
@@ -24,26 +13,17 @@ type StreamPerfState = {
     lastUpdatedAt: number;
 };
 
-type StreamPerfEntry = {
-    metric: string;
-    count: number;
-    avg: number;
-    max: number;
-    total: number;
-    last: number;
-};
-
-export type StreamPerfSnapshot = {
+type StreamPerfSnapshot = {
     enabled: boolean;
     startedAt: number | null;
     lastUpdatedAt: number | null;
     durationMs: number;
-    entries: StreamPerfEntry[];
+    entries: Array<{ metric: string; avg: number } & PerfCounter>;
 };
 
 declare global {
     interface Window {
-        __pichamberStreamPerfState?: StreamPerfState;
+        /** Read by `scripts/profile-*.mjs`. */
         __pichamberStreamPerformance?: {
             setEnabled: (enabled: boolean) => void;
             reset: () => void;
@@ -52,167 +32,79 @@ declare global {
     }
 }
 
-const readInitialStreamPerfEnabled = (): boolean => {
-    if (typeof window === 'undefined') return false;
-    try {
-        return window.localStorage.getItem(STREAM_PERF_STORAGE_KEY) === '1';
-    } catch {
-        return false;
-    }
+let enabledByHand = getSafeStorage().getItem(STREAM_PERF_STORAGE_KEY) === '1';
+let perfState: StreamPerfState | null = null;
+
+const isStreamPerfWanted = (): boolean => enabledByHand || isPerfHudEnabled();
+
+const newPerfState = (): StreamPerfState => {
+    const startedAt = Date.now();
+    return { counters: new Map(), startedAt, lastUpdatedAt: startedAt };
 };
 
-let streamPerfEnabled = readInitialStreamPerfEnabled();
-
-const isStreamPerfWanted = (): boolean => streamPerfEnabled || isPerfHudEnabled();
-
-const nowMs = (): number => {
-    if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
-        return performance.now();
-    }
-    return Date.now();
-};
-
-const ensureStreamPerfState = (): StreamPerfState | null => {
-    if (!isStreamPerfWanted() || typeof window === 'undefined') {
-        return null;
-    }
-
-    if (!window.__pichamberStreamPerfState) {
-        const startedAt = Date.now();
-        window.__pichamberStreamPerfState = {
-            counters: new Map<string, PerfCounter>(),
-            startedAt,
-            lastUpdatedAt: startedAt,
-        };
-    }
-
-    return window.__pichamberStreamPerfState;
-};
-
-const normalizePerfEntries = (counters: Map<string, PerfCounter>): StreamPerfEntry[] => {
-    return Array.from(counters.entries())
-        .map(([metric, bucket]) => ({
-            metric,
-            count: bucket.count,
-            avg: bucket.count > 0 ? Number((bucket.total / bucket.count).toFixed(3)) : 0,
-            max: Number(bucket.max.toFixed(3)),
-            total: Number(bucket.total.toFixed(3)),
-            last: Number(bucket.last.toFixed(3)),
-        }))
-        .sort((a, b) => b.total - a.total || b.count - a.count);
-};
-
-const updatePerfCounter = (metric: string, amount: number): void => {
-    const state = ensureStreamPerfState();
-    if (!state) {
-        return;
-    }
-
-    const bucket = state.counters.get(metric) ?? { count: 0, total: 0, max: 0, last: 0 };
-    bucket.count += 1;
-    bucket.total += amount;
-    bucket.max = Math.max(bucket.max, amount);
-    bucket.last = amount;
-    state.counters.set(metric, bucket);
-    state.lastUpdatedAt = Date.now();
-};
-
-export const setStreamPerfEnabled = (enabled: boolean): void => {
-    streamPerfEnabled = enabled;
-    if (typeof window === 'undefined') {
-        return;
-    }
-
-    try {
-        if (enabled) {
-            window.localStorage.setItem(STREAM_PERF_STORAGE_KEY, '1');
-            window.__pichamberStreamPerfState = {
-                counters: new Map<string, PerfCounter>(),
-                startedAt: Date.now(),
-                lastUpdatedAt: Date.now(),
-            };
-            return;
-        }
-
-        window.localStorage.removeItem(STREAM_PERF_STORAGE_KEY);
-        if (!isPerfHudEnabled()) {
-            delete window.__pichamberStreamPerfState;
-        }
-    } catch {
-        // ignore storage failures in debug helper
-    }
+const record = (metric: string, amount: number): void => {
+    if (!isStreamPerfWanted()) return;
+    perfState ??= newPerfState();
+    const counter = perfState.counters.get(metric) ?? { count: 0, total: 0, max: 0, last: 0 };
+    counter.count += 1;
+    counter.total += amount;
+    counter.max = Math.max(counter.max, amount);
+    counter.last = amount;
+    perfState.counters.set(metric, counter);
+    perfState.lastUpdatedAt = Date.now();
 };
 
 export const resetStreamPerf = (): void => {
-    if (typeof window === 'undefined') {
-        return;
-    }
-
-    if (isStreamPerfWanted()) {
-        window.__pichamberStreamPerfState = {
-            counters: new Map<string, PerfCounter>(),
-            startedAt: Date.now(),
-            lastUpdatedAt: Date.now(),
-        };
-    }
+    if (isStreamPerfWanted()) perfState = newPerfState();
 };
 
+const setStreamPerfEnabled = (enabled: boolean): void => {
+    enabledByHand = enabled;
+    if (enabled) {
+        getSafeStorage().setItem(STREAM_PERF_STORAGE_KEY, '1');
+        perfState = newPerfState();
+        return;
+    }
+    getSafeStorage().removeItem(STREAM_PERF_STORAGE_KEY);
+    if (!isPerfHudEnabled()) perfState = null;
+};
+
+const round = (value: number): number => Number(value.toFixed(3));
+
 export const getStreamPerfSnapshot = (): StreamPerfSnapshot => {
-    if (typeof window === 'undefined') {
-        return {
-            enabled: false,
-            startedAt: null,
-            lastUpdatedAt: null,
-            durationMs: 0,
-            entries: [],
-        };
+    if (!isStreamPerfWanted()) {
+        return { enabled: false, startedAt: null, lastUpdatedAt: null, durationMs: 0, entries: [] };
     }
-
-    const state = ensureStreamPerfState();
-    if (!state) {
-        return {
-            enabled: false,
-            startedAt: null,
-            lastUpdatedAt: null,
-            durationMs: 0,
-            entries: [],
-        };
-    }
-
+    perfState ??= newPerfState();
+    const { counters, startedAt, lastUpdatedAt } = perfState;
     return {
         enabled: true,
-        startedAt: state.startedAt,
-        lastUpdatedAt: state.lastUpdatedAt,
-        durationMs: Math.max(0, Date.now() - state.startedAt),
-        entries: normalizePerfEntries(state.counters),
+        startedAt,
+        lastUpdatedAt,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        entries: [...counters]
+            .map(([metric, { count, total, max, last }]) => ({
+                metric, count, avg: round(total / count), max: round(max), total: round(total), last: round(last),
+            }))
+            .sort((a, b) => b.total - a.total || b.count - a.count),
     };
 };
 
-export const streamPerfCount = (metric: string, count = 1): void => {
-    updatePerfCounter(metric, count);
-};
+export const streamPerfCount = (metric: string, count = 1): void => record(metric, count);
 
-export const streamPerfObserve = (metric: string, value: number): void => {
-    updatePerfCounter(metric, value);
-};
+export const streamPerfObserve = record;
 
 export const streamPerfMark = (metric: string): void => {
-    if (!isStreamPerfWanted() || typeof performance === 'undefined' || typeof performance.mark !== 'function') {
-        return;
-    }
-    performance.mark(`pichamber.${metric}`);
+    if (isStreamPerfWanted()) performance.mark(`pichamber.${metric}`);
 };
 
 export const streamPerfMeasure = <T>(metric: string, fn: () => T): T => {
-    if (!isStreamPerfWanted()) {
-        return fn();
-    }
-
-    const start = nowMs();
+    if (!isStreamPerfWanted()) return fn();
+    const start = performance.now();
     try {
         return fn();
     } finally {
-        updatePerfCounter(metric, nowMs() - start);
+        record(metric, performance.now() - start);
     }
 };
 

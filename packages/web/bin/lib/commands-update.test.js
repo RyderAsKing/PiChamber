@@ -1,446 +1,188 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test } from 'vitest';
 
+import { createUpdateJobStore } from '../../server/lib/updates/job-store.js';
+import { capture, recordRun, useTempDataDir } from '../cli.test-kit.js';
+import { createInstanceAuth } from './cli-instance-auth.js';
 import { createUpdateCommand } from './commands-update.js';
 
-async function withTempPiChamberDataDir(fn) {
-  const previous = process.env.PICHAMBER_DATA_DIR;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-update-test-'));
-  process.env.PICHAMBER_DATA_DIR = dir;
-  try {
-    return await fn(dir);
-  } finally {
-    if (typeof previous === 'string') {
-      process.env.PICHAMBER_DATA_DIR = previous;
-    } else {
-      delete process.env.PICHAMBER_DATA_DIR;
-    }
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
+const dataDir = useTempDataDir();
+const jobFile = () => path.join(dataDir(), 'update-job.json');
+const readJob = () => (fs.existsSync(jobFile()) ? JSON.parse(fs.readFileSync(jobFile(), 'utf8')) : null);
 
-function createTestUpdateCommand(overrides = {}) {
-  const executeUpdate = overrides.executeUpdate || vi.fn(() => ({ success: true, exitCode: 0 }));
-  const getCurrentVersion = overrides.getCurrentVersion || vi.fn()
-    .mockReturnValueOnce('1.0.0')
-    .mockReturnValue('9.9.9');
-  const serveCommand = overrides.serveCommand || vi.fn();
-  const restartUserStartupService = overrides.restartUserStartupService || vi.fn();
-  const updateCommand = createUpdateCommand({
-    packageManagerPath: '/fake/package-manager.js',
-    serveCommand,
-    isInsideSystemdService: overrides.isInsideSystemdService || (() => false),
-    isUserStartupServiceActive: overrides.isUserStartupServiceActive || (() => false),
-    restartUserStartupService,
-    discoverInstances: overrides.discoverInstances,
-    requestShutdown: overrides.requestShutdown,
-    stopProcess: overrides.stopProcess,
-    claimUpdateJob: overrides.claimUpdateJob || vi.fn(async () => ({
-      created: true,
-      job: { id: '10000000-0000-4000-8000-000000000001', state: 'queued' },
+/**
+ * Runs `pichamber update` on a machine with 1.0.0 installed and 9.9.9
+ * released. `machine` changes it: `gets` is the version the install leaves,
+ * `running` the servers (their run files, by pid), `stuck` a pid that will not
+ * stop. `did` lists what was changed, `states` the job's states.
+ */
+const update = async (options = {}, machine = {}) => {
+  const { gets = '9.9.9', latest = '9.9.9', installs = true, running = {}, stuck, service = false, inService = false, launched } = machine;
+  const did = [];
+  const states = [];
+  const served = [];
+  let version = '1.0.0';
+  let jobWhenPrinted;
+  const jobs = createUpdateJobStore({ file: jobFile() });
+  const command = createUpdateCommand({
+    loadPackageManager: async () => ({
+      checkForUpdates: async ({ channel }) => {
+        did.push(`check ${channel}`);
+        return { available: latest !== version, version: latest };
+      },
+      getUpdateCapability: () => machine.capability ?? { supported: true, packageManager: 'npm' },
+      executeUpdate: (packageManager, { targetVersion, silent }) => {
+        did.push(`install ${targetVersion} with ${packageManager}${silent ? '' : ', showing its output'}`);
+        if (installs) version = gets;
+        return { success: installs, exitCode: installs ? 0 : 1 };
+      },
+      getCurrentVersion: () => version,
+      getInstalledVersion: () => version,
+      launchUpdateCommand: async (job) => {
+        did.push(`hand over ${job.targetVersion} from ${job.channel}`);
+        return { success: true, jobId: 'job-1', ...launched };
+      },
+      normalizeServerUpdateChannel: (value) => (value === 'rc' ? 'rc' : 'stable'),
+      isInsidePiChamberSystemdService: () => inService,
+    }),
+    isUserStartupServiceActive: () => service,
+    restartUserStartupService: () => { did.push('restart the service'); },
+    discoverInstances: () => Promise.all(Object.entries(running).map(async ([pid, run]) => {
+      await recordRun(run.port, { pid, ...run });
+      return { ...run, pid: Number(pid) };
     })),
-    readUpdateJob: overrides.readUpdateJob || vi.fn(async () => null),
-    updateUpdateJob: overrides.updateUpdateJob || vi.fn(async () => {}),
-    readServerUpdateChannel: overrides.readServerUpdateChannel || vi.fn(async () => 'stable'),
-    importFromFilePath: vi.fn(async () => ({
-      checkForUpdates: overrides.checkForUpdates || vi.fn(async () => ({ available: true, version: '9.9.9' })),
-      getUpdateCapability: overrides.getUpdateCapability || (() => {
-        const packageManager = (overrides.resolveTrustedUpdatePackageManager || (() => 'npm'))();
-        return packageManager
-          ? { supported: true, code: 'SUPPORTED', packageManager }
-          : { supported: false, code: 'UNSUPPORTED_INSTALL', error: 'This PiChamber copy requires a manual update.' };
-      }),
-      executeUpdate,
-      getCurrentVersion,
-      getInstalledVersion: overrides.getInstalledVersion || getCurrentVersion,
-      isInsidePiChamberSystemdService: overrides.isInsidePiChamberSystemdService || (() => false),
-      launchUpdateCommand: overrides.launchUpdateCommand,
-      normalizeServerUpdateChannel: (value) => value === 'rc' ? 'rc' : 'stable',
-    })),
+    stopServer: async ({ pid }) => {
+      did.push(`stop ${pid}`);
+      return { stopped: pid !== stuck };
+    },
+    serveCommand: async (serveOptions) => {
+      did.push(`serve ${serveOptions.port}`);
+      served.push(serveOptions);
+      return serveOptions.port;
+    },
+    createJobs: () => ({
+      ...jobs,
+      update: (id, changes) => {
+        states.push(changes.state);
+        return jobs.update(id, changes);
+      },
+    }),
+    readServerUpdateChannel: async () => machine.channel ?? 'stable',
   });
-  return { updateCommand, executeUpdate, serveCommand, restartUserStartupService };
-}
+  const { result, error, stdout } = await capture(() => command({ json: true, ...options }), { onPrint: () => { jobWhenPrinted ??= readJob(); } });
+  return { did, states, served, exitCode: result?.exitCode, error, printed: options.quiet ? stdout : stdout && JSON.parse(stdout), jobWhenPrinted };
+};
 
-describe('update command', () => {
-  it('uses the package-manager helpers on the update-available path', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn(() => true);
-      const { updateCommand, executeUpdate } = createTestUpdateCommand();
+const INSTALLED = ['check stable', 'install 9.9.9 with npm'];
 
-      try {
-        await updateCommand({ json: true });
-
-        expect(executeUpdate).toHaveBeenCalledWith('npm', { silent: true, targetVersion: '9.9.9' });
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
+test('installs the new version, then reports it once the job is done', async () => {
+  const { did, printed, exitCode, states, jobWhenPrinted } = await update();
+  expect(did).toEqual(INSTALLED);
+  expect(printed).toMatchObject({
+    status: 'ok', previousVersion: '1.0.0', currentVersion: '9.9.9', latestVersion: '9.9.9', versionVerified: true, updated: true,
   });
+  expect(exitCode).toBe(0);
+  expect(states).toEqual(['installing', 'verifying', 'complete']);
+  expect(jobWhenPrinted).toMatchObject({ state: 'complete', currentVersion: '9.9.9' });
+});
 
-  it('uses the saved server channel unless the CLI supplies an override', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const checkForUpdates = vi.fn(async ({ channel }) => ({ available: false, version: '1.0.0', channel }));
-      const readServerUpdateChannel = vi.fn(async () => 'rc');
-      const { updateCommand } = createTestUpdateCommand({ checkForUpdates, readServerUpdateChannel });
+test.each([
+  ['the saved channel', {}, 'rc', 'check rc'],
+  ['--channel before the saved one', { channel: 'stable' }, 'rc', 'check stable'],
+])('looks at %s, and does nothing when up to date', async (_name, options, channel, check) => {
+  const { did, printed } = await update({ quiet: true, json: false, ...options }, { channel, latest: '1.0.0' });
+  expect(did).toEqual([check]);
+  expect(printed).toBe('up-to-date 1.0.0\n');
+});
 
-      await updateCommand({ quiet: true });
-      await updateCommand({ quiet: true, channel: 'stable' });
+test('restarts the startup service instead of starting servers', async () => {
+  const { did, printed } = await update({}, { service: true, running: { 101: { port: 3001 } } });
+  expect(did).toEqual([...INSTALLED, 'restart the service']);
+  expect(printed).toMatchObject({ startupServiceRestarted: true, restartedCount: 0 });
+});
 
-      expect(checkForUpdates).toHaveBeenNthCalledWith(1, { channel: 'rc' });
-      expect(checkForUpdates).toHaveBeenNthCalledWith(2, { channel: 'stable' });
-      expect(readServerUpdateChannel).toHaveBeenCalledOnce();
-    });
+test('restarts nothing when the new version is not the one installed', async () => {
+  const { did, printed, exitCode } = await update({}, { gets: '1.0.0', service: true });
+  expect(did).toEqual(INSTALLED);
+  expect(printed).toMatchObject({ status: 'warning', currentVersion: '1.0.0', versionVerified: false, messages: [{ code: 'VERSION_MISMATCH' }] });
+  expect(exitCode).toBe(1);
+  expect(readJob()).toMatchObject({ state: 'failed', currentVersion: '1.0.0' });
+});
+
+test('restarts each running server it can, with its settings, and names the others', async () => {
+  const { uiPasswordVerifier } = createInstanceAuth({ uiPassword: 'update-test-pass' });
+  const { did, served, printed, exitCode } = await update({}, {
+    stuck: 102,
+    running: {
+      101: { port: 3001, apiOnly: true, publicUrl: 'https://pichamber.example.com', hasUiPassword: true, uiPasswordVerifier },
+      102: { port: 3002 },
+      // Left running rather than started again without its password.
+      103: { port: 3003, hasUiPassword: true },
+      104: { port: 3004, launchMode: 'foreground' },
+    },
   });
+  expect(did).toEqual([...INSTALLED, 'stop 101', 'serve 3001', 'stop 102']);
+  expect(served).toEqual([expect.objectContaining({
+    port: 3001, apiOnly: true, publicUrl: 'https://pichamber.example.com', uiPasswordVerifier, uiPassword: undefined,
+  })]);
+  expect(printed).toMatchObject({ status: 'warning', restartedCount: 1, messages: [{ code: 'RESTART_PARTIAL' }] });
+  expect(printed.restartResults).toEqual([
+    { port: 3001, restartedPort: 3001, ok: true },
+    { port: 3002, ok: false, reason: 'stop-failed' },
+    { port: 3003, ok: false, reason: 'ui-password-unavailable' },
+    { port: 3004, ok: false, reason: 'foreground-restart-required' },
+  ]);
+  expect(exitCode).toBe(1);
+});
 
-  it('reports the version before and after a successful update', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => {
-        output.push(String(chunk));
-        return true;
-      });
-      const { updateCommand } = createTestUpdateCommand();
+test('a failed install leaves running servers alone', async () => {
+  const { did, error } = await update({}, { installs: false, running: { 101: { port: 3001 } } });
+  expect(did).toEqual(INSTALLED);
+  expect(error.message).toBe('Update failed with exit code 1');
+  expect(readJob()).toMatchObject({ state: 'failed', error: 'Update failed with exit code 1' });
+});
 
-      try {
-        await updateCommand({ json: true });
-        expect(JSON.parse(output.join(''))).toMatchObject({
-          status: 'ok',
-          previousVersion: '1.0.0',
-          currentVersion: '9.9.9',
-          latestVersion: '9.9.9',
-          versionVerified: true,
-          updated: true,
-        });
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
+// The service's own process would be stopped halfway.
+test.each([
+  ['a separate worker', {}, { status: 'started', channel: 'stable', latestVersion: '9.9.9' }],
+  ['the worker already at it', { existing: true, channel: 'rc', targetVersion: '10.0.0-rc.1' }, { status: 'in-progress', channel: 'rc', latestVersion: '10.0.0-rc.1' }],
+])('inside the systemd service, leaves the update to %s', async (_name, launched, expected) => {
+  const { did, printed } = await update({}, { inService: true, launched });
+  expect(did).toEqual(['check stable', 'hand over 9.9.9 from stable']);
+  expect(printed).toMatchObject({ jobId: 'job-1', updated: false, ...expected });
+});
 
-  it('persists terminal success before returning JSON output', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn(() => true);
-      const updateUpdateJob = vi.fn(async () => {});
-      const { updateCommand } = createTestUpdateCommand({ updateUpdateJob });
+test('reports the update that is already running instead of starting another', async () => {
+  const running = { previousVersion: '0.9.0', targetVersion: '10.0.0-rc.2', channel: 'rc' };
+  const { job } = await createUpdateJobStore({ file: jobFile() }).claim(running);
+  const { did, printed } = await update();
+  expect(did).toEqual(['check stable']);
+  expect(printed).toMatchObject({ status: 'in-progress', jobId: job.id, previousVersion: '0.9.0', latestVersion: '10.0.0-rc.2', channel: 'rc' });
+});
 
-      try {
-        await updateCommand({ json: true });
-        expect(updateUpdateJob).toHaveBeenLastCalledWith(
-          '10000000-0000-4000-8000-000000000001',
-          expect.objectContaining({ state: 'complete', currentVersion: '9.9.9' }),
-        );
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
+test('a worker installs the version its job names, without looking again', async () => {
+  const { job } = await createUpdateJobStore({ file: jobFile() }).claim({ targetVersion: '9.9.9', channel: 'rc' });
+  const worker = { updateWorker: true, updateJobId: job.id };
+  const { did, states } = await update(worker, { inService: true, latest: '10.0.0' });
+  expect(did).toEqual(['install 9.9.9 with npm']);
+  expect(states).toEqual(['installing', 'verifying', 'complete']);
+  expect(readJob()).toMatchObject({ id: job.id, channel: 'rc', state: 'complete' });
 
-  it('fails verification without restarting the startup service', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => {
-        output.push(String(chunk));
-        return true;
-      });
-      const updateUpdateJob = vi.fn(async () => {});
-      const { updateCommand, restartUserStartupService } = createTestUpdateCommand({
-        getCurrentVersion: vi.fn().mockReturnValueOnce('1.0.0').mockReturnValue('1.0.0'),
-        isUserStartupServiceActive: () => true,
-        updateUpdateJob,
-      });
+  fs.rmSync(jobFile());
+  expect((await update(worker)).error.message).toBe('The persisted update job is unavailable.');
+});
 
-      try {
-        await updateCommand({ json: true });
-        expect(JSON.parse(output.join(''))).toMatchObject({
-          status: 'warning',
-          previousVersion: '1.0.0',
-          currentVersion: '1.0.0',
-          versionVerified: false,
-        });
-        expect(restartUserStartupService).not.toHaveBeenCalled();
-        expect(updateUpdateJob).toHaveBeenLastCalledWith(
-          '10000000-0000-4000-8000-000000000001',
-          expect.objectContaining({ state: 'failed', currentVersion: '1.0.0' }),
-        );
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
+test.each([false, true])('a copy it cannot update is left as it is, with the reason (worker: %s)', async (updateWorker) => {
+  const capability = { supported: false, code: 'DOCKER_DEPLOYMENT', error: 'Recreate the container from the newer image.' };
+  const job = updateWorker ? (await createUpdateJobStore({ file: jobFile() }).claim({ targetVersion: '9.9.9' })).job : null;
+  const options = { updateWorker, updateJobId: job?.id };
+  const { did, printed, exitCode, jobWhenPrinted } = await update(options, { capability });
+  expect(did.join()).not.toContain('install');
+  expect(printed).toMatchObject({ status: 'error', updated: false, code: capability.code, error: capability.error });
+  expect(exitCode).toBe(1);
+  if (updateWorker) expect(jobWhenPrinted).toMatchObject({ state: 'failed', error: capability.error });
+  else expect(jobWhenPrinted).toBeNull();
 
-  it('reports partial instance restart failures without losing successful results', async () => {
-    await withTempPiChamberDataDir(async (dir) => {
-      const firstOptions = path.join(dir, 'first.json');
-      const secondOptions = path.join(dir, 'second.json');
-      fs.writeFileSync(firstOptions, JSON.stringify({ port: 3001, launchMode: 'daemon', apiOnly: true }));
-      fs.writeFileSync(secondOptions, JSON.stringify({ port: 3002, launchMode: 'daemon' }));
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => {
-        output.push(String(chunk));
-        return true;
-      });
-      const { updateCommand, serveCommand } = createTestUpdateCommand({
-        discoverInstances: async () => [
-          { port: 3001, pid: 101, instanceFilePath: firstOptions, pidFilePath: path.join(dir, 'first.pid') },
-          { port: 3002, pid: 102, instanceFilePath: secondOptions, pidFilePath: path.join(dir, 'second.pid') },
-        ],
-        requestShutdown: async () => true,
-        stopProcess: async (pid) => pid === 101,
-        serveCommand: vi.fn(async (options) => options.port),
-      });
-
-      try {
-        const result = await updateCommand({ json: true });
-        const payload = JSON.parse(output.join(''));
-        expect(result).toMatchObject({ exitCode: 1 });
-        expect(payload).toMatchObject({ status: 'warning', restartedCount: 1 });
-        expect(payload.restartResults).toEqual([
-          expect.objectContaining({ port: 3001, restartedPort: 3001, ok: true }),
-          expect.objectContaining({ port: 3002, ok: false, reason: 'stop-failed' }),
-        ]);
-        expect(serveCommand).toHaveBeenCalledWith(expect.objectContaining({ port: 3001, apiOnly: true }));
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
-
-  it('relaunches with the stored password verifier and leaves a protected instance without one running', async () => {
-    await withTempPiChamberDataDir(async (dir) => {
-      const { createInstanceAuth } = await import('./cli-instance-auth.js');
-      const verifier = createInstanceAuth({ uiPassword: 'update-test-pass' }).uiPasswordVerifier;
-      const withVerifier = path.join(dir, 'with-verifier.json');
-      const withoutVerifier = path.join(dir, 'without-verifier.json');
-      fs.writeFileSync(withVerifier, JSON.stringify({ port: 3011, launchMode: 'daemon', hasUiPassword: true, uiPasswordVerifier: verifier }));
-      fs.writeFileSync(withoutVerifier, JSON.stringify({ port: 3012, launchMode: 'daemon', hasUiPassword: true }));
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => {
-        output.push(String(chunk));
-        return true;
-      });
-      const stopped = [];
-      const { updateCommand, serveCommand } = createTestUpdateCommand({
-        discoverInstances: async () => [
-          { port: 3011, pid: 111, instanceFilePath: withVerifier, pidFilePath: path.join(dir, 'a.pid') },
-          { port: 3012, pid: 112, instanceFilePath: withoutVerifier, pidFilePath: path.join(dir, 'b.pid') },
-        ],
-        requestShutdown: async () => true,
-        stopProcess: async (pid) => { stopped.push(pid); return true; },
-        serveCommand: vi.fn(async (options) => options.port),
-      });
-
-      try {
-        await updateCommand({ json: true });
-        const payload = JSON.parse(output.join(''));
-        expect(payload.restartResults).toEqual([
-          expect.objectContaining({ port: 3011, ok: true }),
-          expect.objectContaining({ port: 3012, ok: false, reason: 'ui-password-unavailable' }),
-        ]);
-        expect(stopped).toEqual([111]);
-        expect(serveCommand).toHaveBeenCalledTimes(1);
-        expect(serveCommand).toHaveBeenCalledWith(expect.objectContaining({ port: 3011, uiPasswordVerifier: verifier }));
-        expect(serveCommand.mock.calls[0][0].uiPassword).toBeUndefined();
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
-
-  it('handles failed update execution safely without touching instances', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const { updateCommand, executeUpdate, serveCommand, restartUserStartupService } = createTestUpdateCommand({
-        executeUpdate: vi.fn(() => ({ success: false, exitCode: 1 })),
-      });
-
-      await expect(updateCommand({ quiet: true })).rejects.toThrow('Update failed with exit code 1');
-      expect(executeUpdate).toHaveBeenCalledWith('npm', { silent: true, targetVersion: '9.9.9' });
-      expect(serveCommand).not.toHaveBeenCalled();
-      expect(restartUserStartupService).not.toHaveBeenCalled();
-    });
-  });
-
-  it('delegates an update from the PiChamber systemd unit to a transient worker', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const launchUpdateCommand = vi.fn(async () => ({
-        success: true,
-        jobId: '10000000-0000-4000-8000-000000000001',
-      }));
-      const { updateCommand, executeUpdate } = createTestUpdateCommand({
-        isInsideSystemdService: () => true,
-        launchUpdateCommand,
-      });
-
-      await updateCommand({ quiet: true });
-
-      expect(launchUpdateCommand).toHaveBeenCalledWith(expect.objectContaining({
-        previousVersion: '1.0.0',
-        targetVersion: '9.9.9',
-        packageManager: 'npm',
-        isSystemd: true,
-      }));
-      expect(executeUpdate).not.toHaveBeenCalled();
-    });
-  });
-
-  it('reports an existing systemd update job without claiming that it started another worker', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => { output.push(String(chunk)); return true; });
-      const { updateCommand, executeUpdate } = createTestUpdateCommand({
-        isInsideSystemdService: () => true,
-        launchUpdateCommand: vi.fn(async () => ({
-          success: true,
-          existing: true,
-          jobId: '10000000-0000-4000-8000-000000000001',
-          channel: 'rc',
-          targetVersion: '9.9.9',
-        })),
-      });
-      try {
-        await updateCommand({ json: true, channel: 'rc' });
-        expect(JSON.parse(output.join(''))).toMatchObject({ status: 'in-progress', channel: 'rc' });
-        expect(executeUpdate).not.toHaveBeenCalled();
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
-
-  it('reports the existing job target and channel when update work is deduplicated', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => { output.push(String(chunk)); return true; });
-      const claimUpdateJob = vi.fn(async () => ({
-        created: false,
-        job: {
-          id: '10000000-0000-4000-8000-000000000001',
-          state: 'installing',
-          previousVersion: '0.9.0',
-          targetVersion: '10.0.0-rc.2',
-          channel: 'rc',
-        },
-      }));
-      const { updateCommand, executeUpdate } = createTestUpdateCommand({ claimUpdateJob });
-
-      try {
-        await updateCommand({ json: true, channel: 'stable' });
-        expect(JSON.parse(output.join(''))).toMatchObject({
-          status: 'in-progress',
-          previousVersion: '0.9.0',
-          latestVersion: '10.0.0-rc.2',
-          channel: 'rc',
-        });
-        expect(executeUpdate).not.toHaveBeenCalled();
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
-
-  it('records worker progress and completion around installation', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const updateUpdateJob = vi.fn(async () => {});
-      const checkForUpdates = vi.fn(async () => ({ available: true, version: '10.0.0' }));
-      const { updateCommand, executeUpdate } = createTestUpdateCommand({
-        updateUpdateJob,
-        checkForUpdates,
-        readUpdateJob: vi.fn(async () => ({
-          id: '10000000-0000-4000-8000-000000000001',
-          state: 'queued',
-          targetVersion: '9.9.9',
-          channel: 'rc',
-        })),
-      });
-      const jobId = '10000000-0000-4000-8000-000000000001';
-
-      await updateCommand({ quiet: true, updateWorker: true, updateJobId: jobId });
-
-      expect(checkForUpdates).not.toHaveBeenCalled();
-      expect(executeUpdate).toHaveBeenCalledWith('npm', { silent: true, targetVersion: '9.9.9' });
-      expect(updateUpdateJob).toHaveBeenCalledWith(jobId, expect.objectContaining({ state: 'installing', channel: 'rc' }));
-      expect(updateUpdateJob).toHaveBeenCalledWith(jobId, expect.objectContaining({ state: 'verifying' }));
-      expect(updateUpdateJob).toHaveBeenLastCalledWith(jobId, expect.objectContaining({ state: 'complete' }));
-    });
-  });
-
-  it.each([false, true])('reports and persists deployment rejection in JSON mode (worker: %s)', async (updateWorker) => {
-    await withTempPiChamberDataDir(async () => {
-      const jobId = '10000000-0000-4000-8000-000000000001';
-      const updateUpdateJob = vi.fn(async () => {});
-      const output = [];
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn((chunk) => { output.push(String(chunk)); return true; });
-      const { updateCommand, executeUpdate } = createTestUpdateCommand({
-        updateUpdateJob,
-        readUpdateJob: vi.fn(async () => ({ id: jobId, state: 'queued', targetVersion: '9.9.9' })),
-        getUpdateCapability: () => ({
-          supported: false,
-          code: 'DOCKER_DEPLOYMENT',
-          error: 'Recreate the container from the newer image.',
-        }),
-      });
-
-      try {
-        const result = await updateCommand({ json: true, updateWorker, updateJobId: updateWorker ? jobId : undefined });
-        expect(result.exitCode).toBe(1);
-        expect(JSON.parse(output.join(''))).toMatchObject({
-          status: 'error',
-          updated: false,
-          code: 'DOCKER_DEPLOYMENT',
-          error: 'Recreate the container from the newer image.',
-        });
-        if (updateWorker) {
-          expect(updateUpdateJob).toHaveBeenCalledExactlyOnceWith(jobId, {
-            state: 'failed',
-            error: 'Recreate the container from the newer image.',
-          });
-          expect(updateUpdateJob.mock.invocationCallOrder[0]).toBeLessThan(process.stdout.write.mock.invocationCallOrder[0]);
-        } else {
-          expect(updateUpdateJob).not.toHaveBeenCalled();
-        }
-        expect(executeUpdate).not.toHaveBeenCalled();
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
-
-  it('refuses to guess a package manager when the running copy is not a global install', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const { updateCommand, executeUpdate } = createTestUpdateCommand({
-        resolveTrustedUpdatePackageManager: vi.fn(() => null),
-      });
-
-      await expect(updateCommand({ quiet: true })).rejects.toThrow('This PiChamber copy requires a manual update.');
-      expect(executeUpdate).not.toHaveBeenCalled();
-    });
-  });
-
-  it('restarts a systemd user unit instead of spawning a new server', async () => {
-    await withTempPiChamberDataDir(async () => {
-      const originalWrite = process.stdout.write;
-      process.stdout.write = vi.fn(() => true);
-      const { updateCommand, serveCommand, restartUserStartupService } = createTestUpdateCommand({
-        isUserStartupServiceActive: () => true,
-      });
-
-      try {
-        await updateCommand({ json: true });
-        expect(restartUserStartupService).toHaveBeenCalledTimes(1);
-        expect(serveCommand).not.toHaveBeenCalled();
-      } finally {
-        process.stdout.write = originalWrite;
-      }
-    });
-  });
+  if (!updateWorker) expect((await update({ json: false, quiet: true }, { capability })).error.message).toBe(capability.error);
 });

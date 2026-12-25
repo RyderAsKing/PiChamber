@@ -1,6 +1,6 @@
 import type { BrowserRoute } from '@/stores/ui/contextPanel';
 import { normalizeBrowserRoute } from '@/stores/ui/contextPanel';
-import { isDesktopLocalOriginActive, isElectronShell } from '@/lib/desktopBridge';
+import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktopBridge';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
 
@@ -24,7 +24,7 @@ export const isLoopbackBrowserUrl = (url: string): boolean => {
 // connected to a remote server) defaults to the server's network so that
 // server-local addresses resolve where the agent runs.
 export const resolveDefaultBrowserRoute = (): BrowserRoute => {
-  return isElectronShell() && isDesktopLocalOriginActive() ? 'device' : 'server';
+  return isDesktopShell() && isDesktopLocalOriginActive() ? 'device' : 'server';
 };
 
 // A page's own route wins. Without one, the desktop app uses the route last
@@ -33,6 +33,6 @@ export const resolveDefaultBrowserRoute = (): BrowserRoute => {
 // per-page fallback on those runtimes, never the default.
 export const resolveBrowserRoute = (pageRoute: unknown, preference: unknown): BrowserRoute => {
   return normalizeBrowserRoute(pageRoute)
-    ?? (isElectronShell() ? normalizeBrowserRoute(preference) : null)
+    ?? (isDesktopShell() ? normalizeBrowserRoute(preference) : null)
     ?? resolveDefaultBrowserRoute();
 };

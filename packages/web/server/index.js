@@ -1,7 +1,6 @@
 import 'reflect-metadata';
 import compression from 'compression';
 import express from 'express';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,12 +8,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createClientPairingRuntime } from './lib/client-auth/pairing.js';
+import { registerClientAuthRoutes } from './lib/client-auth/routes.js';
+import { createServerAddresses } from './lib/client-auth/server-addresses.js';
 import { createRemoteClientAuthRuntime } from './lib/client-auth/remote-clients.js';
 import { createRevocationCoordinator } from './lib/client-auth/principal-tracker.js';
 import { resolvePiChamberDataDir } from './lib/pichamber-data-dir.js';
+import { onShutdownSignal } from './lib/server/shutdown-signals.js';
 import { createTunnelService } from './lib/server/tunnel-service.js';
 import { createTailscaleService } from './lib/tailscale/service.js';
-import { createServerIdResolver } from './lib/relay/server-id.js';
+import { createServerIdResolver } from './lib/client-auth/server-id.js';
 import { registerTailscaleRoutes } from './lib/tailscale/routes.js';
 import { registerPiRuntimeRoutes } from './lib/pi/routes.js';
 import { createPiDaemonPool } from './lib/pi/session-daemon/daemon-pool.js';
@@ -47,17 +49,12 @@ import {
 } from './lib/security/bind-host.js';
 import { applyUiCorsHeaders } from './lib/server/cors.js';
 import { createRequestSecurityRuntime } from './lib/security/request-security.js';
-import { createPairingTransportResolvers } from './lib/server/lan-addresses.js';
 import { parsePublicUrl, PublicUrlError } from './lib/server/public-url.js';
 import { parseServeCliOptions } from './lib/server/cli-options.js';
-import { runCliEntryIfMain } from './lib/server/cli-entry-runtime.js';
-import {
-  registerAuthAndAccessRoutes,
-  registerCommonRequestMiddleware,
-  registerServerStatusRoutes,
-} from './lib/server/core-routes.js';
+import { registerServerStatusRoutes, registerSystemRoutes } from './lib/server/system-routes.js';
 import { collectServerDiagnostics } from './lib/server/diagnostics.js';
 import { createTunnelAuth } from './lib/server/tunnel-auth.js';
+import { createApiGate, registerSignInRoutes } from './lib/ui-auth/routes.js';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
 import { resolveUiAuthStartupCredentials } from './lib/ui-auth/startup-credentials.js';
 import { assertCurrentRuntimeSupported as defaultAssertCurrentRuntimeSupported } from './lib/server/runtime-requirements.js';
@@ -68,22 +65,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_PORT = 3000;
 const PICHAMBER_DATA_DIR = resolvePiChamberDataDir();
-const PICHAMBER_VERSION = (() => {
+const PACKAGE_JSON = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version || 'unknown';
+    return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
   } catch {
-    return 'unknown';
+    return {};
   }
 })();
-const PI_SDK_VERSION = (() => {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
-    const version = pkg?.dependencies?.['@earendil-works/pi-coding-agent'];
-    return typeof version === 'string' && version.trim() ? version.trim() : null;
-  } catch {
-    return null;
-  }
-})();
+const PICHAMBER_VERSION = PACKAGE_JSON.version || 'unknown';
+const PI_SDK_VERSION = PACKAGE_JSON.dependencies?.['@earendil-works/pi-coding-agent'] ?? null;
 
 let activeController = null;
 let signalsAttached = false;
@@ -194,7 +184,7 @@ export async function startWebUiServer(options = {}) {
   };
   const serverStartedAt = new Date().toISOString();
   const dataPath = (name) => path.join(PICHAMBER_DATA_DIR, name);
-  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises: fs.promises, path, crypto: await import('node:crypto'), storePath: dataPath('remote-clients.json') });
+  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ storePath: dataPath('remote-clients.json') });
   // Live credential revocation (#9): tracks authenticated SSE/terminal/dictation
   // connections and closes a revoked principal's connections. The revoke route
   // closes in-process immediately; the bounded poll converges with revocations
@@ -203,7 +193,7 @@ export async function startWebUiServer(options = {}) {
     listRevokedClientIds: () => remoteClientAuthRuntime.listRevokedClientIds(),
   });
   liveRevocation.start();
-  const clientPairingRuntime = createClientPairingRuntime({ fsPromises: fs.promises, path, crypto: await import('node:crypto'), storePath: dataPath('client-pairing-sessions.json'), remoteClientAuthRuntime });
+  const clientPairingRuntime = createClientPairingRuntime({ storePath: dataPath('client-pairing-sessions.json'), remoteClientAuthRuntime });
   const tunnelAuthController = createTunnelAuth({ getPublicUrl: () => publicUrl });
   const uiAuthController = createUiAuth({
     password: uiAuthCredentials.password,
@@ -224,21 +214,15 @@ export async function startWebUiServer(options = {}) {
       : {},
   });
   const tunnelService = createTunnelService({
-    dataDir: PICHAMBER_DATA_DIR,
     getPort: boundPort,
     tunnelAuthController,
-    getServerLabel: () => os.hostname() || 'PiChamber',
   });
   const hasUiPasswordConfigured = () => uiAuthCredentials.uiAuthConfigured;
-  // One stable server identity: the relay signing-key serverId, shared by
-  // /health, /api/version, connection candidates, and the Tailscale probe.
-  const serverIdResolver = createServerIdResolver({ dataDir: PICHAMBER_DATA_DIR, crypto });
-  // Resolve the identity before anything can rewrite settings.json: the UI
-  // settings store drops keys it does not own, so a legacy install's key must
-  // be copied into relay-identity.json first. Failure is not fatal here; the
-  // routes retry on demand.
+  const serverIdResolver = createServerIdResolver({ dataDir: PICHAMBER_DATA_DIR });
+  // Before anything rewrites settings.json, where an old install keeps the key
+  // behind its id. A failure is not fatal here: the routes ask again.
   await serverIdResolver.getServerId().catch((error) => {
-    console.warn(`[relay-identity] Failed to resolve serverId at startup: ${error?.message || error}`);
+    console.warn(`[server-id] Could not read this server's id at startup: ${error?.message || error}`);
   });
   // Tailscale remote access (tailnet-only serve / public funnel). Off by
   // default; enabled only via its settings API or CLI flags. The service
@@ -249,17 +233,14 @@ export async function startWebUiServer(options = {}) {
     getServerId: serverIdResolver.getServerId,
     getPort: boundPort,
     isUiAuthEnabled: hasUiPasswordConfigured,
-    isUnsafeUnauthenticatedLanAllowed: () => isUnsafeUnauthenticatedLanAllowed(process.env),
+    isUnsafeUnauthenticatedLanAllowed,
   });
-  try {
-    await tailscaleService.loadConfig();
-  } catch (error) {
-    console.warn(`[tailscale] Failed to load persisted config: ${error?.message || error}`);
-  }
-  const pairingTransports = createPairingTransportResolvers({
+  await tailscaleService.loadConfig();
+  const addresses = createServerAddresses({
     getPort: boundPort,
     bindHost: host,
-    getTailscaleCandidate: () => tailscaleService.getPairingCandidate(),
+    publicUrl,
+    getTailscaleCandidate: tailscaleService.getPairingCandidate,
     advertiseInterfaces: process.env.PICHAMBER_DEPLOYMENT_KIND !== 'docker',
   });
   let stopped = false;
@@ -285,46 +266,49 @@ export async function startWebUiServer(options = {}) {
   app.use(requestSecurity.rejectCrossSiteRequests);
   app.use(compression({ filter: (req, res) => req.path === '/api/pi/events' || req.headers.accept?.includes('text/event-stream') ? false : compression.filter(req, res) }));
 
-  // Declared before `registerAuthAndAccessRoutes` so `/api/system/diagnostics`
-  // can query the live pool and sandbox status lazily without eager probing.
+  // Declared before the system routes, whose diagnostics ask them on demand.
   let piDaemonPool = null;
   let piSandboxManager = null;
   const serverDistribution = detectLinuxDistribution();
   const deploymentKind = process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host';
 
+  const requireApiAuth = createApiGate({ tunnelAuthController, uiAuthController });
   registerServerStatusRoutes(app, {
-    express,
-    process,
-    pichamberVersion: PICHAMBER_VERSION,
-    runtimeName: process.env.PICHAMBER_RUNTIME || 'web',
-    deploymentKind,
-    serverPlatform: process.platform,
-    serverDistribution,
+    origin: {
+      pichamberVersion: PICHAMBER_VERSION,
+      runtime: process.env.PICHAMBER_RUNTIME || 'web',
+      deploymentKind,
+      serverPlatform: process.platform,
+      serverDistribution: serverDistribution ?? undefined,
+    },
+    apiOnly,
     serverStartedAt,
-    gracefulShutdown,
-    getHealthSnapshot: () => ({ pi: { state: 'ready' }, apiOnly }),
     getServerPort: boundPort,
-    getTunnelUrl: () => null,
     getServerId: serverIdResolver.getServerId,
-    tunnelAuthController,
-    uiAuthController,
+    gracefulShutdown,
+    requireApiAuth,
   });
-  registerCommonRequestMiddleware(app, { express, verboseRequestLogs: isEnvFlagEnabled(process.env.PICHAMBER_VERBOSE_REQUEST_LOGS) });
-  registerAuthAndAccessRoutes(app, {
-    express,
-    tunnelAuthController,
+  // These answer callers who are not signed in, so they read small bodies only.
+  app.use(['/auth', '/connect', '/api/auth', '/api/passkeys', '/api/client-auth'], express.json({ limit: '64kb' }));
+  if (isEnvFlagEnabled(process.env.PICHAMBER_VERBOSE_REQUEST_LOGS)) {
+    app.use((req, _res, next) => {
+      console.log(`${new Date().toISOString()} - ${req.method} ${req.path}`);
+      next();
+    });
+  }
+  registerSignInRoutes(app, { tunnelAuthController, uiAuthController });
+  registerClientAuthRoutes(app, {
     uiAuthController,
     remoteClientAuthRuntime,
     clientPairingRuntime,
     liveRevocation,
-    readSettingsFromDiskMigrated: async () => ({}),
-    normalizeTunnelSessionTtlMs: () => 8 * 60 * 60 * 1000,
-    getPairingTransports: () => pairingTransports.getPairingTransports(),
-    getDirectCandidateUrls: () => pairingTransports.getDirectCandidateUrls(),
-    getTailscalePairingCandidate: () => tailscaleService.getPairingCandidate(),
-    getServerId: serverIdResolver.getServerId,
-    getServerLabel: () => os.hostname() || 'PiChamber',
-    getPublicUrl: () => publicUrl,
+    addresses,
+    serverLabel: os.hostname() || 'PiChamber',
+  });
+  // Each route below still enforces its own narrower limit.
+  app.use('/api', requireApiAuth, express.json({ limit: '50mb' }), express.urlencoded({ extended: true, limit: '50mb' }));
+  registerSystemRoutes(app, {
+    publicUrl,
     getDiagnostics: () => collectServerDiagnostics({
       pichamberVersion: PICHAMBER_VERSION,
       piVersion: PI_SDK_VERSION,
@@ -333,18 +317,9 @@ export async function startWebUiServer(options = {}) {
       arch: process.arch,
       distribution: serverDistribution,
       getLiveDaemonCount: async () => {
-        if (!piDaemonPool) return null;
-        let count = 0;
-        for (const entry of piDaemonPool.live()) {
-          if (typeof entry.runtime?.isRunning === 'function') {
-            if (await entry.runtime.isRunning()) count += 1;
-          } else if (typeof entry.runtime?.isLive === 'function') {
-            if (entry.runtime.isLive() === true) count += 1;
-          } else {
-            return null;
-          }
-        }
-        return count;
+        // A sandboxed project's daemon has no isRunning(): the pool lists it only while it runs.
+        const running = await Promise.all(piDaemonPool.live().map(({ runtime }) => runtime.isRunning?.() ?? true));
+        return running.filter(Boolean).length;
       },
       getSandboxLaunchers: () => piSandboxManager?.launcherStatus() ?? null,
     }),
@@ -436,42 +411,26 @@ export async function startWebUiServer(options = {}) {
   });
   // Cloudflare Tunnel external access (managed-remote and managed-local modes).
   const requireTunnelAuth = (req, res, next) => uiAuthController.requireAuth(req, res, next);
-  app.get('/api/pichamber/tunnel/status', requireTunnelAuth, async (_req, res) => {
-    try { res.json(await tunnelService.getStatus()); } catch (error) { res.status(500).json({ error: error?.message || 'Failed to get tunnel status' }); }
-  });
-  app.get('/api/pichamber/tunnel/check', requireTunnelAuth, async (req, res) => {
-    try { res.json(await tunnelService.check(req.query?.provider)); } catch (error) { res.status(500).json({ error: error?.message || 'Tunnel check failed' }); }
-  });
-  app.get('/api/pichamber/tunnel/providers', requireTunnelAuth, async (_req, res) => {
-    res.json({ providers: [{ provider: 'cloudflare', modes: [{ key: 'managed-remote' }, { key: 'managed-local' }] }] });
-  });
-  app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, async (req, res) => {
-    try { const result = await tunnelService.start(req.body ?? {}); res.json(result); } catch (error) { const code = error?.code === 'missing_dependency' ? 400 : error?.code === 'quick_tunnel_removed' ? 410 : error?.code === 'validation_error' ? 422 : 500; res.status(code).json({ ok: false, error: error?.message || 'Failed to start tunnel', code: error?.code }); }
-  });
-  app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, async (_req, res) => {
-    try { res.json(await tunnelService.stop()); } catch (error) { res.status(500).json({ error: error?.message || 'Failed to stop tunnel' }); }
-  });
-  app.put('/api/pichamber/tunnel/managed-remote-token', express.json({ limit: '64kb' }), requireTunnelAuth, async (req, res) => {
-    try { res.json(await tunnelService.saveManagedRemoteToken(req.body ?? {})); } catch (error) { const code = error?.code === 'validation_error' ? 400 : 500; res.status(code).json({ ok: false, error: error?.message || 'Failed to save token' }); }
-  });
-  app.get('/api/pichamber/tunnel/doctor', requireTunnelAuth, async (req, res) => {
-    try { const status = await tunnelService.getStatus(); const checkResult = await tunnelService.check(); res.json({ ok: true, status, check: checkResult, query: req.query }); } catch (error) { res.status(500).json({ ok: false, error: error?.message || 'Doctor failed' }); }
-  });
+  const TUNNEL_ERROR_STATUS = { missing_dependency: 400, quick_tunnel_removed: 410, validation_error: 422 };
+  const tunnelRoute = (run) => async (req, res) => {
+    try {
+      res.json(await run(req));
+    } catch (error) {
+      res.status(TUNNEL_ERROR_STATUS[error?.code] ?? 500).json({ ok: false, error: error?.message || 'Tunnel request failed', code: error?.code });
+    }
+  };
+  app.get('/api/pichamber/tunnel/status', requireTunnelAuth, tunnelRoute(() => tunnelService.getStatus()));
+  app.get('/api/pichamber/tunnel/check', requireTunnelAuth, tunnelRoute(() => tunnelService.check()));
+  app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, tunnelRoute((req) => tunnelService.start(req.body ?? {})));
+  app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, tunnelRoute(() => tunnelService.stop()));
   registerTailscaleRoutes(app, { express, tailscaleService, uiAuthController });
   const workspaceRuntime = registerWorkspaceIntegrations({ app, server, express, uiAuthController, dataDir: PICHAMBER_DATA_DIR, liveRevocation, security: requestSecurity });
   registerStaticRoutes(app, { apiOnly });
 
   await listen(server, port, host);
-  // Tailscale mappings apply only after the server is listening (they front
-  // the bound loopback port). Reconcile runs in the background so an
-  // approval wait (up to 5 minutes) never blocks server-ready; status
-  // reports starting/needs-approval meanwhile. A failure never stops
-  // startup: the status model carries the error and
-  // `POST /api/pichamber/tailscale/retry` (or a config change) reconciles
-  // again. Rejections are caught and logged — never unhandled.
-  void tailscaleService.reconcile().catch((error) => {
-    console.warn(`[tailscale] Failed to apply mapping on startup: ${error?.message || error}`);
-  });
+  // A mapping leads to the bound port. Applying it can wait minutes for
+  // approval, so nothing here waits for it; its status carries any failure.
+  void tailscaleService.reconcile();
   const resolvedPort = boundPort();
   piSessionDaemonRuntime = createPiSessionDaemonSupervisor({
     dataDir: PICHAMBER_DATA_DIR,
@@ -532,10 +491,9 @@ export async function startWebUiServer(options = {}) {
     expressApp: app,
     httpServer: server,
     getPort: boundPort,
-    getTunnelUrl: () => null,
     getDaemonProfileKey: () => piSessionDaemonRuntime?.paths?.profileKey ?? null,
     getTailscaleStatus: () => tailscaleService.getStatus(),
-    getQuitRiskStatus: () => ({ tunnel: { active: false }, tailscale: tailscaleService.getTransports() }),
+    getQuitRiskStatus: () => ({ tunnel: { active: tunnelService.isActive() }, tailscale: tailscaleService.getTransports() }),
     isReady: () => !stopped,
     stop: async ({ exitProcess = false } = {}) => {
       if (stopped) return;
@@ -550,6 +508,7 @@ export async function startWebUiServer(options = {}) {
         openUrlIntake.stop(),
         piSandboxManager.stop(),
         workspaceRuntime.shutdown(),
+        tunnelService.stop(),
         piSessionDaemonRuntime ? piSessionDaemonRuntime.stop() : Promise.resolve(),
         tailscaleService.shutdown(),
         closeHttpServer(),
@@ -561,22 +520,17 @@ export async function startWebUiServer(options = {}) {
   activeController = controller;
   if (options.attachSignals !== false && !signalsAttached) {
     signalsAttached = true;
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void controller.stop({ exitProcess: options.exitOnShutdown === true }); });
+    onShutdownSignal(() => { void controller.stop({ exitProcess: options.exitOnShutdown === true }); });
   }
   console.log(`PiChamber listening on http://${host}:${controller.getPort()}`);
   if (publicUrl) console.log(`Public URL for pairing: ${publicUrl}`);
   return controller;
 }
 
-runCliEntryIfMain({
-  process,
-  currentFilename: __filename,
-  parseServeCliOptions,
-  defaultPort: DEFAULT_PORT,
-  cloudflareProvider: 'cloudflare',
-  managedLocalMode: 'managed-local',
-  setExitOnShutdown: () => {},
-  startServer: startWebUiServer,
-});
-
-export const parseArgs = (argv = []) => parseServeCliOptions({ argv, env: process.env, defaultPort: DEFAULT_PORT, cloudflareProvider: 'cloudflare', managedLocalMode: 'managed-local' });
+if (process.argv[1] === __filename) {
+  const options = parseServeCliOptions({ argv: process.argv.slice(2), env: process.env, defaultPort: DEFAULT_PORT });
+  startWebUiServer({ ...options, attachSignals: true, exitOnShutdown: true }).catch((error) => {
+    console.error('Failed to start server:', error);
+    process.exit(1);
+  });
+}

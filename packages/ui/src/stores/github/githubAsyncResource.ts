@@ -1,332 +1,182 @@
 import { useSyncExternalStore } from 'react';
-import type { GitHubErrorBody, GitHubAPIError } from '@/lib/api/types';
+import type { GitHubAPIError, GitHubErrorBody } from '@/lib/api/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
- * Generic keyed async-resource helper for GitHub list/detail entries.
+ * What the GitHub stores have read, one entry per key.
  *
- * Contract (plan §7.1):
- * - last-known-first with background revalidation;
- * - request-generation stale guards (a slow response never overwrites newer state);
- * - a failed refresh keeps previous data, marked stale with the error, and
- *   never replaces it with empty;
- * - in-flight coalescing (identical concurrent loads share one request);
- * - explicit invalidate clears the entry and re-reads through the loader.
+ * - Last-known-first: `ensure` answers with cached data and reads again behind it.
+ * - Callers asking for a key that is already being read share that read.
+ * - A read overtaken by a write, a removal or a reset never lands.
+ * - A failed read keeps the data it could not replace, marked stale with the error.
  *
- * Keys must include the runtime identity plus repo (+ filters/number) — use
- * `buildGitHubResourceKey` so colliding repo names on different runtimes
- * cannot share entries. Runtime switches reset via `reset()` (stores wire
- * this to the established runtime-switch flow).
+ * Keys come from `buildGitHubResourceKey`, so the same repo on two servers has two entries. At most `maxEntries` are
+ * kept; the least recently used one that nobody watches or loads goes first.
  *
- * This helper is UI-state only; stores own the `RuntimeAPIs.github` calls
- * and pass loaders in. Server invalidation (`POST /api/github/invalidate`)
- * runs in the store's `invalidate` before re-reading, so an ordinary read
- * never bypasses the server cache.
- *
- * Memory is bounded: each resource holds at most `maxEntries` entries and
- * evicts least-recently-used entries that are neither in flight nor
- * subscribed. Remote-search resources additionally cap per-repo query
- * entries at the store layer (one entry per distinct query string).
+ * Entries live outside React state and every change notifies that key's subscribers only, so a load settling for one
+ * pull request never re-renders another one or another repo's list.
  */
-
-export type GitHubResourceError = GitHubErrorBody;
-
 export type GitHubResourceEntry<TData> = {
   data: TData | null;
   fetchedAt: number | null;
   isLoading: boolean;
   /** True when `data` is last-known-good served after a failed refresh. */
   stale: boolean;
-  error: GitHubResourceError | null;
-  generation: number;
+  error: GitHubErrorBody | null;
 };
 
-export const buildGitHubResourceKey = (parts: Array<string | number | null | undefined>): string => {
-  return [getRuntimeKey(), ...parts.map((part) => (part ?? '').toString())].join('\n');
-};
+export const buildGitHubResourceKey = (parts: Array<string | number | undefined>): string =>
+  [getRuntimeKey(), ...parts.map((part) => part ?? '')].join('\n');
 
-const toResourceError = (error: unknown): GitHubResourceError => {
+export const toGitHubError = (error: unknown, fallback = 'GitHub request failed'): GitHubErrorBody => {
   const body = (error as GitHubAPIError | null)?.body;
-  if (body && typeof body.kind === 'string') return body as GitHubErrorBody;
-  return { kind: 'failed', message: error instanceof Error ? error.message : 'GitHub request failed' };
+  if (body && typeof body.kind === 'string') return body;
+  return { kind: 'failed', message: errorMessage(error, fallback) };
 };
 
-export type KeyedAsyncResource<TData> = {
-  getEntry: (key: string) => GitHubResourceEntry<TData> | null;
-  snapshot: () => Record<string, GitHubResourceEntry<TData>>;
-  /** Subscribe to changes of one key's entry. Listener fires only for that key. */
-  subscribe: (key: string, listener: () => void) => () => void;
-  ensure: (key: string, loader: () => Promise<TData>, options?: { force?: boolean }) => Promise<GitHubResourceEntry<TData>>;
-  refresh: (key: string, loader: () => Promise<TData>) => Promise<GitHubResourceEntry<TData>>;
-  invalidate: (keyOrPrefix: string, loader?: () => Promise<TData>, options?: { exact?: boolean }) => Promise<GitHubResourceEntry<TData> | null>;
-  /** Mark an entry stale without fetching, so the next ensure revalidates. Coalesced, never a fetch. */
-  markStale: (key: string) => void;
-  /** Record a page-level failure on a loaded entry, keeping its items for retry. */
-  setError: (key: string, error: unknown) => GitHubResourceEntry<TData> | null;
-  remove: (key: string) => void;
-  reset: () => void;
-};
+const EMPTY_ENTRY = { data: null, fetchedAt: null, isLoading: false, stale: false, error: null };
 
-export type KeyedAsyncResourceOptions = {
-  /**
-   * Called after every load settles (success or failure), including the
-   * background revalidation `ensure` starts for cached entries. Entries live
-   * outside React state, so stores use this to notify subscribers; without
-   * it a background load's `isLoading: false` never repaints.
-   */
-  onSettle?: (key: string) => void;
-  /** Bound on cached entries. Least-recently-used non-inflight, unsubscribed entries are evicted. */
-  maxEntries?: number;
-};
+/** Comfortably above two collections per repo in scope plus detail entries. */
+const DEFAULT_MAX_ENTRIES = 200;
 
-/** Default bound: comfortably above two collections × repos in scope plus detail entries. */
-const DEFAULT_RESOURCE_MAX_ENTRIES = 200;
-
-export const createKeyedAsyncResource = <TData>(
-  resourceOptions: KeyedAsyncResourceOptions = {},
-): KeyedAsyncResource<TData> => {
-  const maxEntries = resourceOptions.maxEntries ?? DEFAULT_RESOURCE_MAX_ENTRIES;
-  const entries = new Map<string, GitHubResourceEntry<TData>>();
-  const inFlight = new Map<string, Promise<GitHubResourceEntry<TData>>>();
-  const generations = new Map<string, number>();
-  // Monotonic recency sequence (never wall-clock: same-millisecond writes
-  // must still order deterministically for LRU eviction).
-  let accessSequence = 0;
-  const lastAccess = new Map<string, number>();
+export const createKeyedAsyncResource = <TData>({ maxEntries = DEFAULT_MAX_ENTRIES } = {}) => {
+  type Entry = GitHubResourceEntry<TData>;
+  /** Oldest use first: using an entry moves it to the end. */
+  const entries = new Map<string, Entry>();
+  const inFlight = new Map<string, Promise<Entry>>();
   const listeners = new Map<string, Set<() => void>>();
 
-  const readEntry = (key: string): GitHubResourceEntry<TData> | null => {
-    const entry = entries.get(key) ?? null;
-    if (entry) lastAccess.set(key, (accessSequence += 1));
+  const getEntry = (key: string): Entry | null => {
+    const entry = entries.get(key);
+    if (!entry) return null;
+    entries.delete(key);
+    entries.set(key, entry);
     return entry;
   };
 
-  const notifyKey = (key: string): void => {
-    const keyListeners = listeners.get(key);
-    if (!keyListeners) return;
-    for (const listener of [...keyListeners]) {
-      try {
-        listener();
-      } catch {
-        // A throwing subscriber must not break the store for others.
-      }
+  const notify = (key: string): void => {
+    for (const listener of [...listeners.get(key) ?? []]) listener();
+  };
+
+  const evict = (): void => {
+    for (const key of [...entries.keys()]) {
+      if (entries.size <= maxEntries) return;
+      if (!inFlight.has(key) && !listeners.has(key)) entries.delete(key);
     }
   };
 
-  /** Evict least-recently-used entries past the bound. Runs outside the acquisition path. */
-  const evictIfNeeded = (): void => {
-    if (entries.size <= maxEntries) return;
-    const candidates = [...entries.keys()]
-      .filter((key) => !inFlight.has(key) && (listeners.get(key)?.size ?? 0) === 0)
-      .sort((a, b) => (lastAccess.get(a) ?? 0) - (lastAccess.get(b) ?? 0));
-    const overflow = entries.size - maxEntries;
-    for (let index = 0; index < overflow && index < candidates.length; index += 1) {
-      const key = candidates[index] as string;
-      entries.delete(key);
-      lastAccess.delete(key);
-      generations.set(key, (generations.get(key) ?? 0) + 1);
-    }
+  const patch = (key: string, changes: Partial<Entry>): Entry => {
+    const entry = { ...EMPTY_ENTRY, ...entries.get(key), ...changes };
+    entries.delete(key);
+    entries.set(key, entry);
+    // Later, so a page that reads many entries at once is swept once.
+    if (entries.size > maxEntries) queueMicrotask(evict);
+    notify(key);
+    return entry;
   };
 
-  // Eviction scans are deferred so a render mounting many entries scans once,
-  // never once per entry on the acquisition path.
-  let evictScheduled = false;
-  const scheduleEvict = (): void => {
-    if (evictScheduled || entries.size <= maxEntries) return;
-    evictScheduled = true;
-    const run = () => {
-      evictScheduled = false;
-      evictIfNeeded();
-    };
-    if (typeof queueMicrotask === 'function') queueMicrotask(run);
-    else setTimeout(run, 0);
+  /** Puts data in place of whatever is there or on its way. */
+  const write = (key: string, data: TData): Entry => {
+    inFlight.delete(key);
+    return patch(key, { data, fetchedAt: Date.now(), isLoading: false, stale: false, error: null });
   };
 
-  const writeEntry = (key: string, patch: Partial<GitHubResourceEntry<TData>>): GitHubResourceEntry<TData> => {
-    const prev = entries.get(key) ?? {
-      data: null,
-      fetchedAt: null,
-      isLoading: false,
-      stale: false,
-      error: null,
-      generation: generations.get(key) ?? 0,
-    };
-    const next = { ...prev, ...patch };
-    entries.set(key, next);
-    lastAccess.set(key, (accessSequence += 1));
-    scheduleEvict();
-    notifyKey(key);
-    return next;
-  };
-
-  const runLoad = async (key: string, loader: () => Promise<TData>): Promise<GitHubResourceEntry<TData>> => {
+  const refresh = (key: string, loader: () => Promise<TData>): Promise<Entry> => {
     const existing = inFlight.get(key);
     if (existing) return existing;
-
-    const generation = (generations.get(key) ?? 0) + 1;
-    generations.set(key, generation);
-
-    const prev = entries.get(key);
-    writeEntry(key, { isLoading: true, generation });
-
-    const task = (async (): Promise<GitHubResourceEntry<TData>> => {
-      try {
-        const data = await loader();
-        if (generations.get(key) !== generation) {
-          // Stale completion: a newer load or reset won the race. Keep
-          // current state untouched so it cannot resurrect old data.
-          return entries.get(key) ?? {
-            data, fetchedAt: Date.now(), isLoading: false, stale: false, error: null, generation,
-          };
-        }
-        return writeEntry(key, {
-          data,
-          fetchedAt: Date.now(),
-          isLoading: false,
-          stale: false,
-          error: null,
-          generation,
-        });
-      } catch (error) {
-        if (generations.get(key) !== generation) {
-          return entries.get(key) ?? {
-            data: prev?.data ?? null,
-            fetchedAt: prev?.fetchedAt ?? null,
-            isLoading: false,
-            stale: true,
-            error: toResourceError(error),
-            generation,
-          };
-        }
-        // Failed refresh keeps previous data marked stale with the error —
-        // never replaces it with empty.
-        if (prev?.data != null) {
-          return writeEntry(key, {
-            isLoading: false,
-            stale: true,
-            error: toResourceError(error),
-            generation,
-          });
-        }
-        return writeEntry(key, {
-          data: null,
-          fetchedAt: null,
-          isLoading: false,
-          stale: false,
-          error: toResourceError(error),
-          generation,
-        });
-      }
-    })();
-
+    patch(key, { isLoading: true });
+    // Async, so a loader that throws at once fails like one that rejects.
+    const request = (async () => loader())();
+    const task: Promise<Entry> = request.then(
+      (data) => ({ data, fetchedAt: Date.now(), stale: false, error: null }),
+      (error) => ({ stale: entries.get(key)?.data != null, error: toGitHubError(error) }),
+    ).then((outcome) => {
+      if (inFlight.get(key) !== task) return entries.get(key) ?? { ...EMPTY_ENTRY, ...outcome };
+      inFlight.delete(key);
+      return patch(key, { ...outcome, isLoading: false });
+    });
     inFlight.set(key, task);
-    try {
-      return await task;
-    } finally {
-      if (inFlight.get(key) === task) inFlight.delete(key);
-      resourceOptions.onSettle?.(key);
-    }
+    return task;
   };
 
+  const remove = (key: string): void => {
+    entries.delete(key);
+    inFlight.delete(key);
+    notify(key);
+  };
+
+  const appending = new Map<string, Promise<Entry | null>>();
+
   return {
-    getEntry: readEntry,
-    snapshot: () => Object.fromEntries(entries),
-    subscribe: (key, listener) => {
-      let keyListeners = listeners.get(key);
-      if (!keyListeners) {
-        keyListeners = new Set();
-        listeners.set(key, keyListeners);
-      }
-      keyListeners.add(listener);
+    getEntry,
+    keys: () => [...entries.keys()],
+    write,
+    refresh,
+    remove,
+
+    subscribe: (key: string, listener: () => void): (() => void) => {
+      const keyListeners = listeners.get(key) ?? new Set();
+      listeners.set(key, keyListeners.add(listener));
       return () => {
-        const current = listeners.get(key);
-        if (!current) return;
-        current.delete(listener);
-        if (current.size === 0) listeners.delete(key);
+        keyListeners.delete(listener);
+        if (keyListeners.size === 0 && listeners.get(key) === keyListeners) listeners.delete(key);
       };
     },
-    ensure: (key, loader, options) => {
-      if (!options?.force && inFlight.has(key)) return inFlight.get(key) as Promise<GitHubResourceEntry<TData>>;
-      if (!options?.force && entries.get(key)?.data != null && entries.get(key)?.isLoading) {
-        return inFlight.get(key) ?? Promise.resolve(entries.get(key) as GitHubResourceEntry<TData>);
-      }
-      // Last-known-first: when cached data exists, return it immediately and
-      // revalidate in the background without flipping `isLoading` for callers
-      // that already hold data. runLoad still coalesces the network request.
-      if (!options?.force && entries.get(key)?.data != null) {
-        void runLoad(key, loader);
-        return Promise.resolve(entries.get(key) as GitHubResourceEntry<TData>);
-      }
-      return runLoad(key, loader);
+
+    ensure: (key: string, loader: () => Promise<TData>): Promise<Entry> => {
+      const cached = inFlight.has(key) ? null : getEntry(key);
+      const loading = refresh(key, loader);
+      return cached?.data != null ? Promise.resolve(entries.get(key) ?? cached) : loading;
     },
-    refresh: (key, loader) => runLoad(key, loader),
-    invalidate: async (keyOrPrefix, loader, options) => {
-      const exact = options?.exact ?? true;
-      if (exact) {
-        generations.set(keyOrPrefix, (generations.get(keyOrPrefix) ?? 0) + 1);
-        entries.delete(keyOrPrefix);
-        lastAccess.delete(keyOrPrefix);
-        if (inFlight.has(keyOrPrefix)) inFlight.delete(keyOrPrefix);
-        notifyKey(keyOrPrefix);
-        if (!loader) return null;
-        return runLoad(keyOrPrefix, loader);
-      }
-      for (const key of [...entries.keys()]) {
-        if (key === keyOrPrefix || key.startsWith(keyOrPrefix)) {
-          generations.set(key, (generations.get(key) ?? 0) + 1);
-          entries.delete(key);
-          lastAccess.delete(key);
-          inFlight.delete(key);
-          notifyKey(key);
-        }
-      }
-      return null;
+
+    /**
+     * Reads the page after the last one and appends it. A failed page keeps the loaded ones and the cursor for a retry,
+     * with the error on the entry; a page that a refresh overtook is dropped with the list it continued.
+     */
+    loadMore: async (
+      key: string,
+      loadPage: (cursor: string) => Promise<TData>,
+      append: (current: TData, page: TData) => TData,
+    ): Promise<Entry | null> => {
+      const before = getEntry(key);
+      const cursor = (before?.data as { nextCursor?: string | null } | null)?.nextCursor;
+      if (!cursor || before?.isLoading) return before;
+      const existing = appending.get(key);
+      if (existing) return existing;
+      const task = loadPage(cursor).then((page) => {
+        const current = entries.get(key);
+        return current?.data && !current.isLoading ? write(key, append(current.data, page)) : current ?? null;
+      }, (error) => (
+        entries.get(key)?.data ? patch(key, { stale: true, error: toGitHubError(error) }) : getEntry(key)
+      )).finally(() => { if (appending.get(key) === task) appending.delete(key); });
+      appending.set(key, task);
+      return task;
     },
-    markStale: (key) => {
-      const prev = entries.get(key);
-      if (!prev?.data) return;
-      if (prev.stale) return;
-      writeEntry(key, { stale: true });
+
+    /** Makes the next freshness check read again; fetches nothing now. */
+    markStale: (key: string): void => {
+      const entry = entries.get(key);
+      if (entry?.data && !entry.stale) patch(key, { stale: true });
     },
-    setError: (key, error) => {
-      const prev = entries.get(key);
-      if (!prev?.data) return prev ?? null;
-      return writeEntry(key, { isLoading: false, stale: true, error: toResourceError(error) });
-    },
-    remove: (key) => {
-      generations.set(key, (generations.get(key) ?? 0) + 1);
-      entries.delete(key);
-      lastAccess.delete(key);
-      inFlight.delete(key);
-      notifyKey(key);
-    },
-    reset: () => {
+
+    reset: (): void => {
       const keys = [...entries.keys()];
       entries.clear();
       inFlight.clear();
-      generations.clear();
-      lastAccess.clear();
-      for (const key of keys) notifyKey(key);
+      appending.clear();
+      keys.forEach(notify);
     },
   };
 };
 
-/**
- * Per-resource-key subscription: re-renders only when that key's entry
- * changes. List surfaces subscribe to their repo's collection/remote keys;
- * details subscribe to their number's keys — a load settling for PR A never
- * notifies a subscriber of PR B or another repo's list.
- */
+type KeyedAsyncResource<TData> = ReturnType<typeof createKeyedAsyncResource<TData>>;
+
+/** Re-renders only when this key's entry changes. */
 export const useKeyedResourceEntry = <TData>(
   resource: KeyedAsyncResource<TData>,
   key: string | null,
-): GitHubResourceEntry<TData> | null => {
-  return useSyncExternalStore(
-    (onChange) => {
-      if (!key) return () => {};
-      return resource.subscribe(key, onChange);
-    },
-    () => (key ? resource.getEntry(key) : null),
-    () => (key ? resource.getEntry(key) : null),
-  );
-};
+): GitHubResourceEntry<TData> | null => useSyncExternalStore(
+  (onChange) => (key ? resource.subscribe(key, onChange) : () => {}),
+  () => (key ? resource.getEntry(key) : null),
+);

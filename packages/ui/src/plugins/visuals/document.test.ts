@@ -6,7 +6,6 @@ import {
   pageUserActive,
   parseVisualDetails,
   visualContentSecurityPolicy,
-  visualOuterPolicy,
   visualFileName,
   type VisualTheme,
 } from './document';
@@ -203,12 +202,12 @@ describe('buildVisualDocument', () => {
   });
 
   test('the outer document blocks the page navigating away while network is off', () => {
-    expect(visualOuterPolicy(false)).toContain("frame-src 'none'");
-    expect(visualOuterPolicy(false)).toContain("default-src 'none'");
-    expect(visualOuterPolicy(true)).not.toContain("frame-src 'none'");
+    expect(visualContentSecurityPolicy(false)).toContain("frame-src 'none'");
+    expect(visualContentSecurityPolicy(false)).toContain("default-src 'none'");
+    expect(visualContentSecurityPolicy(true)).not.toContain("frame-src 'none'");
     // The srcdoc page inherits this policy too, so it must let the page's data: images through.
-    expect(visualOuterPolicy(false)).toContain('img-src data: blob:');
-    expect(buildVisualDocument({ html: '', theme, allowNetwork: false })).toContain(`content="${visualOuterPolicy(false)}"`);
+    expect(visualContentSecurityPolicy(false)).toContain('img-src data: blob:');
+    expect(buildVisualDocument({ html: '', theme, allowNetwork: false })).toContain(`content="${visualContentSecurityPolicy(false)}"`);
   });
 
   test('blocks the network unless allowed', () => {

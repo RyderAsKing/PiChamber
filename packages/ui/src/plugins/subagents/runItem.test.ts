@@ -5,12 +5,11 @@ import { runItem } from './runItem';
 
 const run: SubagentRun = {
   agent: 'scout',
-  source: 'user',
   task: 'Map the billing code',
   status: 'running',
   model: 'anthropic/claude-sonnet-4-5',
-  usage: { turns: 2, input: 5000, output: 1000, cost: 0, contextTokens: 0 },
-  activity: [{ kind: 'tool', name: 'read', text: 'read billing.ts' }],
+  usage: { turns: 2, input: 5000, output: 1000, cost: 0 },
+  activity: [{ kind: 'tool', text: 'read billing.ts' }],
   output: '',
 };
 

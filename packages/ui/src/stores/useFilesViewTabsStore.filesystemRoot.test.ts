@@ -20,7 +20,7 @@ describe('useFilesViewTabsStore filesystem roots', () => {
     const store = useFilesViewTabsStore.getState();
 
     store.addOpenPath('/', '/bin/bash');
-    store.expandPath('/', '/bin');
+    store.expandPaths('/', ['/bin']);
     store.setSelectedPath('/', '/bin/bash');
 
     const state = useFilesViewTabsStore.getState().byRoot['/'];

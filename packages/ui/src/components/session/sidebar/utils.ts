@@ -1,38 +1,8 @@
-import type { Session } from '@/lib/chat/types';
-import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-import { normalizePath } from '@/lib/pathNormalization';
-export { normalizePath };
-
-export const selectExpandedParentKeysForContext = (
-  previous: Set<string>,
-  expanded: ReadonlySet<string>,
-  context: 'project' | 'recent',
-): Set<string> => {
-  const prefix = `${context}:`;
-  const next = new Set([...expanded].filter((key) => key.startsWith(prefix)));
-  if (previous.size === next.size && [...next].every((key) => previous.has(key))) {
-    return previous;
-  }
-  return next;
-};
-
-export const toggleExpandedParentKey = (
-  expanded: Set<string>,
-  key: string,
-): Set<string> => {
-  const next = new Set(expanded);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  return next;
-};
+const isSameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
 
 const formatDateLabel = (value: string | number) => {
   const targetDate = new Date(value);
   const today = new Date();
-  const isSameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
 
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
@@ -54,10 +24,6 @@ const formatDateLabel = (value: string | number) => {
 export const formatSessionDateLabel = (updatedMs: number): string => {
   const today = new Date();
   const updatedDate = new Date(updatedMs);
-  const isSameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
 
   if (isSameDay(updatedDate, today)) {
     const diff = Date.now() - updatedMs;
@@ -97,59 +63,11 @@ export const formatSessionCompactDateLabel = (updatedMs: number): string => {
   return `${Math.floor(diff / year)}y ago`;
 };
 
-export const isPathWithinProject = (directory?: string | null, projectPath?: string | null): boolean => {
-  const normalizedDirectory = normalizePath(directory);
-  const normalizedProjectPath = normalizePath(projectPath);
-  return isNormalizedPathWithinProject(normalizedDirectory, normalizedProjectPath);
-};
-
-const isNormalizedPathWithinProject = (normalizedDirectory: string | null, normalizedProjectPath: string | null): boolean => {
-  if (!normalizedDirectory || !normalizedProjectPath) return false;
-  if (normalizedDirectory === normalizedProjectPath) return true;
-  if (normalizedProjectPath === '/') return normalizedDirectory.startsWith('/');
-  return normalizedDirectory.startsWith(`${normalizedProjectPath}/`);
-};
-
-export const normalizeForBranchComparison = (value: string): string => {
-  return value
-    .toLowerCase()
-    .replace(/[-_]/g, '')
-    .trim();
-};
-
-export const isBranchDifferentFromLabel = (branch: string | null, label: string): boolean => {
-  if (!branch) return false;
-  return normalizeForBranchComparison(branch) !== normalizeForBranchComparison(label);
-};
-
-export const dedupeSessionsById = (sessions: Session[]): Session[] => {
-  const byId = new Map<string, Session>();
-  sessions.forEach((session) => {
-    byId.set(session.id, session);
-  });
-  return Array.from(byId.values());
-};
-
-export const getProjectLabel = (
-  project: { label?: string; normalizedPath: string },
-  homeDirectory: string | null,
-): string => getProjectDisplayLabel({ label: project.label, path: project.normalizedPath }, homeDirectory);
-
 /** Where sidebar content starts, from either edge: the shared column gutter (`px-2`) plus a row's own padding (`px-3`), following the user's padding scale like those classes do. The session scroller itself stays full-width so the overlay scrollbar can sit on the sidebar edge. */
 export const sidebarContentInsetX = 'calc(1.25rem * var(--padding-scale, 1))';
 
 /** Chrome shared by session rows and session-shaped actions (show more). */
 export const sidebarRowIconClassName = 'size-4 shrink-0';
 export const sidebarRowLabelClassName = 'min-w-0 truncate typography-ui-label font-normal';
-export const sidebarRowIconClassNameMobile = sidebarRowIconClassName;
-export const sidebarRowLabelClassNameMobile = sidebarRowLabelClassName;
 export const sidebarSessionRowClassName =
   'group relative my-0.5 flex w-full cursor-pointer items-center gap-1.5 rounded-xl px-3 py-2 text-left transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50';
-export const sidebarSessionRowClassNameMobile = sidebarSessionRowClassName;
-
-export const sidebarRowIconClass = (mobile: boolean): string => (
-  mobile ? sidebarRowIconClassNameMobile : sidebarRowIconClassName
-);
-export const sidebarRowLabelClass = (mobile: boolean): string => (
-  mobile ? sidebarRowLabelClassNameMobile : sidebarRowLabelClassName
-);

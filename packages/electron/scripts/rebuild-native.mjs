@@ -19,20 +19,6 @@ const electronPkg = require('electron/package.json');
 const electronVersion = electronPkg.version;
 const targetArchitecture = resolveTargetArchitecture();
 
-const copyDirectory = async (src, dst) => {
-  await fsp.mkdir(dst, { recursive: true });
-  const entries = await fsp.readdir(src, { withFileTypes: true });
-  for (const entry of entries) {
-    const from = path.join(src, entry.name);
-    const to = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      await copyDirectory(from, to);
-    } else {
-      await fsp.copyFile(from, to);
-    }
-  }
-};
-
 const getWindowsShortPath = (target) => {
   if (process.platform !== 'win32') return target;
   try {
@@ -117,11 +103,11 @@ const ensureWindowsNodeAddonApiForNodePty = async (rebuildRootPath) => {
   const localNodeAddonApiDir = path.join(nodePtyDir, 'node_modules', 'node-addon-api');
 
   await fsp.rm(tempNodeAddonApiDir, { recursive: true, force: true });
-  await copyDirectory(rootNodeAddonApiDir, tempNodeAddonApiDir);
+  await fsp.cp(rootNodeAddonApiDir, tempNodeAddonApiDir, { recursive: true });
   await fsp.access(path.join(tempNodeAddonApiDir, 'package.json'));
 
   await fsp.rm(localNodeAddonApiDir, { recursive: true, force: true });
-  await copyDirectory(rootNodeAddonApiDir, localNodeAddonApiDir);
+  await fsp.cp(rootNodeAddonApiDir, localNodeAddonApiDir, { recursive: true });
   await writeWindowsNodeAddonApiIndex(localNodeAddonApiDir, exportedTempNodeAddonApiDir);
   await fsp.access(path.join(localNodeAddonApiDir, 'package.json'));
 

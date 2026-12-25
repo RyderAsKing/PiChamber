@@ -61,7 +61,6 @@ test('installs an AppImage over the existing path and preserves a backup', async
     const result = await installLinuxAppImageUpdate({
       ...fixture,
       validate: validateFixtureAppImage,
-      now: () => 123,
     });
 
     assert.equal(result.currentPath, fixture.currentPath);

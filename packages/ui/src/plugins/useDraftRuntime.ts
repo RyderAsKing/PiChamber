@@ -1,6 +1,7 @@
 import React from 'react';
 
 import type { PiComposerControl } from '@/lib/pi/protocol';
+import { onWindowReturn } from '@/lib/onWindowReturn';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
@@ -12,10 +13,8 @@ import {
   draftRuntimeTargetOf,
   ensureDraftRuntime,
   releaseDraftRuntime,
-  useDraftRuntimeStore,
-  type DraftPick,
-  type DraftRuntimeStatus,
 } from './draftRuntime';
+import { useDraftRuntimeStore, type DraftPicks, type DraftRuntimeStatus } from './draftRuntimeState';
 import { readRememberedControls } from './rememberedControls';
 
 /**
@@ -30,12 +29,10 @@ const installReleaseWatcher = () => {
   if (releaseWatcherInstalled) return;
   releaseWatcherInstalled = true;
   useSessionUIStore.subscribe((state) => {
-    const { entry, picks } = useDraftRuntimeStore.getState();
-    const draft = state.newSessionDraft;
-    const openId = draft?.open ? draft.id : null;
-    if (picks && picks.draftId !== openId) useDraftRuntimeStore.setState({ picks: null });
+    const { entry } = useDraftRuntimeStore.getState();
     if (!entry || entry.unsupported) return;
-    const target = draftRuntimeTargetOf(draft, defaultDraftDirectory());
+    // The draft's clicks stay: a send closes the draft before it runs them on the new session.
+    const target = draftRuntimeTargetOf(state.newSessionDraft, defaultDraftDirectory());
     if (!target || target.draftId !== entry.draftId || target.directory !== entry.directory) releaseDraftRuntime();
   });
 };
@@ -65,45 +62,40 @@ export function useDraftRuntime(): void {
   // One that idled out, or failed, comes back when the window does.
   React.useEffect(() => {
     if (!draftId || !directory || sending || (status !== 'expired' && status !== 'failed')) return;
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const revive = () => {
-      if (document.visibilityState !== 'hidden') void ensureDraftRuntime({ draftId, directory });
-    };
-    document.addEventListener('visibilitychange', revive);
-    window.addEventListener('focus', revive);
+    const revive = () => void ensureDraftRuntime({ draftId, directory });
+    const stopWatching = onWindowReturn(revive);
     // A failed start is also retried once its backoff is over, focus or not.
     // (An expired one waits for the window or a click: restarting it at
     // once would keep an unused draft session alive forever. One the
     // daemon dropped under a click restarts from `draftRuntime.ts`.)
     const failedAt = status === 'failed' ? useDraftRuntimeStore.getState().entry?.failedAt : undefined;
     const retry = failedAt !== undefined
-      ? setTimeout(revive, Math.max(0, failedAt + DRAFT_FAILURE_BACKOFF_MS - Date.now()) + 50)
+      ? setTimeout(() => {
+        if (document.visibilityState !== 'hidden') revive();
+      }, Math.max(0, failedAt + DRAFT_FAILURE_BACKOFF_MS - Date.now()) + 50)
       : null;
     return () => {
       if (retry) clearTimeout(retry);
-      document.removeEventListener('visibilitychange', revive);
-      window.removeEventListener('focus', revive);
+      stopWatching();
     };
   }, [directory, draftId, sending, status]);
 }
 
-export interface DraftComposerControls {
-  controls: PiComposerControl[];
-  /** `remembered` until the draft's runtime reported its own. */
-  source: 'runtime' | 'remembered';
-  status: DraftRuntimeStatus | null;
-  picks: Record<string, DraftPick>;
-}
-
 const NO_CONTROLS: PiComposerControl[] = [];
-const NO_PICKS: Record<string, DraftPick> = {};
+const NO_PICKS: DraftPicks = {};
 
 /**
  * What the draft's composer draws: its runtime's controls once reported
  * (kept while it restarts), else what this folder's extensions last
  * declared, with the draft's waiting clicks.
  */
-export function useDraftComposerControls(draftId: string | null): DraftComposerControls {
+export function useDraftComposerControls(draftId: string | null): {
+  controls: PiComposerControl[];
+  /** Null until its draft session starts. */
+  status: DraftRuntimeStatus | null;
+  /** The clicks still on their way. */
+  picks: DraftPicks;
+} {
   const draft = useSessionUIStore((state) => state.newSessionDraft);
   const defaultDirectory = usePiSessionSnapshot((state) => resolveDraftDefaultDirectory(state.directory), undefined, 'chrome');
   const entry = useDraftRuntimeStore((state) => state.entry);
@@ -118,10 +110,10 @@ export function useDraftComposerControls(draftId: string | null): DraftComposerC
     () => (ownControls || !directory ? NO_CONTROLS : readRememberedControls(runtimeKey, directory)),
     [directory, ownControls, runtimeKey],
   );
-  const picks = draftId && picksState?.draftId === draftId ? picksState.values : NO_PICKS;
+  const values = draftId && picksState?.draftId === draftId ? picksState.values : NO_PICKS;
+  const picks = React.useMemo(() => Object.fromEntries(Object.entries(values).filter(([, pick]) => !pick.settled)), [values]);
   return {
     controls: ownControls ?? remembered,
-    source: ownControls ? 'runtime' : 'remembered',
     status: own?.status ?? null,
     picks,
   };

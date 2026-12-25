@@ -1,21 +1,18 @@
-const MODE_SET = '\u001b[?2031h';
-const MODE_RESET = '\u001b[?2031l';
-const CAPABILITY_QUERY = '\u001b[?2031$p';
-const MODE_QUERIES = ['\u001b[?996n', '\u001b[?997n'];
-// Fish asks this before an unattached browser terminal can reply.
-const PRIMARY_DEVICE_ATTRIBUTE_QUERIES = ['\u001b[c', '\u001b[0c'];
-const PRIMARY_DEVICE_ATTRIBUTE_RESPONSE = '\u001b[?1;2c';
-const OSC_QUERIES = [10, 11].flatMap((code) => [
-  { sequence: `\u001b]${code};?\u0007`, code },
-  { sequence: `\u001b]${code};?\u001b\\`, code },
-]);
-const CONTROL_SEQUENCES = [
-  MODE_SET,
-  MODE_RESET,
-  CAPABILITY_QUERY,
-  ...MODE_QUERIES,
-  ...PRIMARY_DEVICE_ATTRIBUTE_QUERIES,
-  ...OSC_QUERIES.map(({ sequence }) => sequence),
+const ESC = '\u001b';
+const ST = `${ESC}\\`;
+const APPEARANCE_REPORTS_ON = `${ESC}[?2031h`;
+const APPEARANCE_REPORTS_OFF = `${ESC}[?2031l`;
+const APPEARANCE_REPORTS_QUERY = `${ESC}[?2031$p`;
+const APPEARANCE_QUERIES = [`${ESC}[?996n`, `${ESC}[?997n`];
+// Fish asks this at startup and waits ten seconds for an answer, which no
+// attached terminal may be there to give.
+const DEVICE_QUERIES = [`${ESC}[c`, `${ESC}[0c`];
+const VT100_REPLY = `${ESC}[?1;2c`;
+const FOREGROUND_QUERIES = [`${ESC}]10;?\u0007`, `${ESC}]10;?${ST}`];
+const BACKGROUND_QUERIES = [`${ESC}]11;?\u0007`, `${ESC}]11;?${ST}`];
+const SEQUENCES = [
+  APPEARANCE_REPORTS_ON, APPEARANCE_REPORTS_OFF, APPEARANCE_REPORTS_QUERY,
+  ...APPEARANCE_QUERIES, ...DEVICE_QUERIES, ...FOREGROUND_QUERIES, ...BACKGROUND_QUERIES,
 ];
 
 const parseColor = (value) => {
@@ -30,69 +27,39 @@ const parseColor = (value) => {
 };
 
 const colorReport = (code, color) => {
-  const rgb = parseColor(color);
-  if (!rgb) return null;
-  const channels = rgb.map((channel) => channel.toString(16).padStart(2, '0').repeat(2));
-  return `\u001b]${code};rgb:${channels.join('/')}\u001b\\`;
+  const channels = parseColor(color)?.map((channel) => channel.toString(16).padStart(2, '0').repeat(2));
+  return channels ? `${ESC}]${code};rgb:${channels.join('/')}${ST}` : null;
 };
 
-export const terminalThemeModeReport = (themeMode) => `\u001b[?997;${themeMode === 'light' ? 2 : 1}n`;
+export const terminalThemeModeReport = (themeMode) => `${ESC}[?997;${themeMode === 'light' ? 2 : 1}n`;
 
-export const consumeTerminalThemeQueries = (
-  pending,
-  data,
-  appearance,
-  { respondToPrimaryDeviceAttributes = false } = {},
-) => {
-  if (!pending && !data.includes('\u001b')) return { pending: '', responses: [], modeEnabled: appearance.modeEnabled === true };
+/**
+ * Answers what a program asks about the terminal's look, so it need not wait
+ * for a browser to. `pending` is the cut-off question the last chunk ended in.
+ */
+export const consumeTerminalThemeQueries = (pending, data, { themeMode, foreground, background, modeEnabled }) => {
+  if (!pending && !data.includes(ESC)) return { pending: '', responses: [], modeEnabled };
   const input = `${pending}${data}`;
   const responses = [];
-  let modeEnabled = appearance.modeEnabled === true;
 
-  for (let index = 0; index < input.length; index += 1) {
-    if (input.startsWith(MODE_SET, index)) {
-      modeEnabled = true;
-      index += MODE_SET.length - 1;
-      continue;
-    }
-    if (input.startsWith(MODE_RESET, index)) {
-      modeEnabled = false;
-      index += MODE_RESET.length - 1;
-      continue;
-    }
-    if (input.startsWith(CAPABILITY_QUERY, index)) {
-      responses.push(`\u001b[?2031;${modeEnabled ? 1 : 2}$y`);
-      index += CAPABILITY_QUERY.length - 1;
-      continue;
-    }
-    const modeQuery = MODE_QUERIES.find((query) => input.startsWith(query, index));
-    if (modeQuery) {
-      responses.push(terminalThemeModeReport(appearance.themeMode));
-      index += modeQuery.length - 1;
-      continue;
-    }
-    const primaryDeviceAttributeQuery = PRIMARY_DEVICE_ATTRIBUTE_QUERIES.find((query) => input.startsWith(query, index));
-    if (primaryDeviceAttributeQuery && respondToPrimaryDeviceAttributes) {
-      // A shell can ask before any browser terminal is attached. Answer with a
-      // conservative VT100 DA1 response so Fish does not block startup for its
-      // ten-second query timeout while waiting for a renderer that cannot see it.
-      responses.push(PRIMARY_DEVICE_ATTRIBUTE_RESPONSE);
-      index += primaryDeviceAttributeQuery.length - 1;
-      continue;
-    }
-    const oscQuery = OSC_QUERIES.find(({ sequence }) => input.startsWith(sequence, index));
-    if (oscQuery) {
-      const response = colorReport(oscQuery.code, oscQuery.code === 10 ? appearance.foreground : appearance.background);
-      if (response) responses.push(response);
-      index += oscQuery.sequence.length - 1;
-    }
+  for (let index = input.indexOf(ESC); index !== -1; index = input.indexOf(ESC, index + 1)) {
+    const sequence = SEQUENCES.find((candidate) => input.startsWith(candidate, index));
+    if (sequence === APPEARANCE_REPORTS_ON) modeEnabled = true;
+    else if (sequence === APPEARANCE_REPORTS_OFF) modeEnabled = false;
+    else if (sequence === APPEARANCE_REPORTS_QUERY) responses.push(`${ESC}[?2031;${modeEnabled ? 1 : 2}$y`);
+    else if (APPEARANCE_QUERIES.includes(sequence)) responses.push(terminalThemeModeReport(themeMode));
+    else if (DEVICE_QUERIES.includes(sequence)) responses.push(VT100_REPLY);
+    else if (FOREGROUND_QUERIES.includes(sequence)) responses.push(colorReport(10, foreground));
+    else if (BACKGROUND_QUERIES.includes(sequence)) responses.push(colorReport(11, background));
   }
 
-  let nextPending = '';
-  const maxLength = Math.max(...CONTROL_SEQUENCES.map((sequence) => sequence.length));
-  for (let length = 1; length < Math.min(input.length + 1, maxLength); length += 1) {
-    const suffix = input.slice(-length);
-    if (CONTROL_SEQUENCES.some((sequence) => sequence.length > length && sequence.startsWith(suffix))) nextPending = suffix;
-  }
-  return { pending: nextPending, responses, modeEnabled };
+  // A question ends in at most one ESC of its own (inside ST), so the start of
+  // a cut-off one is one of the last two.
+  const last = input.lastIndexOf(ESC);
+  const starts = last === -1 ? [] : [input.lastIndexOf(ESC, last - 1), last];
+  const cutOff = starts
+    .filter((start) => start !== -1)
+    .map((start) => input.slice(start))
+    .find((suffix) => SEQUENCES.some((sequence) => sequence.length > suffix.length && sequence.startsWith(suffix)));
+  return { pending: cutOff ?? '', responses: responses.filter(Boolean), modeEnabled };
 };

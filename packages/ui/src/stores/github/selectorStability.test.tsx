@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { useIssuesFilters, useIssuesSelection } from '@/stores/useGitHubIssuesStore';
 import { usePullsFilters, usePullsSelection } from '@/stores/useGitHubPullRequestsStore';
 import { useGitHubScope } from '@/stores/useGitHubScopeStore';
-import { usePendingReviewCount } from '@/stores/github/useGitHubPendingReviewStore';
+import { usePendingReview } from '@/stores/github/useGitHubPendingReviewStore';
 
 // Regression: selector hooks must return referentially stable fallbacks for
 // missing entries. A fresh object per call changes zustand's snapshot every
@@ -88,7 +88,7 @@ describe('GitHub selector hooks', () => {
       () => useGitHubScope(null),
       () => usePullsFilters('/tmp/unknown-repo', 'github.com/o/r'),
       () => useIssuesFilters('/tmp/unknown-repo', 'github.com/o/r'),
-      () => usePendingReviewCount('github.com/o/r', 424242),
+      () => usePendingReview('github.com/o/r', 424242, 'comments'),
     ];
     for (const probe of probes) {
       const results = await mountProbe(probe);

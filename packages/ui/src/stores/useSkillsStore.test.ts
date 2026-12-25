@@ -5,7 +5,7 @@ let resourcesImpl: () => Promise<{ skills: Array<{ id: string; name: string; des
 mock.module('@/lib/pi/client', () => ({
   piClient: { listResources: () => resourcesImpl() },
 }));
-mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => 'runtime-1' }));
+mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => 'runtime-1', subscribeRuntimeEndpointChanged: () => () => {} }));
 mock.module('./utils/safeStorage', () => ({
   createDeferredSafeJSONStorage: () => ({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined }),
 }));
@@ -22,10 +22,10 @@ describe('useSkillsStore', () => {
     useSkillsStore.setState({ selectedSkillName: null, skills: [], isLoading: false });
   });
 
-  test('maps Pi resource discovery without keeping a filesystem path in UI state', async () => {
+  test('maps Pi resource discovery', async () => {
     expect(await useSkillsStore.getState().loadSkills()).toBe(true);
     expect(useSkillsStore.getState().skills).toEqual([{
-      id: 'skill-1', name: 'repo-local-skill', path: 'skill-1', scope: 'project', source: 'agents', description: 'Repository local', location: 'project',
+      id: 'skill-1', name: 'repo-local-skill', description: 'Repository local', location: 'project', editable: false,
     }]);
   });
 

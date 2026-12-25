@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import type { RelayTunnelSocketCloseEvent, RelayTunnelSocketMessageEvent, RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
+import type { RuntimeWebSocket } from '@/lib/runtime-socket';
 
 import { ServerBrowserConnection, type ServerBrowserConnectionPhase } from './connection';
 import {
@@ -43,13 +43,12 @@ describe('server browser protocol', () => {
   });
 });
 
-class FakeSocket implements RelayTunnelWebSocket {
+class FakeSocket implements RuntimeWebSocket {
   readyState = 0;
-  binaryType?: 'blob' | 'arraybuffer';
   onopen: (() => void) | null = null;
-  onmessage: ((event: RelayTunnelSocketMessageEvent) => void) | null = null;
+  onmessage: RuntimeWebSocket['onmessage'] = null;
   onerror: (() => void) | null = null;
-  onclose: ((event: RelayTunnelSocketCloseEvent) => void) | null = null;
+  onclose: RuntimeWebSocket['onclose'] = null;
   sent: string[] = [];
   closedWith: number | null = null;
   send(data: string | ArrayBuffer | ArrayBufferView) { this.sent.push(String(data)); }

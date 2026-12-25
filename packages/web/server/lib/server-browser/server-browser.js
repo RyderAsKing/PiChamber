@@ -9,6 +9,7 @@ import { ChromeLaunchError, chromeVersion, launchChrome as defaultLaunchChrome, 
 import { createDownloadStore } from './downloads.js';
 import { createNetworkGuard } from './network-guard.js';
 import { createUploadStore } from './uploads.js';
+import { within } from './within.js';
 
 // A tab nobody watches keeps running this long, then its page closes. Its
 // address is remembered, so opening it again reloads that address.
@@ -18,7 +19,8 @@ const BROWSER_IDLE_MS = 5 * 60 * 1000;
 // Pages kept open without viewers before the least recently viewed closes.
 const MAX_IDLE_TABS = 6;
 const MAX_TABS = 16;
-const MAX_REMEMBERED_URLS = 200;
+// Addresses of closed tabs, and pages that closed themselves.
+const MAX_REMEMBERED = 200;
 // A popup waits this long for the device it opened on to show it.
 const POPUP_CLAIM_MS = 30_000;
 // Popups waiting to be shown; more are closed, so a page cannot pile them up.
@@ -91,9 +93,13 @@ export const createServerBrowser = ({
   let browser = null;
   let launching = null;
   let clearing = null;
+  // The last Chrome to be stopped still holds the profile until this resolves.
+  let stopped = Promise.resolve();
+  // The server is closing: Chrome does not start again.
+  let shuttingDown = false;
   let lastFailure = null;
   let browserIdleTimer = null;
-  // Each open tab has its idle timer.
+  // Tabs still opening, by key.
   const opening = new Map();
   const lastUrls = new Map();
   // Popups by claim id, until a viewer opens a tab for them.
@@ -135,15 +141,16 @@ export const createServerBrowser = ({
     return status();
   };
 
-  const rememberUrl = (key, url) => {
-    if (!url || url === 'about:blank') return;
-    lastUrls.delete(key);
-    lastUrls.set(key, url);
-    if (lastUrls.size > MAX_REMEMBERED_URLS) lastUrls.delete(lastUrls.keys().next().value);
+  /** Sets `key` as the newest entry of a map that keeps only so many. */
+  const remember = (map, key, value) => {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > MAX_REMEMBERED) map.delete(map.keys().next().value);
   };
 
   const forgetTab = (entry, reason) => {
-    rememberUrl(entry.tab.key, entry.tab.state.url);
+    const { url } = entry.tab.state;
+    if (url !== 'about:blank') remember(lastUrls, entry.tab.key, url);
     if (tabs.get(entry.tab.key) === entry) tabs.delete(entry.tab.key);
     clearTimeout(entry.idleTimer);
     entry.tab.detachAll(reason);
@@ -151,7 +158,6 @@ export const createServerBrowser = ({
 
   const scheduleBrowserIdle = () => {
     clearTimeout(browserIdleTimer);
-    browserIdleTimer = null;
     if (!browser || tabs.size > 0) return;
     browserIdleTimer = setTimeout(() => {
       if (tabs.size === 0) void stopBrowser();
@@ -175,21 +181,20 @@ export const createServerBrowser = ({
     return entry?.tab === tab ? entry : null;
   };
 
+  /** Closes the tab's page after a while, unless someone watches it then. */
+  const startIdleTimer = (entry) => {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      if (entry.tab.viewerCount === 0) void closeTabEntry(entry, 'closed');
+    }, TAB_IDLE_MS);
+    entry.idleTimer.unref?.();
+  };
+
   const onTabEmpty = (tab) => {
     const entry = entryOf(tab);
     if (!entry) return;
-    clearTimeout(entry.idleTimer);
-    entry.idleTimer = setTimeout(() => {
-      if (tab.viewerCount === 0 && entryOf(tab) === entry) void closeTabEntry(entry, 'closed');
-    }, TAB_IDLE_MS);
-    entry.idleTimer.unref?.();
+    startIdleTimer(entry);
     trimIdleTabs();
-  };
-
-  const rememberClosedPage = (key) => {
-    closedPages.delete(key);
-    closedPages.set(key, Date.now());
-    if (closedPages.size > MAX_REMEMBERED_URLS) closedPages.delete(closedPages.keys().next().value);
   };
 
   const closedItself = (key) => {
@@ -206,9 +211,9 @@ export const createServerBrowser = ({
     const timer = setTimeout(() => {
       const entry = entryOf(tab);
       if (!entry) return;
-      lastUrls.delete(tab.key);
-      rememberClosedPage(tab.key);
       forgetTab(entry, 'page-closed');
+      lastUrls.delete(tab.key);
+      remember(closedPages, tab.key, Date.now());
       scheduleBrowserIdle();
     }, SELF_CLOSE_SETTLE_MS);
     timer.unref?.();
@@ -261,24 +266,18 @@ export const createServerBrowser = ({
   });
 
   const stopInstance = async (instance) => {
-    instance.stopping = true;
     await instance.guard.detach();
-    let timer;
-    await Promise.race([
-      instance.context.close().catch(() => {}),
-      new Promise((resolve) => { timer = setTimeout(resolve, CLOSE_TIMEOUT_MS); timer.unref?.(); }),
-    ]);
-    clearTimeout(timer);
+    await within(instance.context.close().catch(() => {}), CLOSE_TIMEOUT_MS);
   };
 
-  const stopBrowser = async (reason = 'closed') => {
+  const stopBrowser = (reason = 'closed') => {
     const current = browser;
     browser = null;
     clearTimeout(browserIdleTimer);
-    browserIdleTimer = null;
     for (const id of [...waitingPopups.keys()]) dropWaitingPopup(id, { close: false });
     for (const entry of [...tabs.values()]) forgetTab(entry, reason);
-    if (current) await stopInstance(current);
+    if (current) stopped = stopInstance(current);
+    return stopped;
   };
 
   const launch = async (executable) => {
@@ -296,8 +295,11 @@ export const createServerBrowser = ({
   };
 
   const ensureBrowser = async () => {
-    // Never start Chrome on a profile that is being deleted.
+    // Never start Chrome on a profile that another Chrome still holds, or
+    // that is being deleted.
+    await stopped;
     while (clearing) await clearing.catch(() => {});
+    if (shuttingDown) throw new Error('The server is closing');
     if (browser) return browser;
     if (launching) return launching;
     const current = status();
@@ -315,16 +317,12 @@ export const createServerBrowser = ({
         throw Object.assign(new Error('Server browser failed to start'), { status: status() });
       }
       lastFailure = null;
-      const instance = { context: launched.context, version: launched.version, stopping: false, guard: null };
+      const instance = { ...launched, guard: null };
       instance.guard = createGuard({ onPopupTarget: popupOwner(instance), log });
       instance.context.on('close', () => {
         if (browser !== instance) return;
-        browser = null;
-        const reason = instance.stopping ? 'closed' : 'browser-exited';
-        if (!instance.stopping) log('[server-browser] Chrome exited unexpectedly');
-        void instance.guard.detach();
-        for (const id of [...waitingPopups.keys()]) dropWaitingPopup(id, { close: false });
-        for (const entry of [...tabs.values()]) forgetTab(entry, reason);
+        log('[server-browser] Chrome exited unexpectedly');
+        void stopBrowser('browser-exited');
       });
       try {
         await instance.guard.attach(instance.context);
@@ -364,8 +362,9 @@ export const createServerBrowser = ({
     });
     const entry = { tab, idleTimer: null };
     tabs.set(key, entry);
+    // Whoever asked for the page may be gone before it is ready.
+    startIdleTimer(entry);
     clearTimeout(browserIdleTimer);
-    browserIdleTimer = null;
     try {
       await tab.init({ url, page });
     } catch (error) {
@@ -385,12 +384,11 @@ export const createServerBrowser = ({
   const openTab = async (key, { url, popup } = {}) => {
     if (!isValidTabKey(key)) throw new Error('Invalid tab');
     const existing = tabs.get(key);
+    if (opening.has(key)) return opening.get(key);
     if (existing) {
-      clearTimeout(existing.idleTimer);
-      existing.idleTimer = null;
+      startIdleTimer(existing);
       return existing.tab;
     }
-    if (opening.has(key)) return opening.get(key);
     if (closedItself(key)) throw pageClosedError('The page closed itself');
     let promise;
     if (popup) {
@@ -398,7 +396,7 @@ export const createServerBrowser = ({
       if (!waiting || waiting.page.isClosed()) throw pageClosedError('The popup closed');
       promise = createTab(key, { page: waiting.page });
     } else {
-      const startUrl = normalizeServerBrowserUrl(url || '') ?? null;
+      const startUrl = normalizeServerBrowserUrl(url);
       promise = createTab(key, { url: startUrl && startUrl !== 'about:blank' ? startUrl : lastUrls.get(key) });
     }
     opening.set(key, promise);
@@ -410,10 +408,12 @@ export const createServerBrowser = ({
   };
 
   const closeTab = async (key) => {
-    lastUrls.delete(key);
-    closedPages.delete(key);
+    // A page still opening is closed once it is there.
+    await opening.get(key)?.catch(() => {});
     const entry = tabs.get(key);
     if (entry) await closeTabEntry(entry, 'closed');
+    lastUrls.delete(key);
+    closedPages.delete(key);
   };
 
   /** Clears cookies, logins, and site data by starting over with an empty profile. */
@@ -428,6 +428,9 @@ export const createServerBrowser = ({
   };
 
   const shutdown = async () => {
+    shuttingDown = true;
+    // A launch in progress would leave Chrome running after the server.
+    if (launching) await within(launching.catch(() => {}), CLOSE_TIMEOUT_MS);
     await stopBrowser('closed');
     uploads.clear();
     await downloads.dispose();
@@ -439,12 +442,12 @@ export const createServerBrowser = ({
     openTab,
     closeTab,
     clearData,
-    saveUpload: (upload) => uploads.save(upload),
-    takeUploads: (ids) => uploads.take(ids),
-    getDownload: (id) => downloads.get(id),
-    cancelDownload: (id) => downloads.cancel(id),
-    saveDownloadToServer: (id) => downloads.saveToServer(id),
-    downloadMessages: (key) => downloads.messagesFor(key),
+    saveUpload: uploads.save,
+    takeUploads: uploads.take,
+    getDownload: downloads.get,
+    cancelDownload: downloads.cancel,
+    saveDownloadToServer: downloads.saveToServer,
+    downloadMessages: downloads.messagesFor,
     shutdown,
   };
 };

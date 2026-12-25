@@ -19,7 +19,7 @@ const normalizeDistribution = (value) => {
   return KNOWN_DISTRIBUTIONS.has(id) ? id : DISTRIBUTION_ALIASES.get(id) || null;
 };
 
-export const parseLinuxDistribution = (content) => {
+const parseLinuxDistribution = (content) => {
   const values = new Map();
   for (const line of String(content || '').split(/\r?\n/)) {
     const match = /^([A-Z_]+)=(.*)$/.exec(line.trim());

@@ -2,29 +2,22 @@ import React from 'react';
 
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import type { ProjectEntry } from '@/lib/api/types';
+import { normalizePath } from '@/lib/pathNormalization';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { useGitBranches, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { buildAvailableWorktreesByProject, useWorktreeProjects } from '@/stores/useWorktreeStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
+import { GLOBAL_PROJECT_ID, findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { normalizePath } from '../attachments/filePaths';
-
 import { buildLocalDraftBranchOptions, shouldRefreshDraftBranchesOnDraftEntry } from './draftTargetBranches';
 import {
     buildDraftTargetProjects,
-    GLOBAL_PROJECT_ID,
     shouldSyncDraftTargetToActiveProject,
 } from './draftTargetProjects';
 
-export type { DraftTargetProject } from './draftTargetProjects';
-
-import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
-
-export { getProjectDisplayLabel };
-
+/** Which project, branch and worktree the open chat works in, and how a new session changes them. */
 export function useDraftTarget(enabled: boolean) {
     const registeredProjects = useProjectsStore((state) => state.projects);
     const worktreeProjects = useWorktreeProjects();
@@ -124,7 +117,6 @@ export function useDraftTarget(enabled: boolean) {
         ? registeredProjects.find((project) => project.id === selectedDraftProject.ownerProjectId) ?? null
         : null;
     const selectedDraftProjectRoot = normalizePath(selectedOwnerProject?.path ?? null);
-    const draftProjectLabel = selectedDraftProject ? getProjectDisplayLabel(selectedDraftProject) : null;
 
     React.useEffect(() => {
         if (!shouldSyncDraftTargetToActiveProject({
@@ -144,11 +136,11 @@ export function useDraftTarget(enabled: boolean) {
     }, [activeProjectId, enabled, isDraftOpen, newSessionDraft?.selectedProjectId, projects, setNewSessionDraftTarget]);
 
     const selectedDirectoryIsGitRepo = useIsGitRepo(selectedDraftDirectory);
-    const selectedDirectoryStatusBranch = useGitStore((state) => (
-        selectedDraftDirectory
-            ? state.directories.get(selectedDraftDirectory)?.status?.current?.trim() || null
-            : null
-    ));
+    /** Null until git answered; '' when no branch is checked out. */
+    const selectedDirectoryStatusBranch = useGitStore((state) => {
+        const status = selectedDraftDirectory ? state.directories.get(selectedDraftDirectory)?.status : null;
+        return status ? status.current?.trim() ?? '' : null;
+    });
     const selectedDirectoryBranches = useGitBranches(isDraftOpen ? selectedDraftDirectory : null);
     const [isDiscoveringDraftBranches, setIsDiscoveringDraftBranches] = React.useState(false);
 
@@ -162,7 +154,6 @@ export function useDraftTarget(enabled: boolean) {
             directory: selectedDraftDirectory,
             gitAvailable: Boolean(runtimeGit),
             isGitRepository: selectedDirectoryIsGitRepo === true,
-            hasCachedBranches: cachedBranches !== null,
         })) {
             setIsDiscoveringDraftBranches(false);
             return;
@@ -186,7 +177,7 @@ export function useDraftTarget(enabled: boolean) {
         selectedDraftDirectory,
     ]);
 
-    const currentBranch = selectedDirectoryBranches?.current?.trim() || selectedDirectoryStatusBranch;
+    const currentBranch = selectedDirectoryBranches?.current?.trim() || selectedDirectoryStatusBranch || null;
     const explicitBranch = isDraftOpen
         ? newSessionDraft?.worktreeIntent?.startRef?.trim() || newSessionDraft?.branchIntent?.branch?.trim() || null
         : null;
@@ -199,7 +190,7 @@ export function useDraftTarget(enabled: boolean) {
         [explicitBranch, isDraftOpen, selectedDirectoryBranches?.all],
     );
 
-    const selectedDraftBranchLabel = selectedBranchName ?? (selectedDirectoryIsGitRepo === true ? 'Detached HEAD' : null);
+    const selectedDraftBranchLabel = selectedBranchName ?? (selectedDirectoryIsGitRepo === true && selectedDirectoryStatusBranch === '' ? 'Detached HEAD' : null);
     const shouldShowDraftBranchSelector = selectedDirectoryIsGitRepo === true
         && Boolean(selectedDraftBranchLabel || draftBranchItems.length > 0 || isDiscoveringDraftBranches);
 
@@ -286,21 +277,20 @@ export function useDraftTarget(enabled: boolean) {
     }, [currentBranch, isDraftOpen, selectedBranchName, selectedDraftDirectory, selectedDraftProjectRoot, setNewSessionDraftTarget]);
 
     return {
+        /** A new session is being written, so its target can still change. */
+        isDraft: isDraftOpen,
         projects,
-        selectedDraftProject,
-        selectedDraftProjectPath,
-        selectedDraftProjectRoot,
-        draftProjectLabel,
-        selectedDraftDirectory,
-        selectedDraftBranchLabel,
-        selectedBranchName,
-        currentBranch,
-        draftBranchItems,
-        isDiscoveringDraftBranches,
-        shouldShowDraftBranchSelector,
-        worktreeMode: Boolean(isDraftOpen && newSessionDraft?.worktreeIntent),
-        handleDraftProjectChange,
-        handleDraftBranchChange,
-        handleWorktreeModeChange,
+        project: selectedDraftProject,
+        branch: selectedBranchName,
+        branchLabel: selectedDraftBranchLabel,
+        branches: draftBranchItems,
+        loadingBranches: isDiscoveringDraftBranches,
+        hasBranches: shouldShowDraftBranchSelector,
+        newWorktree: Boolean(isDraftOpen && newSessionDraft?.worktreeIntent),
+        pickProject: handleDraftProjectChange,
+        pickBranch: handleDraftBranchChange,
+        setNewWorktree: handleWorktreeModeChange,
     };
 }
+
+export type DraftTarget = ReturnType<typeof useDraftTarget>;

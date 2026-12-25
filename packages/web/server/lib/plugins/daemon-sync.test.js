@@ -1,126 +1,146 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test, vi } from 'vitest';
 
+import { afterTest } from '../http.test-kit.js';
+import { createPiSessionDaemonSupervisor } from '../pi/session-daemon/supervisor.js';
 import { combineDaemonReadyHooks, createPluginDaemonSync } from './daemon-sync.js';
 
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+/** A sync, and the pushes each made-up daemon process received. */
+const startSync = (options = {}) => {
+  const pushes = [];
+  const logger = { warn: vi.fn() };
+  const state = { config: 'first', now: 0, failure: null, hold: null, pushing: false };
+  const sync = createPluginDaemonSync({
+    buildConfig: async (scope) => ({ config: state.config, ...scope }),
+    logger,
+    now: () => state.now,
+    ...options,
+  });
+  /** What the supervisor does before each request to the daemon process `streamEpoch`. */
+  const ready = (streamEpoch, hook = sync.onDaemonReady) => hook({
+    health: { streamEpoch },
+    request: async (command, payload) => {
+      state.pushing = true;
+      await state.hold;
+      if (state.failure) throw state.failure;
+      pushes.push([streamEpoch, command, payload]);
+    },
+  });
+  return { sync, ready, pushes, logger, state };
 };
+const push = (epoch, config, scope) => [epoch, 'plugins.configure', { config, ...scope }];
 
-describe('plugin daemon sync', () => {
-  it('configures each daemon process once per revision, before its request', async () => {
-    let config = { plugins: [] };
-    const sync = createPluginDaemonSync({ buildConfig: async () => config, logger: { warn: vi.fn() } });
-    const request = vi.fn(async () => ({}));
+test('each daemon process is configured once, and again after a change', async () => {
+  const { sync, ready, pushes, state } = startSync();
+  await ready('a');
+  await ready('a');
+  await ready('b');
+  expect(pushes).toEqual([push('a', 'first'), push('b', 'first')]);
 
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(request).toHaveBeenLastCalledWith('plugins.configure', { plugins: [] });
-
-    // A restarted or different daemon process has a new epoch.
-    await sync.onDaemonReady({ health: { streamEpoch: 'b' }, request });
-    expect(request).toHaveBeenCalledTimes(2);
-
-    config = { plugins: [{ id: 'visuals' }] };
-    sync.changed();
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    await sync.onDaemonReady({ health: { streamEpoch: 'b' }, request });
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(request).toHaveBeenLastCalledWith('plugins.configure', config);
-  });
-
-  it('builds a scoped hook\'s config with its scope', async () => {
-    const buildConfig = vi.fn(async (scope) => ({ plugins: [], scope: scope ?? null }));
-    const sync = createPluginDaemonSync({ buildConfig, logger: { warn: vi.fn() } });
-    const request = vi.fn(async () => ({}));
-    await sync.onDaemonReady({ health: { streamEpoch: 'main' }, request });
-    await sync.onDaemonReadyFor({ roots: ['/work/night'] })({ health: { streamEpoch: 'sandbox' }, request });
-    expect(request.mock.calls).toEqual([
-      ['plugins.configure', { plugins: [], scope: null }],
-      ['plugins.configure', { plugins: [], scope: { roots: ['/work/night'] } }],
-    ]);
-  });
-
-  it('shares one push between concurrent requests', async () => {
-    const gate = deferred();
-    const sync = createPluginDaemonSync({ buildConfig: async () => ({ plugins: [] }) });
-    const request = vi.fn(() => gate.promise);
-    const first = sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    const second = sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    gate.resolve({});
-    await Promise.all([first, second]);
-    expect(request).toHaveBeenCalledTimes(1);
-  });
-
-  it('logs a failed push, never throws, and retries after the delay', async () => {
-    let time = 0;
-    const logger = { warn: vi.fn() };
-    const sync = createPluginDaemonSync({ buildConfig: async () => ({ plugins: [] }), logger, retryDelayMs: 1_000, now: () => time });
-    const request = vi.fn(async () => {
-      const error = new Error('down');
-      error.code = 'DAEMON_UNAVAILABLE';
-      throw error;
-    });
-    await expect(sync.onDaemonReady({ health: { streamEpoch: 'a' }, request })).resolves.toBeUndefined();
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('DAEMON_UNAVAILABLE'));
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    expect(request).toHaveBeenCalledTimes(1);
-    time = 1_500;
-    request.mockResolvedValueOnce({});
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    expect(request).toHaveBeenCalledTimes(2);
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    expect(request).toHaveBeenCalledTimes(2);
-  });
-
-  it('a config that cannot be built is a failed push, not a thrown request', async () => {
-    const logger = { warn: vi.fn() };
-    const sync = createPluginDaemonSync({ buildConfig: async () => { throw Object.assign(new Error('x'), { code: 'PLUGINS_UNREADABLE' }); }, logger });
-    const request = vi.fn();
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    expect(request).not.toHaveBeenCalled();
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('PLUGINS_UNREADABLE'));
-  });
-
-  it('pushes changes in order and probes on change', async () => {
-    const pushed = [];
-    let value = 0;
-    const gate = deferred();
-    const refresh = vi.fn();
-    const sync = createPluginDaemonSync({ buildConfig: async () => ({ value }), refresh });
-    const request = vi.fn(async (_command, payload) => {
-      if (pushed.length === 0) await gate.promise;
-      pushed.push(payload.value);
-    });
-    const first = sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    value = 1;
-    sync.changed();
-    await Promise.resolve();
-    expect(refresh).toHaveBeenCalledTimes(1);
-    const second = sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    gate.resolve();
-    await Promise.all([first, second]);
-    // The first push already carried the newer value; nothing older lands last.
-    expect(pushed.at(-1)).toBe(1);
-  });
-
-  it('pushes with its own command when given one', async () => {
-    const sync = createPluginDaemonSync({ command: 'titles.configure', label: 'titles', buildConfig: async () => ({ autoGenerateTitles: true, model: null }) });
-    const request = vi.fn(async () => ({}));
-    await sync.onDaemonReady({ health: { streamEpoch: 'a' }, request });
-    expect(request).toHaveBeenCalledWith('titles.configure', { autoGenerateTitles: true, model: null });
-  });
-
-  it('runs every combined hook, even after one throws', async () => {
-    const calls = [];
-    const hook = combineDaemonReadyHooks(
-      async () => { calls.push('first'); throw new Error('boom'); },
-      undefined,
-      async (context) => { calls.push(context.health.streamEpoch); },
-    );
-    await expect(hook({ health: { streamEpoch: 'a' } })).resolves.toBeUndefined();
-    expect(calls).toEqual(['first', 'a']);
-  });
+  state.config = 'second';
+  sync.changed();
+  await ready('a');
+  await ready('a');
+  await ready('b');
+  expect(pushes.slice(2)).toEqual([push('a', 'second'), push('b', 'second')]);
 });
+
+test('a sandboxed daemon\'s config is built for its own folders, and other config can use its own command', async () => {
+  const roots = { roots: ['/work/night'] };
+  const plugins = startSync();
+  await plugins.ready('sandbox', plugins.sync.onDaemonReadyFor(roots));
+  expect(plugins.pushes).toEqual([push('sandbox', 'first', roots)]);
+  const titles = startSync({ command: 'titles.configure' });
+  await titles.ready('a');
+  expect(titles.pushes).toEqual([['a', 'titles.configure', { config: 'first' }]]);
+});
+
+test('requests at the same time share a push, and a change made meanwhile lands last', async () => {
+  const { sync, ready, pushes, state } = startSync();
+  let release;
+  state.hold = new Promise((resolve) => { release = resolve; });
+  const waiting = [ready('a'), ready('a')];
+  await vi.waitFor(() => expect(state.pushing).toBe(true));
+  state.config = 'second';
+  sync.changed();
+  waiting.push(ready('a'));
+  release();
+  await Promise.all(waiting);
+  expect(pushes).toEqual([push('a', 'first'), push('a', 'second')]);
+});
+
+test.each([
+  ['the daemon refuses it', (failure) => ({ failure })],
+  ['the config cannot be built', (failure) => ({ get config() { throw failure; } })],
+])('a push that fails because %s is logged and tried again two seconds later', async (_case, broken) => {
+  const { ready, pushes, logger, state } = startSync();
+  const failure = Object.assign(new Error('down'), { code: 'DAEMON_UNAVAILABLE' });
+  Object.defineProperties(state, Object.getOwnPropertyDescriptors(broken(failure)));
+  await ready('a');
+  state.now = 1_999;
+  await ready('a');
+  expect(logger.warn.mock.calls).toEqual([['[plugins] could not configure the session daemon: DAEMON_UNAVAILABLE']]);
+
+  state.now = 2_000;
+  Object.defineProperties(state, { failure: { value: null }, config: { value: 'first' } });
+  await ready('a');
+  await ready('a');
+  expect(pushes).toEqual([push('a', 'first')]);
+});
+
+test('every combined hook runs, even after one throws', async () => {
+  const ran = [];
+  const hook = combineDaemonReadyHooks(
+    async () => { throw new Error('boom'); },
+    undefined,
+    async ({ health }) => { ran.push(health.streamEpoch); },
+  );
+  await hook({ health: { streamEpoch: 'a' } });
+  expect(ran).toEqual(['a']);
+});
+
+test('a real daemon is configured before its first request, after a change, and after a restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pichamber-plugin-sync-'));
+  afterTest(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const cwd = join(root, 'project');
+  const agentDir = join(root, 'agent');
+  await Promise.all([mkdir(cwd), mkdir(agentDir)]);
+  const buildConfig = vi.fn(async () => ({ plugins: [] }));
+  const sync = createPluginDaemonSync({ buildConfig, refresh: () => supervisor.health(), logger: { warn: vi.fn() } });
+  const epochs = [];
+  const supervisor = createPiSessionDaemonSupervisor({
+    cwd,
+    env: {
+      ...process.env,
+      PI_OFFLINE: '1',
+      PICHAMBER_DATA_DIR: join(root, 'data'),
+      PICHAMBER_PI_AGENT_DIR: agentDir,
+      XDG_RUNTIME_DIR: join(root, 'runtime'),
+    },
+    // A hook that throws never fails the request it runs before.
+    onDaemonReady: async (context) => {
+      await sync.onDaemonReady(context);
+      epochs.push(context.health.streamEpoch);
+      throw new Error('hook failed');
+    },
+  });
+  afterTest(() => supervisor.stop());
+  const listSessions = async () => expect(await supervisor.request('sessions.list')).toMatchObject({ sessions: [] });
+
+  await supervisor.start();
+  await listSessions();
+  await listSessions();
+  expect(buildConfig).toHaveBeenCalledTimes(1);
+
+  sync.changed();
+  await vi.waitFor(() => expect(buildConfig).toHaveBeenCalledTimes(2));
+
+  const { pid } = JSON.parse(await readFile(supervisor.paths.stateFile, 'utf8'));
+  process.kill(pid, 'SIGKILL');
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/), { timeout: 10_000 });
+  await listSessions();
+  expect(buildConfig).toHaveBeenCalledTimes(3);
+  expect(new Set(epochs).size).toBe(2);
+}, 30_000);

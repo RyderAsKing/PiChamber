@@ -1,269 +1,166 @@
-import { describe, expect, test } from 'bun:test';
-import {
-  checkoutBranch,
-  getGitBranches,
-  getGitStatus,
-  gitFetch,
-  listGitWorktrees,
-  createGitWorktree,
-  deleteGitWorktree,
-  stageGitFile,
-  stageGitFiles,
-  unstageGitFile,
-  unstageGitFiles,
-} from './gitApiHttp';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { pass } from '@/test-kit/clock';
+import { deferred, setGlobal, settle } from '@/test-kit/page';
+import { gitApiHttp as git, resetGitHttpCachesForRuntimeSwitch } from './gitApiHttp';
 
-type FetchCall = {
-  input: RequestInfo | URL;
-  init?: RequestInit;
-};
+const SECOND = 1_000;
 
-const previousFetch = globalThis.fetch;
-const previousWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
-
-const installFetchMock = () => {
-  const calls: FetchCall[] = [];
-  globalThis.fetch = (async (input, init) => {
-    calls.push({ input, init });
-    return new Response(JSON.stringify({ success: true }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }) as typeof fetch;
-  return calls;
-};
-
-const installWindowMock = () => {
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: {
-      location: { origin: 'http://localhost:3000' },
-    },
-  });
-};
-
-const restoreMocks = () => {
-  globalThis.fetch = previousFetch;
-  if (previousWindowDescriptor) {
-    Object.defineProperty(globalThis, 'window', previousWindowDescriptor);
-  } else {
-    delete (globalThis as { window?: Window }).window;
-  }
-};
-
-const captureError = async (callback: () => Promise<void>): Promise<unknown> => {
-  try {
-    await callback();
-    return null;
-  } catch (error) {
-    return error;
-  }
-};
-
-describe('gitApiHttp index mutations', () => {
-  test('sends bulk stage payloads as paths', async () => {
-    installWindowMock();
-    const calls = installFetchMock();
-    try {
-      await stageGitFiles('/repo', ['a.ts', 'b.ts']);
-
-      expect(calls).toHaveLength(1);
-      expect(String(calls[0].input)).toBe('/api/git/stage?directory=%2Frepo');
-      expect(calls[0].init?.method).toBe('POST');
-      expect(JSON.parse(String(calls[0].init?.body))).toEqual({ paths: ['a.ts', 'b.ts'] });
-    } finally {
-      restoreMocks();
-    }
-  });
-
-  test('sends bulk unstage payloads as paths', async () => {
-    installWindowMock();
-    const calls = installFetchMock();
-    try {
-      await unstageGitFiles('/repo', ['a.ts', 'b.ts']);
-
-      expect(calls).toHaveLength(1);
-      expect(String(calls[0].input)).toBe('/api/git/unstage?directory=%2Frepo');
-      expect(calls[0].init?.method).toBe('POST');
-      expect(JSON.parse(String(calls[0].init?.body))).toEqual({ paths: ['a.ts', 'b.ts'] });
-    } finally {
-      restoreMocks();
-    }
-  });
-
-  test('single-file helpers use the bulk paths payload shape', async () => {
-    installWindowMock();
-    const calls = installFetchMock();
-    try {
-      await stageGitFile('/repo', 'a.ts');
-      await unstageGitFile('/repo', 'b.ts');
-
-      expect(JSON.parse(String(calls[0].init?.body))).toEqual({ paths: ['a.ts'] });
-      expect(JSON.parse(String(calls[1].init?.body))).toEqual({ paths: ['b.ts'] });
-    } finally {
-      restoreMocks();
-    }
-  });
-
-  test('rejects empty bulk path lists before fetching', async () => {
-    installWindowMock();
-    const calls = installFetchMock();
-    try {
-      const stageError = await captureError(() => stageGitFiles('/repo', [' ', '']));
-      const unstageError = await captureError(() => unstageGitFiles('/repo', []));
-
-      expect(stageError).toBeInstanceOf(Error);
-      expect((stageError as Error).message).toBe('path is required to stage git changes');
-      expect(unstageError).toBeInstanceOf(Error);
-      expect((unstageError as Error).message).toBe('path is required to unstage git changes');
-      expect(calls).toHaveLength(0);
-    } finally {
-      restoreMocks();
-    }
+/** The server: every request it got as `METHOD path?query`, with its body, and what it answers next. */
+let asked: unknown[][] = [];
+let answer: { status?: number; body: unknown } = { body: {} };
+let gate: ReturnType<typeof deferred<void>> | null = null;
+const usualFetch = globalThis.fetch;
+beforeEach(() => {
+  resetGitHttpCachesForRuntimeSwitch();
+  [asked, answer, gate] = [[], { body: {} }, null];
+  setGlobal('fetch', async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+    asked.push([`${init.method ?? 'GET'} ${url.pathname.replace('/api/git/', '')}${decodeURIComponent(url.search)}`, ...(init.body ? [JSON.parse(String(init.body))] : [])]);
+    const { status, body } = answer;
+    await gate?.promise;
+    return typeof body === 'string' ? new Response(body, { status }) : Response.json(body, { status });
   });
 });
+afterEach(() => { setGlobal('fetch', usualFetch); });
 
-describe('gitApiHttp worktrees', () => {
-  test('lists and creates worktrees with directory-scoped routes', async () => {
-    installWindowMock();
-    const calls: FetchCall[] = [];
-    globalThis.fetch = (async (input, init) => {
-      calls.push({ input, init });
-      const isCreate = init?.method === 'POST';
-      return new Response(JSON.stringify(isCreate
-        ? { head: '', name: 'task', branch: 'pichamber/task', path: '/worktrees/task', bootstrapStatus: { status: 'pending', phase: 'directory-created' } }
-        : { worktrees: [] }), {
-        status: isCreate ? 201 : 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as typeof fetch;
-    try {
-      expect(await listGitWorktrees('/repo')).toEqual([]);
-      await createGitWorktree('/repo', { mode: 'new', startRef: 'main', worktreeName: 'task', returnAfterDirectoryCreated: true });
-      expect(String(calls[0].input)).toBe('/api/git/worktrees?directory=%2Frepo');
-      expect(String(calls[1].input)).toBe('/api/git/worktrees?directory=%2Frepo');
-      expect(JSON.parse(String(calls[1].init?.body))).toEqual({
-        mode: 'new', startRef: 'main', worktreeName: 'task', returnAfterDirectoryCreated: true,
-      });
+const requests = () => asked.map(([request]) => request);
+const status = () => git.getGitStatus('/repo');
 
-      await deleteGitWorktree('/repo', { directory: '/worktrees/task', force: true });
-      expect(String(calls[2].input)).toBe('/api/git/worktrees?directory=%2Frepo');
-      expect(calls[2].init?.method).toBe('DELETE');
-      expect(JSON.parse(String(calls[2].init?.body))).toEqual({
-        directory: '/worktrees/task',
-        force: true,
-      });
-    } finally {
-      restoreMocks();
-    }
-  });
+test.each<[string, () => Promise<unknown>, ...unknown[]]>([
+  ['status', () => status(), 'GET status?directory=/repo'],
+  ['light status', () => git.getGitStatus('/repo', { mode: 'light' }), 'GET status?mode=light&directory=/repo'],
+  ['diff', () => git.getGitDiff('/repo', { path: 'a b.ts' }), 'GET diff?path=a+b.ts&source=unstaged&directory=/repo'],
+  ['staged diff', () => git.getGitDiff('/repo', { path: 'a.ts', staged: true, contextLines: 3 }), 'GET diff?path=a.ts&source=staged&staged=true&context=3&directory=/repo'],
+  ['diff against HEAD', () => git.getGitDiff('/repo', { path: 'a.ts', source: 'head' }), 'GET diff?path=a.ts&source=head&directory=/repo'],
+  ['file diff', () => git.getGitFileDiff('/repo', { path: 'a.ts', staged: true }), 'GET file-diff?path=a.ts&staged=true&directory=/repo'],
+  ['range diff', () => git.getGitRangeDiff('/repo', { base: 'main', head: 'HEAD', path: '' }), 'GET range-diff?base=main&head=HEAD&directory=/repo'],
+  ['branches', () => git.getGitBranches('/repo'), 'GET branches?directory=/repo'],
+  ['log', () => git.getGitLog('/repo'), 'GET log?directory=/repo'],
+  ['log query', () => git.getGitLog('/repo', { maxCount: 5, from: 'main', to: 'HEAD', file: 'a.ts', all: true }), 'GET log?maxCount=5&from=main&to=HEAD&file=a.ts&all=true&directory=/repo'],
+  ['commit files', () => git.getCommitFiles('/repo', 'abc'), 'GET commit-files?hash=abc&directory=/repo'],
+  ['commit file diff', () => git.getCommitFileDiff('/repo', 'abc', 'a.png', true), 'GET commit-file-diff?hash=abc&path=a.png&binary=true&directory=/repo'],
+  ['remotes', () => git.getRemotes('/repo'), 'GET remotes?directory=/repo'],
+  ['conflicts', () => git.getConflictDetails('/repo'), 'GET conflict-details?directory=/repo'],
+  ['stashes', () => git.listGitStashes('/repo'), 'GET stashes?directory=/repo'],
+  ['worktree start', () => git.getGitWorktreeBootstrapStatus('/repo'), 'GET worktrees/bootstrap-status?directory=/repo'],
+  ['revert file', () => git.revertGitFile('/repo', 'a.ts', { scope: 'working' }), 'POST revert?directory=/repo', { path: 'a.ts', scope: 'working' }],
+  ['stage one', () => git.stageGitFile('/repo', 'a.ts'), 'POST stage?directory=/repo', { paths: ['a.ts'] }],
+  ['stage many', () => git.stageGitFiles('/repo', [' a.ts ', '', 'b.ts']), 'POST stage?directory=/repo', { paths: [' a.ts ', 'b.ts'] }],
+  ['unstage one', () => git.unstageGitFile('/repo', 'a.ts'), 'POST unstage?directory=/repo', { paths: ['a.ts'] }],
+  ['unstage many', () => git.unstageGitFiles('/repo', ['a.ts']), 'POST unstage?directory=/repo', { paths: ['a.ts'] }],
+  ['commit', () => git.createGitCommit('/repo', 'Fix', { files: ['a.ts'] }), 'POST commit?directory=/repo', { message: 'Fix', addAll: false, files: ['a.ts'] }],
+  ['push', () => git.gitPush('/repo', { remote: 'origin' }), 'POST push?directory=/repo', { remote: 'origin' }],
+  ['pull', () => git.gitPull('/repo'), 'POST pull?directory=/repo', {}],
+  ['fetch', () => git.gitFetch('/repo'), 'POST fetch?directory=/repo', {}],
+  ['checkout', () => git.checkoutBranch('/repo', 'dev', { expectedCurrent: 'main', localOnly: true }), 'POST checkout?directory=/repo', { branch: 'dev', expectedCurrent: 'main', localOnly: true }],
+  ['new branch', () => git.createBranch('/repo', 'dev', 'main'), 'POST branches?directory=/repo', { name: 'dev', startPoint: 'main' }],
+  ['checkout commit', () => git.checkoutCommit('/repo', 'abc'), 'POST checkout-commit?directory=/repo', { hash: 'abc' }],
+  ['cherry-pick', () => git.cherryPick('/repo', 'abc'), 'POST cherry-pick?directory=/repo', { hash: 'abc' }],
+  ['revert commit', () => git.revertCommit('/repo', 'abc'), 'POST revert-commit?directory=/repo', { hash: 'abc' }],
+  ['reset', () => git.resetToCommit('/repo', 'abc', 'hard', true), 'POST reset-to-commit?directory=/repo', { hash: 'abc', mode: 'hard', force: true }],
+  ['merge', () => git.merge('/repo', { branch: 'dev' }), 'POST merge?directory=/repo', { branch: 'dev' }],
+  ['abort merge', () => git.abortMerge('/repo'), 'POST merge/abort?directory=/repo'],
+  ['continue merge', () => git.continueMerge('/repo'), 'POST merge/continue?directory=/repo'],
+  ['rebase', () => git.rebase('/repo', { onto: 'main' }), 'POST rebase?directory=/repo', { onto: 'main' }],
+  ['abort rebase', () => git.abortRebase('/repo'), 'POST rebase/abort?directory=/repo'],
+  ['continue rebase', () => git.continueRebase('/repo'), 'POST rebase/continue?directory=/repo'],
+  ['stash sizes', () => git.countGitStashFiles('/repo', ['stash@{0}']), 'POST stashes/file-counts?directory=/repo', { refs: ['stash@{0}'] }],
+  ['stash', () => git.stashGitChanges('/repo'), 'POST stash?directory=/repo', {}],
+  ['stash with a message', () => git.stash('/repo', { message: 'wip' }), 'POST stash?directory=/repo', { message: 'wip' }],
+  ['apply stash', () => git.applyGitStash('/repo', { ref: 'stash@{1}' }), 'POST stash/apply?directory=/repo', { ref: 'stash@{1}' }],
+  ['pop stash', () => git.popGitStash('/repo', { ref: 'stash@{1}' }), 'POST stash/pop?directory=/repo', { ref: 'stash@{1}' }],
+  ['pop last stash', () => git.stashPop('/repo'), 'POST stash/pop?directory=/repo', { ref: 'stash@{0}' }],
+  ['drop stash', () => git.dropGitStash('/repo', { ref: 'stash@{1}' }), 'POST stash/drop?directory=/repo', { ref: 'stash@{1}' }],
+  ['check worktree', () => git.validateGitWorktree('/repo', { mode: 'new', startRef: 'main' }), 'POST worktrees/validate?directory=/repo', { mode: 'new', startRef: 'main' }],
+  ['new worktree', () => git.createGitWorktree('/repo', { mode: 'new', startRef: 'main' }), 'POST worktrees?directory=/repo', { mode: 'new', startRef: 'main' }],
+  ['remove worktree', () => git.deleteGitWorktree('/repo', { directory: '/tree' }), 'DELETE worktrees?directory=/repo', { directory: '/tree' }],
+])('%s', async (_name, call, ...expected) => {
+  await call();
+  expect(asked).toEqual([expected]);
 });
 
-describe('gitApiHttp branch checkout', () => {
-  test('sends the expected-current and local-only preconditions', async () => {
-    installWindowMock();
-    const calls = installFetchMock();
-    try {
-      await checkoutBranch('/repo', 'feature/a', { expectedCurrent: 'main', localOnly: true });
-
-      expect(calls).toHaveLength(1);
-      expect(String(calls[0].input)).toBe('/api/git/checkout?directory=%2Frepo');
-      expect(JSON.parse(String(calls[0].init?.body))).toEqual({
-        branch: 'feature/a',
-        expectedCurrent: 'main',
-        localOnly: true,
-      });
-    } finally {
-      restoreMocks();
-    }
-  });
-
-  test('preserves structured branch conflict details on errors', async () => {
-    installWindowMock();
-    globalThis.fetch = (async () => new Response(JSON.stringify({
-      error: 'The current branch changed.',
-      code: 'BRANCH_CHANGED',
-      currentBranch: 'release',
-    }), {
-      status: 409,
-      headers: { 'Content-Type': 'application/json' },
-    })) as typeof fetch;
-
-    try {
-      const error = await captureError(async () => {
-        await checkoutBranch('/repo', 'feature/a', { expectedCurrent: 'main', localOnly: true });
-      }) as Error & { code?: string; currentBranch?: string | null };
-
-      expect(error.message).toBe('The current branch changed.');
-      expect(error.code).toBe('BRANCH_CHANGED');
-      expect(error.currentBranch).toBe('release');
-    } finally {
-      restoreMocks();
-    }
-  });
+test('staging nothing asks nothing', async () => {
+  await expect(git.stageGitFiles('/repo', [''])).rejects.toThrow('path is required to stage git changes');
+  await expect(git.unstageGitFiles('/repo', [])).rejects.toThrow('path is required to unstage git changes');
+  expect(asked).toEqual([]);
 });
 
-describe('gitApiHttp status cache', () => {
-  test('invalidates cached status after fetch', async () => {
-    installWindowMock();
-    const calls: FetchCall[] = [];
-    let statusRequestCount = 0;
-    globalThis.fetch = (async (input, init) => {
-      calls.push({ input, init });
-      const url = String(input);
-      if (url.startsWith('/api/git/status')) {
-        statusRequestCount += 1;
-        return new Response(JSON.stringify({
-          current: 'main',
-          tracking: 'origin/main',
-          ahead: 0,
-          behind: statusRequestCount === 1 ? 0 : 2,
-          files: [],
-          isClean: true,
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+test.each([
+  [{ error: 'Branch changed', code: 'BRANCH_CHANGED', currentBranch: 'dev' }, { message: 'Branch changed', code: 'BRANCH_CHANGED', currentBranch: 'dev' }],
+  [{ error: 'Detached', currentBranch: null }, { message: 'Detached', currentBranch: null }],
+  [{ error: '' }, { message: 'Failed to checkout branch' }],
+  ['<html>', { message: 'Failed to checkout branch' }],
+])('a refusal of %j says why', async (body, expected) => {
+  answer = { status: 409, body };
+  const error = await git.checkoutBranch('/repo', 'dev').then(() => null, (reason: Error) => reason);
+  expect({ message: error?.message, ...error }).toEqual(expected);
+});
+
+describe('answers', () => {
+  const isRepository = (value: boolean) => ({ body: { isGitRepository: value } });
+  test.each<[string, () => Promise<unknown>, { body: unknown }, number]>([
+    ['a repository', () => git.checkIsGitRepository('/repo'), isRepository(true), 300 * SECOND],
+    ['a plain folder', () => git.checkIsGitRepository('/repo'), isRepository(false), 30 * SECOND],
+    ['worktrees', () => git.listGitWorktrees('/repo'), { body: { worktrees: [] } }, 10 * SECOND],
+  ])('about %s are shared, and asked for again once old or after a failure', async (_name, read, body, kept) => {
+    answer = { status: 500, body: {} };
+    await expect(read()).rejects.toThrow('Failed to');
+    answer = body;
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first).toEqual(second);
+    expect(asked).toHaveLength(2);
+    await pass(kept - 1);
+    await read();
+    expect(asked).toHaveLength(2);
+    await pass(1);
+    await read();
+    expect(asked).toHaveLength(3);
+    resetGitHttpCachesForRuntimeSwitch();
+    await read();
+    expect(asked).toHaveLength(4);
+  });
+
+  test('about worktrees that are not a list are an error, not an empty list', async () => {
+    await expect(git.listGitWorktrees('/repo')).rejects.toThrow('Git worktree response is invalid');
+  });
+
+  test('about the status are never old ones: files change without a word to this client', async () => {
+    await status();
+    await status();
+    expect(asked).toHaveLength(2);
+  });
+
+  test('from before a worktree came are not reused, even one still running or after a failure', async () => {
+    const read = () => git.checkIsGitRepository('/repo');
+    answer = isRepository(true);
+    gate = deferred();
+    const open = gate;
+    let slow: Promise<unknown> | undefined;
+    await settle(() => { slow = read(); });
+    gate = null;
+    answer = { status: 500, body: {} };
+    await expect(git.createGitWorktree('/repo', { mode: 'new', startRef: 'main' })).rejects.toThrow('Failed to');
+    answer = isRepository(true);
+    await settle(() => open.resolve());
+    await slow;
+    await read();
+    expect(requests().filter((request) => String(request).startsWith('GET'))).toHaveLength(2);
+  });
+
+  test('about both folders of a worktree are dropped when it comes or goes', async () => {
+    const read = async () => {
+      asked = [];
+      answer = { body: { worktrees: [], isGitRepository: true } };
+      for (const directory of ['/repo', '/tree', '/other']) {
+        await git.checkIsGitRepository(directory);
+        await git.listGitWorktrees(directory);
       }
-      return new Response(JSON.stringify({ success: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as typeof fetch;
-
-    try {
-      const directory = '/repo-cache-fetch';
-      const first = await getGitStatus(directory);
-      const cached = await getGitStatus(directory);
-      await gitFetch(directory, { remote: 'origin' });
-      const afterFetch = await getGitStatus(directory);
-
-      expect(first.behind).toBe(0);
-      expect(cached.behind).toBe(0);
-      expect(afterFetch.behind).toBe(2);
-      expect(statusRequestCount).toBe(2);
-      expect(calls.map((call) => String(call.input))).toEqual([
-        '/api/git/status?directory=%2Frepo-cache-fetch',
-        '/api/git/fetch?directory=%2Frepo-cache-fetch',
-        '/api/git/status?directory=%2Frepo-cache-fetch',
-      ]);
-    } finally {
-      restoreMocks();
-    }
-  });
-});
-
-describe('gitApiHttp request priority', () => {
-  test('leaves low-level reads outside the background policy', async () => {
-    installWindowMock();
-    const calls = installFetchMock();
-    try {
-      await getGitBranches('/repo-interactive');
-
-      expect(calls).toHaveLength(1);
-      expect(calls[0].init?.priority).toBe(undefined);
-    } finally {
-      restoreMocks();
-    }
+      return requests();
+    };
+    expect(await read()).toHaveLength(6);
+    await git.deleteGitWorktree('/repo', { directory: '/tree' });
+    expect(await read()).toEqual(['/repo', '/tree'].flatMap((directory) => ['check', 'worktrees'].map((path) => `GET ${path}?directory=${directory}`)));
+    await git.createGitWorktree('/repo', { mode: 'new', startRef: 'main' });
+    expect(await read()).toHaveLength(2);
   });
 });

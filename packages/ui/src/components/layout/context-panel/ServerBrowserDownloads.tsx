@@ -8,6 +8,7 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import { fetchServerBrowserDownload, isUserActivationError, saveServerBrowserDownloadToServer, saveServerBrowserFile } from '@/lib/serverBrowser/api';
 import { downloadStatusText, formatDownloadBytes } from '@/lib/serverBrowser/downloads';
 import type { ServerBrowserDownload } from '@/lib/serverBrowser/protocol';
+import { errorMessage } from '@/lib/errorMessage';
 
 type DeviceSave =
   | { state: 'saving'; receivedBytes: number; totalBytes: number }
@@ -149,7 +150,7 @@ export const ServerBrowserDownloads: React.FC<{
         return;
       }
       setDeviceSave(download.id, { state: 'failed' });
-      toast.error(error instanceof Error ? error.message : `Could not save ${download.filename} to this device`);
+      toast.error(errorMessage(error, `Could not save ${download.filename} to this device`));
     }
   };
 
@@ -168,7 +169,7 @@ export const ServerBrowserDownloads: React.FC<{
       });
     } catch (error) {
       setDeviceSave(download.id, { state: 'failed' });
-      toast.error(error instanceof Error ? error.message : `Could not save ${download.filename} to this device`);
+      toast.error(errorMessage(error, `Could not save ${download.filename} to this device`));
       return;
     }
     await share(download, blob);
@@ -183,7 +184,7 @@ export const ServerBrowserDownloads: React.FC<{
         action: { label: 'Copy path', onClick: () => void copyPath(savedPath) },
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : `Could not save ${download.filename} on the server`);
+      toast.error(errorMessage(error, `Could not save ${download.filename} on the server`));
     } finally {
       setServerSaving((current) => ({ ...current, [download.id]: false }));
     }

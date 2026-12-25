@@ -1,7 +1,4 @@
-const RELEASE_CANDIDATE_VERSION = /^\d+\.\d+\.\d+-rc\.[1-9]\d*$/;
 const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-
-export const isReleaseCandidateVersion = (version) => RELEASE_CANDIDATE_VERSION.test(String(version || ''));
 
 export const resolveDesktopUpdateChannel = (value) => value === 'rc' ? 'rc' : 'stable';
 

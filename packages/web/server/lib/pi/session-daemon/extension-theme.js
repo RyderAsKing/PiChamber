@@ -76,142 +76,63 @@ export const THEME_BG_COLORS = Object.freeze([
   'toolErrorBg',
 ]);
 
-const FG_INDEX_MAP = new Map(THEME_COLORS.map((name, index) => [name, index]));
-const BG_INDEX_MAP = new Map(THEME_BG_COLORS.map((name, index) => [name, index]));
+const marker = (index) => Object.freeze({ kind: 'rgb', r: 1, g: 1, b: index });
+const COLORS = Object.freeze(Object.fromEntries(
+  [THEME_COLORS, THEME_BG_COLORS].flatMap((names) => names.map((name, index) => [name, marker(index)])),
+));
 
-const FROZEN_COLORS = Object.freeze(
-  Object.fromEntries([
-    ...THEME_COLORS.map((token, index) => [
-      token,
-      Object.freeze({ kind: 'rgb', r: 1, g: 1, b: index }),
-    ]),
-    ...THEME_BG_COLORS.map((token, index) => [
-      token,
-      Object.freeze({ kind: 'rgb', r: 1, g: 1, b: index }),
-    ]),
-  ]),
-);
+const wrap = (start, text, end) => `\x1b[${start}m${text}\x1b[${end}m`;
+const getFgAnsi = (name) => (THEME_COLORS.includes(name) ? `\x1b[38;2;1;1;${THEME_COLORS.indexOf(name)}m` : '');
+const getBgAnsi = (name) => (THEME_BG_COLORS.includes(name) ? `\x1b[48;2;1;1;${THEME_BG_COLORS.indexOf(name)}m` : '');
+const fg = (color, text) => (getFgAnsi(color) ? `${getFgAnsi(color)}${text}\x1b[39m` : text);
+const bg = (color, text) => (getBgAnsi(color) ? `${getBgAnsi(color)}${text}\x1b[49m` : text);
 
-/**
- * Creates a Theme-compatible instance implementing all public Theme members.
- */
-export const createExtensionTheme = () => {
-  const getFgAnsi = (color) => {
-    const index = FG_INDEX_MAP.get(color);
-    return index !== undefined ? `\x1b[38;2;1;1;${index}m` : '';
-  };
-
-  const getBgAnsi = (color) => {
-    const index = BG_INDEX_MAP.get(color);
-    return index !== undefined ? `\x1b[48;2;1;1;${index}m` : '';
-  };
-
-  const resolveColorAnsi = (color, isBg) => {
-    if (color === undefined || color === null) return '';
-    if (typeof color === 'string') {
-      return isBg ? getBgAnsi(color) : getFgAnsi(color);
-    }
-    if (typeof color === 'object') {
-      if (color.kind === 'rgb' && Number.isFinite(color.r) && Number.isFinite(color.g) && Number.isFinite(color.b)) {
-        const r = Math.round(color.r);
-        const g = Math.round(color.g);
-        const b = Math.round(color.b);
-        return `\x1b[${isBg ? 48 : 38};2;${r};${g};${b}m`;
-      }
-      if (color.kind === 'indexed' && Number.isFinite(color.index)) {
-        return `\x1b[${isBg ? 48 : 38};5;${Math.round(color.index)}m`;
-      }
-    }
-    // Other Color kinds (oklch) have no SGR form here and render unstyled.
-    return '';
-  };
-
-  const style = (text, options = {}) => {
-    const fgAnsi = resolveColorAnsi(options.fg, false);
-    const bgAnsi = resolveColorAnsi(options.bg, true);
-    let prefix = '';
-    let suffix = '';
-    if (fgAnsi) {
-      prefix += fgAnsi;
-      suffix = '\x1b[39m';
-    }
-    if (bgAnsi) {
-      prefix += bgAnsi;
-      suffix = `\x1b[49m${suffix}`;
-    }
-    if (options.bold) prefix += '\x1b[1m';
-    if (options.dim) prefix += '\x1b[2m';
-    if (options.bold || options.dim) suffix = `\x1b[22m${suffix}`;
-    if (options.italic) {
-      prefix += '\x1b[3m';
-      suffix = `\x1b[23m${suffix}`;
-    }
-    if (options.underline) {
-      prefix += '\x1b[4m';
-      suffix = `\x1b[24m${suffix}`;
-    }
-    if (options.inverse) {
-      prefix += '\x1b[7m';
-      suffix = `\x1b[27m${suffix}`;
-    }
-    if (options.strikethrough) {
-      prefix += '\x1b[9m';
-      suffix = `\x1b[29m${suffix}`;
-    }
-    return `${prefix}${text}${suffix}`;
-  };
-
-  const fg = (color, text) => {
-    const ansi = getFgAnsi(color);
-    if (!ansi) return text;
-    return `${ansi}${text}\x1b[39m`;
-  };
-
-  const bg = (color, text) => {
-    const ansi = getBgAnsi(color);
-    if (!ansi) return text;
-    return `${ansi}${text}\x1b[49m`;
-  };
-
-  const bold = (text) => `\x1b[1m${text}\x1b[22m`;
-  const italic = (text) => `\x1b[3m${text}\x1b[23m`;
-  const underline = (text) => `\x1b[4m${text}\x1b[24m`;
-  const inverse = (text) => `\x1b[7m${text}\x1b[27m`;
-  const strikethrough = (text) => `\x1b[9m${text}\x1b[29m`;
-
-  const getColorMode = () => 'truecolor';
-
-  const getThinkingBorderColor = (level) => {
-    const cap = typeof level === 'string' && level.length > 0
-      ? level.charAt(0).toUpperCase() + level.slice(1)
-      : '';
-    const candidate = `thinking${cap}`;
-    const color = FG_INDEX_MAP.has(candidate) ? candidate : 'thinkingOff';
-    return (str) => fg(color, str);
-  };
-
-  const getBashModeBorderColor = () => (str) => fg('bashMode', str);
-
-  // The daemon serves multiple clients with different themes and has no
-  // single terminal appearance. Return dark as the fixed default.
-  const appearance = 'dark';
-
-  return {
-    name: 'pichamber',
-    get appearance() { return appearance; },
-    get colors() { return FROZEN_COLORS; },
-    style,
-    fg,
-    bg,
-    bold,
-    italic,
-    underline,
-    inverse,
-    strikethrough,
-    getFgAnsi,
-    getBgAnsi,
-    getColorMode,
-    getThinkingBorderColor,
-    getBashModeBorderColor,
-  };
+/** A name, `rgb` or `indexed` colour as SGR. Other kinds (oklch) have no SGR form here and stay unstyled. */
+const colorAnsi = (color, code, ansiOfName) => {
+  if (typeof color === 'string') return ansiOfName(color);
+  if (color?.kind === 'rgb') return `\x1b[${code};2;${[color.r, color.g, color.b].map(Math.round).join(';')}m`;
+  if (color?.kind === 'indexed') return `\x1b[${code};5;${Math.round(color.index)}m`;
+  return '';
 };
+
+const style = (text, options = {}) => {
+  const foreground = colorAnsi(options.fg, 38, getFgAnsi);
+  const background = colorAnsi(options.bg, 48, getBgAnsi);
+  // Outermost first; each style closes in reverse order.
+  const styles = [
+    foreground && [foreground, '\x1b[39m'],
+    background && [background, '\x1b[49m'],
+    (options.bold || options.dim) && [`${options.bold ? '\x1b[1m' : ''}${options.dim ? '\x1b[2m' : ''}`, '\x1b[22m'],
+    options.italic && ['\x1b[3m', '\x1b[23m'],
+    options.underline && ['\x1b[4m', '\x1b[24m'],
+    options.inverse && ['\x1b[7m', '\x1b[27m'],
+    options.strikethrough && ['\x1b[9m', '\x1b[29m'],
+  ].filter(Boolean);
+  return `${styles.map(([start]) => start).join('')}${text}${styles.map(([, end]) => end).reverse().join('')}`;
+};
+
+const THEME = {
+  name: 'pichamber',
+  // The daemon serves clients with different themes and has no terminal of its own.
+  appearance: 'dark',
+  colors: COLORS,
+  style,
+  fg,
+  bg,
+  bold: (text) => wrap(1, text, 22),
+  italic: (text) => wrap(3, text, 23),
+  underline: (text) => wrap(4, text, 24),
+  inverse: (text) => wrap(7, text, 27),
+  strikethrough: (text) => wrap(9, text, 29),
+  getFgAnsi,
+  getBgAnsi,
+  getColorMode: () => 'truecolor',
+  getThinkingBorderColor: (level) => {
+    const name = `thinking${String(level ?? '').replace(/^./, (first) => first.toUpperCase())}`;
+    return (text) => fg(THEME_COLORS.includes(name) ? name : 'thinkingOff', text);
+  },
+  getBashModeBorderColor: () => (text) => fg('bashMode', text),
+};
+
+/** Pi's whole public Theme interface. */
+export const createExtensionTheme = () => ({ ...THEME });

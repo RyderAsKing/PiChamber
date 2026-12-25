@@ -9,7 +9,7 @@ const MAX_PROMPT_TEXT = 10_000;
  * (leaving a page is allowed, anything else declined) so the page never
  * stalls on it.
  */
-export const createTabPrompts = ({ broadcast, hasViewers, log = () => {} }) => {
+export const createTabPrompts = ({ broadcast, hasViewers, log }) => {
   let dialog = null;
   let chooser = null;
   let chooserSeq = 0;
@@ -25,6 +25,14 @@ export const createTabPrompts = ({ broadcast, hasViewers, log = () => {} }) => {
       // The page closed or navigated first.
       log(`[server-browser] dialog: ${error?.message || error}`);
     }
+  };
+
+  /** Takes the open dialog, to answer or forget it. */
+  const takeDialog = () => {
+    const taken = dialog;
+    dialog = null;
+    if (taken) broadcast({ type: 'dialog-closed' });
+    return taken;
   };
 
   const closeChooser = () => {
@@ -65,11 +73,8 @@ export const createTabPrompts = ({ broadcast, hasViewers, log = () => {} }) => {
      * watching, so the page does not stall on it.
      */
     async viewersLeft() {
-      if (!dialog || hasViewers()) return;
-      const { handle, info } = dialog;
-      dialog = null;
-      broadcast({ type: 'dialog-closed' });
-      await answer(handle, { accept: info.kind === 'beforeunload' });
+      const waiting = takeDialog();
+      if (waiting) await answer(waiting.handle, { accept: waiting.info.kind === 'beforeunload' });
     },
 
     /** What a newly attached viewer must see. */
@@ -79,11 +84,8 @@ export const createTabPrompts = ({ broadcast, hasViewers, log = () => {} }) => {
     },
 
     async respondDialog({ accept, text }) {
-      if (!dialog) return;
-      const { handle, info } = dialog;
-      dialog = null;
-      broadcast({ type: 'dialog-closed' });
-      await answer(handle, { accept: accept === true, text: info.kind === 'prompt' ? text : undefined });
+      const answered = takeDialog();
+      if (answered) await answer(answered.handle, { accept, text: answered.info.kind === 'prompt' ? text : undefined });
     },
 
     /**
@@ -92,10 +94,10 @@ export const createTabPrompts = ({ broadcast, hasViewers, log = () => {} }) => {
      * `upload-failed` notice.
      */
     async respondFileChooser({ id, files }) {
-      if (!chooser || chooser.id !== id) return;
+      if (chooser?.id !== id) return;
       const { handle, multiple } = chooser;
       closeChooser();
-      if (!Array.isArray(files) || files.length === 0) return;
+      if (files.length === 0) return;
       const picked = multiple ? files : files.slice(0, 1);
       const failed = (message) => broadcast({ type: 'notice', kind: 'upload-failed', message });
       if (picked.reduce((total, file) => total + file.buffer.byteLength, 0) > MAX_CHOOSER_BYTES) {
@@ -108,17 +110,9 @@ export const createTabPrompts = ({ broadcast, hasViewers, log = () => {} }) => {
       });
     },
 
-    /** A new document: a file chooser belongs to the page that asked. */
-    documentChanged() {
-      closeChooser();
-    },
-
-    /** The page is gone (closed, crashed, or replaced). */
+    /** The document that asked is gone: another one loaded, or the page crashed. */
     reset() {
-      if (dialog) {
-        dialog = null;
-        broadcast({ type: 'dialog-closed' });
-      }
+      takeDialog();
       closeChooser();
     },
   };

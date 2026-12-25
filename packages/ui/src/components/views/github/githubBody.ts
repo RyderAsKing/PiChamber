@@ -5,8 +5,8 @@
  */
 
 /** Bodies past this size collapse behind a "Show more" fade instead of per-comment toggles. */
-export const LONG_COMMENT_BODY_CHARS = 3000;
-export const LONG_COMMENT_BODY_LINES = 60;
+const LONG_COMMENT_BODY_CHARS = 3000;
+const LONG_COMMENT_BODY_LINES = 60;
 
 /** True when a comment body is long enough to collapse behind "Show more". */
 export const isLongCommentBody = (body: string | null | undefined): boolean => {

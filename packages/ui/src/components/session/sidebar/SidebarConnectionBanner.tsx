@@ -1,4 +1,4 @@
-import type { PiSessionStoreState } from '@/sync/pi-session-store-types';
+import type { PiSessionStoreState } from '@/sync/pi-session/types';
 
 /**
  * The sidebar's connection banner. While the server's Pi daemon is still on

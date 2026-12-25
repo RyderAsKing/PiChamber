@@ -6,18 +6,20 @@ This module provides Git repository operations for the web server runtime, inclu
 ## Entrypoints and structure
 - `packages/web/server/lib/git/`: Git module directory containing all Git-related functionality.
   - `index.js`: Public API entry point imported by `packages/web/server/index.js`.
-  - `routes.js`: Express route registration for `/api/git/*` endpoints.
-  - `service.js`: Core Git operations (repository, branch, worktree, commit, merge/rebase, status/diff, log).
+  - `routes.js`: `/api/git/*` endpoints. One `route` helper checks the directory, answers bad input with 400 and turns a failure into the route's error answer.
+  - `binary.js`: Finds the Git to start, for this module and for cloning and ignore checks in `../fs`.
+  - `command.js`: Builds Git's environment and runs it: simple-git pinned to a folder, or the command itself. Also the queue per key.
+  - `repository.js`: What a repository is: its root, the files and branches in it, its index queue, and a merge or rebase under way.
+  - `status.js`, `diff.js`, `history.js`: Status, diffs, and commits with the operations on one commit.
+  - `changes.js`: Stage, unstage, revert, commit and stash.
+  - `branches.js`: Branches, remotes, pull, push, fetch, merge and rebase.
+  - `worktrees.js`: List, validate, create and remove worktrees. `worktree-folder.js` picks their folder and name, `worktree-setup.js` fills a new one in the background.
 
 ## Invariants
 - PiChamber never writes git config for identity or credentials: no `user.name`,
   `user.email`, `core.sshCommand`, `credential.helper`, or signing keys are ever
   set, globally or per-repository. Commits, pushes, and clones use the user's
   own git configuration and credentials.
-- The only identity read is the read-only `getCurrentIdentity` (local
-  `user.name`/`user.email`, falling back to global), served at
-  `GET /api/git/current-identity`. No client consumes that route; it is
-  retained server-side only.
 - The retired commit-author profiles feature (profile storage, credential
   discovery, the local-config writer, and the profile/global/discovery routes)
   was removed. Any previously saved profiles file (`git-identities.json`) and
@@ -34,9 +36,7 @@ The following functions are exported and used by the web server:
 
 ### Repository Operations
 - `isGitRepository(directory)`: Check if a directory is a Git repository.
-- `getCurrentIdentity(directory)`: Read-only read of the local Git `user.name`/`user.email` (falling back to global when unset). Never writes config.
 - `initRepository(directory)`: Run `git init` in an existing folder. Returns `{ created: true }`, or `{ created: false }` without running git when the folder already holds its own `.git` (a parent repository does not count). Throws for a missing path or a file. Exposed as `POST /api/git/init?directory=…`, which answers failures with 400; the Add folder dialog's new-project step calls it after creating the folder.
-- `getRemoteUrl(directory, remoteName)`: Get URL for a specific remote.
 
 ### Status and Diff Operations
 - `getStatus(directory)`: Get comprehensive Git status including current branch, tracking, ahead/behind, file changes, diff stats, merge/rebase state.
@@ -45,32 +45,26 @@ The following functions are exported and used by the web server:
 - `getRangeDiff(directory, { base, head, path, contextLines })`: Get diff between two refs. Uses three-dot `base...head` semantics, so work merged into `head` from `base` is excluded and only the branch's own changes are returned. Prefers `origin/<base>` when that remote-tracking ref exists, so a stale local base branch does not resurface already-merged commits. Exposed as `GET /api/git/range-diff` (`path` optional; omit it for the whole range).
 - `getFileDiff(directory, { path, staged })`: Get original and modified file contents for a single file (handles images as data URLs and symbolic links as their link-target text).
 - `revertFile(directory, filePath, options)`: Revert a file. Default scope `all` discards staged and working-tree changes; scope `working` discards only unstaged/working-tree changes.
-- `stageFile(directory, filePath)`: Add one file path to the index.
-- `unstageFile(directory, filePath)`: Remove one file path from the index while preserving working-tree content.
-- `applyHunk(directory, filePath, options)`: Apply a single-hunk patch via `git apply`. `options.action` is `stage` (`git apply --cached`), `unstage` (`git apply --cached --reverse`), or `discard` (`git apply --reverse` in the working tree). The patch is written to a temp file; a `--check` runs first so a stale hunk fails with a clear "refresh and try again" error instead of a partial mutation. The patch target path must match the requested file.
+- `stageFiles(directory, paths)`: Add file paths to the index.
+- `unstageFiles(directory, paths)`: Remove file paths from the index while preserving working-tree content.
 
 ### Branch Operations
 - `getBranches(directory)`: Get list of local and remote branches (filtered to active remote branches).
 - `createBranch(directory, branchName, options)`: Create and checkout a new branch.
 - `checkoutBranch(directory, branchName, options)`: Checkout an existing branch. Composer sends may provide `expectedCurrent` plus `localOnly: true`; the operation serializes PiChamber checkouts for that worktree, rejects a stale current branch with `BRANCH_CHANGED`, verifies the exact local ref before mutation, and returns the observed `previousBranch` and `currentBranch`.
-- `deleteBranch(directory, branch, options)`: Delete a branch (supports force flag).
-- `renameBranch(directory, oldName, newName)`: Rename a branch and preserve upstream tracking.
 - `getRemotes(directory)`: Get list of configured remotes. Non-repository directories return an empty list without logging an operational failure.
 
 ### Worktree Operations
 - `getWorktrees(directory)`: List all Git worktrees for a repository with primary, detached, locked, and prunable metadata. Listing is authoritative and throws on failure; callers that intentionally use a soft fallback must catch it locally.
 - `validateWorktreeCreate(directory, input)`: Validate worktree creation parameters (mode, branchName, startRef, upstream config).
 - `createWorktree(directory, input)`: Create a new worktree (supports 'new' and 'existing' modes, upstream setup). After populating the worktree, the repository's `post-checkout` hook runs once with git's standard arguments (null ref as previous HEAD, the checked-out HEAD, and flag `1`) from the worktree directory, mirroring `git worktree add` without `--no-checkout`; a missing or non-executable hook is skipped and a failing hook is logged as a warning, never failing worktree creation or the session bootstrap.
-- `removeWorktree(directory, input)`: Remove a registered worktree, with optional `force` for dirty files. The service retains internal `deleteLocalBranch`/orphan-cleanup capabilities, but the user-facing route never deletes local branches and rejects unregistered paths.
-- `isLinkedWorktree(directory)`: Check if directory is a linked worktree (not primary).
+- `removeWorktree(directory, input)`: Remove a registered worktree, with optional `force` for dirty files. Any other folder is rejected and left alone, and local branches are never deleted.
 
 ### Commit and Remote Operations
 - `commit(directory, message, options)`: Create a commit from the current index. `options.stageFiles` may be provided with `options.files` by older callers to stage only selected unstaged rows before committing, but the shared Git panel now stages/unstages explicitly before commit.
-- `pull(directory, options)`: Pull changes from remote.
-- `push(directory, options)`: Push changes to remote (auto-sets upstream if needed).
-- `fetch(directory, options)`: Fetch changes from remote.
-- `removeRemote(directory, options)`: Remove a configured remote (except `origin`).
-- `deleteRemoteBranch(directory, options)`: Delete a remote branch.
+- `pull(directory, { remote, branch, rebase })`: Pull changes from remote.
+- `push(directory, { remote, branch, options })`: Push changes to remote (auto-sets upstream if needed). The only entry of `options` it takes is `--set-upstream`; Git options from a request are never passed on.
+- `fetch(directory, { remote, branch })`: Fetch changes from remote.
 
 ### Log Operations
 - `getLog(directory, options)`: Get commit history with stats (supports maxCount, from, to, file filters).
@@ -94,21 +88,6 @@ The following functions are exported and used by the web server:
 - `stashPop(directory, options)`: Apply a stash by ref and drop it only after a successful apply.
 - `stashDrop(directory, options)`: Drop a stash by ref.
 
-## Internal Helpers
-
-The following functions are internal helpers used by exported functions:
-- `buildGitEnv()`: Build Git environment with SSH_AUTH_SOCK resolution.
-- `createGit(directory)`: Create simple-git instance with environment.
-- `normalizeDirectoryPath(value)`: Normalize directory paths (supports ~ expansion).
-- `cleanBranchName(branch)`: Remove refs/heads/ or refs/ prefixes.
-- `parseWorktreePorcelain(raw)`: Parse `git worktree list --porcelain` output.
-- `resolveWorktreeProjectContext(directory)`: Resolve project context (projectID, primaryWorktree, worktreeRoot).
-- `resolveCandidateDirectory(...)`: Generate unique worktree directory candidates.
-- `resolveBranchForExistingMode(...)`: Resolve branch for existing-mode worktree creation.
-- `applyUpstreamConfiguration(...)`: Set upstream tracking for new branches.
-- `runPostCheckoutHook(directory)`: Invoke the worktree's `post-checkout` hook after population, because `git worktree add --no-checkout` and the bootstrap's `git reset --hard` never run git hooks. Runs with git's standard arguments and the worktree as cwd; skips missing/non-executable hooks and never throws on hook failure.
-- And various other internal helpers for Git command execution and parsing.
-
 ## Response Contracts
 
 ### Status Response
@@ -117,7 +96,7 @@ The following functions are internal helpers used by exported functions:
 - `ahead`: Number of commits ahead of upstream.
 - `behind`: Number of commits behind upstream.
 - `upstreamComparison`: Optional comparison against `upstream/<current-branch>`, with `{ remote, branch, ahead, behind }`.
-- `files`: Array of file objects with `path`, `index`, `working_dir` status codes.
+- `files`: Array of file objects with `path`, `index`, `working_dir` status codes. Names are exactly Git's: they are read from `-z` output through `readStatus` and `parseNumstat`, not simple-git's status, which takes spaces off the ends of a name. Nothing that carries a file's path may trim it.
 - `isClean`: Boolean indicating if working tree is clean.
 - `diffStats`: Object mapping file paths to `{ insertions, deletions }`.
 - `mergeInProgress`: Object with `{ head, message }` if merge in progress.
@@ -145,7 +124,7 @@ Authenticated `GET /api/git/worktrees`, `POST /api/git/worktrees/validate`, `POS
 ### Staged and unstaged change handling
 - `status.files` exposes both `index` and `working_dir` codes. Shared UI uses these as separate scopes: staged rows are derived from non-empty `index` statuses, while unstaged rows are derived from `working_dir` statuses and untracked files.
 - A file with both staged and unstaged changes can appear in both UI sections. Staged rows request diffs with `staged: true`; unstaged rows request normal working-tree diffs.
-- The shared Git panel exposes explicit staging actions. Unstaged rows use `stageFile`, staged rows use `unstageFile`, and commits operate on the current staged index.
+- The shared Git panel exposes explicit staging actions. Unstaged rows use `stageFiles`, staged rows use `unstageFiles`, and commits operate on the current staged index.
 - `stageFiles` remains supported for callers that need to stage a selected unstaged subset as part of commit. In that mode the server temporarily unstages unrelated index entries, stages `stageFiles`, commits from the index, then restores temporarily unstaged entries.
 ### Worktree Create/Remove Response
 - `head`: HEAD commit SHA.
@@ -168,20 +147,19 @@ Authenticated `GET /api/git/worktrees`, `POST /api/git/worktrees/validate`, `POS
 ## Notes for Contributors
 
 ### Adding a New Git Operation
-1. Add the function to `packages/web/server/lib/git/service.js`.
-2. Export the function if it's part of the public API.
-3. Use `createGit(directory)` to get a simple-git instance with the correct environment. `directory` is required (`baseDir`); never omit it so commands cannot inherit `process.cwd()`.
+1. Add the function to the module that owns the job.
+2. Export it from `index.js` when the routes or another module use it.
+3. Use `createRepositoryGitContext(directory)` or `createGit(directory)` to get a simple-git instance. `directory` is required (`baseDir`); never omit it so commands cannot inherit `process.cwd()`.
 4. Use `runGitCommand(cwd, args)` for direct git command execution with better error handling.
 5. Use `runGitCommandOrThrow(cwd, args, fallbackMessage)` for commands that must succeed.
 6. Return consistent error messages; use `parseGitErrorText(error)` to extract meaningful git errors.
 7. Update this file with the new function in the appropriate API section.
 
 ### SSH Agent Handling
-- SSH_AUTH_SOCK is automatically resolved via `resolveSshAuthSock` (checks GPG agent, gpgconf), so the user's normal SSH credentials work without extra config. The result is memoized for 60 s (a cached socket is re-checked with a `stat` before reuse, a negative result also expires) and concurrent git calls share one in-flight lookup, because each gpgconf spawn blocks the in-process server's event loop and every git operation builds its env.
+- For commands run through `runGitCommand` (worktree fetches among them; not simple-git's own push, pull and fetch), SSH_AUTH_SOCK is automatically resolved via `resolveSshAuthSock` (checks GPG agent, gpgconf), so the user's normal SSH credentials work without extra config. The result is memoized for 60 s (a cached socket is re-checked with a `stat` before reuse, a negative result also expires) and concurrent git calls share one in-flight lookup, because each gpgconf spawn blocks the in-process server's event loop and every git operation builds its env.
 
 ### Working directory (simple-git)
 - Repository operations always pass an explicit `baseDir` (the opened project/directory path) into simple-git. Omitting `baseDir` would default to `process.cwd()`, which breaks when the server was launched from a neutral directory (e.g. `$HOME`) while the opened project lives elsewhere.
-- Global identity reads use the user home directory as `baseDir` (they do not need a repository).
 - A `GitError` / non-repository result from status or check must not abort project/session enumeration: routes return a soft non-repo payload and log a warning.
 
 ### Worktree Naming
@@ -196,7 +174,7 @@ Authenticated `GET /api/git/worktrees`, `POST /api/git/worktrees/validate`, `POS
 
 ### Error Handling
 - All exported functions should throw errors with descriptive messages.
-- Use `console.error` for logging Git operation failures.
+- `routes.js` logs a failed request; the service does not log what it throws. simple-git refuses `GIT_EDITOR` and similar variables, so commands that need them go through `runGitCommand`.
 - Return structured objects for operations that need partial success reporting (e.g., merge/rebase conflicts).
 
 ### Testing

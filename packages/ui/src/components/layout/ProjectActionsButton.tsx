@@ -1,273 +1,179 @@
 import React from 'react';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { Icon } from '@/components/icon/Icon';
+import { toast } from '@/components/ui';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { Icon } from "@/components/icon/Icon";
-import { cn } from '@/lib/utils';
-import type { ProjectRef } from '@/lib/pichamberConfig';
-import {
-  PROJECT_ACTION_ICON_MAP,
-  toProjectActionRunKey,
-} from '@/lib/projectActions';
-import { AUTO_DISCOVER_ACTION_ID } from './projectActionUrlHelpers';
-import { useProjectActionsRunner } from './useProjectActionsRunner';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { useThemeSystem } from '@/contexts/useThemeSystem';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { useDeviceInfo } from '@/lib/device';
+import { errorMessage } from '@/lib/errorMessage';
+import { getProjectActions, type ProjectAction, type ProjectRef } from '@/lib/pichamberConfig';
+import { actionRunKey, AUTO_DISCOVER, startProjectAction, stopProjectAction } from '@/lib/projectActionRuns';
+import { projectActionIcon, PROJECT_ACTIONS_UPDATED_EVENT } from '@/lib/projectActions';
+import { terminalAppearance } from '@/lib/terminalTheme';
+import { cn } from '@/lib/utils';
+import { useTerminalStore } from '@/stores/useTerminalStore';
+import { useUIStore } from '@/stores/useUIStore';
 
-export interface ProjectActionsButtonProps {
-  projectRef: ProjectRef | null;
+const NO_ACTIONS: ProjectAction[] = [];
+
+/** The project's actions; null until they were read. A failed read keeps the last ones. */
+const useProjectActions = (project: ProjectRef): ProjectAction[] | null => {
+  const [actions, setActions] = React.useState<ProjectAction[] | null>(null);
+  React.useEffect(() => {
+    let isCurrent = true;
+    const load = () => getProjectActions(project).then(
+      (next) => { if (isCurrent) setActions(next); },
+      () => { if (isCurrent) setActions((last) => last ?? NO_ACTIONS); },
+    );
+    const reload = (event: Event) => {
+      if ((event as CustomEvent<{ projectId: string }>).detail.projectId === project.id) void load();
+    };
+    setActions(null);
+    void load();
+    window.addEventListener(PROJECT_ACTIONS_UPDATED_EVENT, reload);
+    return () => {
+      isCurrent = false;
+      window.removeEventListener(PROJECT_ACTIONS_UPDATED_EVENT, reload);
+    };
+  }, [project]);
+  return actions;
+};
+
+type RunStatus = 'running' | 'waiting-for-preview' | 'stopping';
+
+const ActionIcon = ({ action, status, className }: { action: ProjectAction; status?: RunStatus; className: string }) => {
+  const running = cn(className, 'text-[var(--status-warning)]');
+  if (!status) return <Icon name={projectActionIcon(action.icon)} className={className} />;
+  return status === 'running' ? <Icon name="stop" className={running} /> : <WorkingMark className={running} />;
+};
+
+const FOCUS = 'inline-flex items-center justify-center hover:bg-interactive-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
+const LOOKS = {
+  /** One bordered control in the desktop header. */
+  joined: {
+    group: 'app-region-no-drag mr-1 inline-flex h-7 shrink-0 items-center self-center overflow-hidden rounded-[9px] border border-border/60 bg-[var(--surface-elevated)] [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px]',
+    run: 'h-full px-2.5 text-foreground',
+    side: 'h-full w-7 border-l border-[var(--interactive-border)] text-foreground',
+    menu: 'h-full w-7 border-l border-[var(--interactive-border)] text-muted-foreground hover:text-foreground',
+    icon: 'h-4 w-4',
+  },
+  /** Bare icon buttons beside the others in a touch header. */
+  compact: {
+    group: 'app-region-no-drag inline-flex items-center',
+    run: 'h-9 w-9 rounded-[10px] text-muted-foreground hover:text-foreground [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px]',
+    side: '-ml-1 h-9 w-7 rounded-[10px] text-muted-foreground hover:text-foreground',
+    menu: '-ml-1 h-9 w-5 rounded-[10px] text-muted-foreground hover:text-foreground',
+    icon: 'h-5 w-5',
+  },
+};
+
+type ProjectActionsButtonProps = {
+  projectRef: ProjectRef;
   directory: string;
-  className?: string;
   compact?: boolean;
-  allowMobile?: boolean;
-}
+};
 
-export const ProjectActionsButton = ({
-  projectRef,
-  directory,
-  className,
-  compact = false,
-  allowMobile = false,
-}: ProjectActionsButtonProps) => {
-  const {
-    shouldRender,
-    isLoading,
-    normalizedDirectory,
-    resolvedSelected,
-    displayActions,
-    projectActionRuns,
-    selectedRunPreviewUrl,
-    handlePrimaryClick,
-    handleSelectAction,
-    openProjectActionsSettings,
-    openContextPreview,
-  } = useProjectActionsRunner({ projectRef, directory, allowMobile });
+/** Runs and stops a project action, with a menu to choose another. */
+export const ProjectActionsButton = ({ projectRef, directory, compact = false }: ProjectActionsButtonProps) => {
+  const saved = useProjectActions(projectRef);
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const { isMobile } = useDeviceInfo();
+  const { terminal } = useRuntimeAPIs();
+  const { currentTheme } = useThemeSystem();
+  const runs = useTerminalStore((state) => state.projectActionRuns);
 
-  if (!shouldRender || !resolvedSelected) {
-    return null;
-  }
+  const actions = saved ?? NO_ACTIONS;
+  const shown = isMobile ? actions : [AUTO_DISCOVER, ...actions];
+  const selected = shown.find(({ id }) => id === selectedId) ?? shown[0];
+  const runOf = (action: ProjectAction | undefined) => (action ? runs[actionRunKey(directory, action.id)] : undefined);
+  const selectedRun = runOf(selected);
+  const previewUrl = useTerminalStore((state) => (
+    selectedRun && state.sessions.get(selectedRun.directory)?.tabs.find(({ id }) => id === selectedRun.tabId)?.previewUrl
+  ));
+  if (!selected) return null;
 
-  const selectedIconKey = (resolvedSelected.icon || 'play') as keyof typeof PROJECT_ACTION_ICON_MAP;
-  const selectedIconName = resolvedSelected.id === AUTO_DISCOVER_ACTION_ID
-    ? 'scan-2'
-    : PROJECT_ACTION_ICON_MAP[selectedIconKey] || 'play';
-  const selectedRunKey = toProjectActionRunKey(normalizedDirectory, resolvedSelected.id);
-  const selectedRunning = projectActionRuns[selectedRunKey];
-  const isStoppingSelected = selectedRunning?.status === 'stopping';
-  const isWaitingForSelectedPreview = selectedRunning?.status === 'waiting-for-preview';
-  const showSelectedPreviewButton = Boolean(selectedRunning && selectedRunPreviewUrl);
-  const handleOpenSelectedPreview = () => {
-    if (!selectedRunning || !selectedRunPreviewUrl) {
+  const toggle = (action: ProjectAction) => {
+    const run = runOf(action);
+    if (run) {
+      void stopProjectAction(run.key, terminal);
       return;
     }
-    openContextPreview(selectedRunning.directory, selectedRunPreviewUrl);
+    const { terminalLoginShells, terminalShell } = useUIStore.getState();
+    startProjectAction(action, {
+      actions,
+      directory,
+      terminal,
+      shell: { shell: terminalShell, loginShell: terminalLoginShells.includes(terminalShell), ...terminalAppearance(currentTheme) },
+    }).catch((error) => toast.error(errorMessage(error, 'Failed to run action')));
   };
-  const isAutoDiscoverSelected = resolvedSelected.id === AUTO_DISCOVER_ACTION_ID;
+  const openSettings = () => {
+    const ui = useUIStore.getState();
+    ui.setSettingsProjectsSelectedId(projectRef.id);
+    ui.setSettingsPage('projects');
+    ui.setSettingsDialogOpen(true);
+  };
 
-  if (compact) {
-    return (
-      <div className="inline-flex items-center">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              disabled={isLoading || isStoppingSelected}
-              className={cn(
-                'app-region-no-drag inline-flex h-9 w-9 items-center justify-center rounded-[10px] [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px] p-2',
-                'typography-ui-label font-medium text-muted-foreground hover:bg-interactive-hover hover:text-foreground transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-                'disabled:cursor-not-allowed',
-                className
-              )}
-              onClick={handlePrimaryClick}
-              aria-label={selectedRunning
-                ? `Stop ${resolvedSelected.name}`
-                : `Run ${resolvedSelected.name}`}
-            >
-              {isStoppingSelected || isWaitingForSelectedPreview
-                ? <WorkingMark className="h-5 w-5 text-[var(--status-warning)]" />
-                : selectedRunning
-                  ? <Icon name="stop" className="h-5 w-5 text-[var(--status-warning)]" />
-                  : <Icon name={selectedIconName} className="h-5 w-5" />}
-            </button>
-          </TooltipTrigger>
-          {isAutoDiscoverSelected ? (
-            <TooltipContent sideOffset={6}>{"Automatically discover and run the development server"}</TooltipContent>
-          ) : null}
-        </Tooltip>
-        {showSelectedPreviewButton ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className="app-region-no-drag -ml-1 inline-flex h-9 w-7 items-center justify-center rounded-[10px] text-muted-foreground hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                aria-label={"Open preview"}
-                onClick={handleOpenSelectedPreview}
-              >
-                <Icon name="global" className="h-4 w-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent sideOffset={6}>{"Open preview"}</TooltipContent>
-          </Tooltip>
-        ) : null}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="app-region-no-drag -ml-1 inline-flex h-9 w-5 items-center justify-center rounded-[10px] text-muted-foreground hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              aria-label={"Choose project action"}
-            >
-              <Icon name="arrow-down-s" className="h-3.5 w-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-52 max-h-[70vh] overflow-y-auto">
-            <DropdownMenuItem className="flex items-center gap-2" onClick={openProjectActionsSettings}>
-              <Icon name="add" className="h-4 w-4" />
-              <span className="typography-ui-label text-foreground">{"Add new action"}</span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            {displayActions.map((entry) => {
-              const iconKey = (entry.icon || 'play') as keyof typeof PROJECT_ACTION_ICON_MAP;
-              const iconName = entry.id === AUTO_DISCOVER_ACTION_ID
-                ? 'scan-2'
-                : PROJECT_ACTION_ICON_MAP[iconKey] || 'play';
-              const runKey = toProjectActionRunKey(normalizedDirectory, entry.id);
-              const runState = projectActionRuns[runKey];
-              const isRunning = Boolean(runState);
-              const isStopping = runState?.status === 'stopping';
-
-              return (
-                <DropdownMenuItem
-                  key={entry.id}
-                  className="flex items-center gap-2"
-                  onClick={() => {
-                    handleSelectAction(entry, true);
-                  }}
-                >
-                  <Icon name={iconName} className="h-4 w-4" />
-                  <span className="typography-ui-label text-foreground truncate">{entry.name}</span>
-                  {isStopping || runState?.status === 'waiting-for-preview'
-                    ? <WorkingMark className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
-                    : isRunning
-                      ? <Icon name="stop" className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
-                      : null}
-                </DropdownMenuItem>
-              );
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    );
-  }
-
+  const look = LOOKS[compact ? 'compact' : 'joined'];
   return (
-    <div
-      className={cn(
-        'app-region-no-drag inline-flex shrink-0 items-center self-center rounded-[9px] [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px]',
-        'bg-[var(--surface-elevated)] overflow-hidden',
-        'border border-border/60',
-        compact ? 'h-9' : 'h-7',
-        className
-      )}
-    >
+    <div className={look.group}>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            onClick={handlePrimaryClick}
-            disabled={isLoading || isStoppingSelected}
-            className={cn(
-              'inline-flex h-full items-center justify-center typography-ui-label font-medium text-foreground hover:bg-interactive-hover',
-              compact ? 'w-9 px-0' : 'px-2.5',
-              'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed'
-            )}
-            aria-label={selectedRunning
-              ? `Stop ${resolvedSelected.name}`
-              : `Run ${resolvedSelected.name}`}
+            disabled={!saved || selectedRun?.status === 'stopping'}
+            className={cn(FOCUS, look.run, 'disabled:cursor-not-allowed')}
+            onClick={() => toggle(selected)}
+            aria-label={`${selectedRun ? 'Stop' : 'Run'} ${selected.name}`}
           >
-            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-              {isStoppingSelected || isWaitingForSelectedPreview
-                ? <WorkingMark className="h-4 w-4 text-[var(--status-warning)]" />
-                : selectedRunning
-                  ? <Icon name="stop" className="h-4 w-4 text-[var(--status-warning)]" />
-                  : <Icon name={selectedIconName} className="h-4 w-4" />}
-            </span>
+            <ActionIcon action={selected} status={selectedRun?.status} className={look.icon} />
           </button>
         </TooltipTrigger>
-        {isAutoDiscoverSelected ? (
-          <TooltipContent sideOffset={6}>{"Automatically discover and run the development server"}</TooltipContent>
+        {selected === AUTO_DISCOVER ? (
+          <TooltipContent sideOffset={6}>Automatically discover and run the development server</TooltipContent>
         ) : null}
       </Tooltip>
-
-      {showSelectedPreviewButton ? (
+      {selectedRun && previewUrl ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <button
               type="button"
-              onClick={handleOpenSelectedPreview}
-              className={cn(
-                compact ? 'inline-flex h-full w-8 items-center justify-center' : 'inline-flex h-full w-7 items-center justify-center',
-                'border-l border-[var(--interactive-border)] text-foreground',
-                'hover:bg-interactive-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
-              )}
-              aria-label={"Open preview"}
+              className={cn(FOCUS, look.side)}
+              onClick={() => useUIStore.getState().openContextPreview(selectedRun.directory, previewUrl)}
+              aria-label="Open preview"
             >
               <Icon name="global" className="h-4 w-4" />
             </button>
           </TooltipTrigger>
-          <TooltipContent sideOffset={6}>{"Open preview"}</TooltipContent>
+          <TooltipContent sideOffset={6}>Open preview</TooltipContent>
         </Tooltip>
       ) : null}
-
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className={cn(
-              compact ? 'inline-flex h-full w-8 items-center justify-center' : 'inline-flex h-full w-7 items-center justify-center',
-              'border-l border-[var(--interactive-border)] text-muted-foreground',
-              'hover:bg-interactive-hover hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
-            )}
-            aria-label={"Choose project action"}
-          >
+          <button type="button" className={cn(FOCUS, look.menu)} aria-label="Choose project action">
             <Icon name="arrow-down-s" className="h-4 w-4" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-52 max-h-[70vh] overflow-y-auto">
-          <DropdownMenuItem className="flex items-center gap-2" onClick={openProjectActionsSettings}>
+        <DropdownMenuContent align={compact ? 'end' : 'start'} className="w-52 max-h-[70vh] overflow-y-auto">
+          <DropdownMenuItem onClick={openSettings}>
             <Icon name="add" className="h-4 w-4" />
-            <span className="typography-ui-label text-foreground">{"Add new action"}</span>
+            Add new action
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {displayActions.map((entry) => {
-            const iconKey = (entry.icon || 'play') as keyof typeof PROJECT_ACTION_ICON_MAP;
-            const iconName = entry.id === AUTO_DISCOVER_ACTION_ID
-              ? 'scan-2'
-              : PROJECT_ACTION_ICON_MAP[iconKey] || 'play';
-            const runKey = toProjectActionRunKey(normalizedDirectory, entry.id);
-            const runState = projectActionRuns[runKey];
-            const isRunning = Boolean(runState);
-            const isStopping = runState?.status === 'stopping';
-
+          {shown.map((action) => {
+            const run = runOf(action);
             return (
               <DropdownMenuItem
-                key={entry.id}
-                className="flex items-center gap-2"
+                key={action.id}
                 onClick={() => {
-                  handleSelectAction(entry, true);
+                  setSelectedId(action.id);
+                  toggle(action);
                 }}
               >
-                <Icon name={iconName} className="h-4 w-4" />
-                <span className="typography-ui-label text-foreground truncate">{entry.name}</span>
-                {isStopping || runState?.status === 'waiting-for-preview'
-                  ? <WorkingMark className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
-                  : isRunning
-                    ? <Icon name="stop" className="ml-auto h-4 w-4 text-[var(--status-warning)]" />
-                    : null}
+                <Icon name={projectActionIcon(action.icon)} className="h-4 w-4" />
+                <span className="min-w-0 truncate">{action.name}</span>
+                {run ? <ActionIcon action={action} status={run.status} className="ml-auto h-4 w-4" /> : null}
               </DropdownMenuItem>
             );
           })}

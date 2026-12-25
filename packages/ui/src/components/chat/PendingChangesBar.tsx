@@ -1,27 +1,60 @@
 import React from 'react';
 import { useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useTabletLayout } from '@/lib/device';
 import { Icon } from "@/components/icon/Icon";
 import { cn } from '@/lib/utils';
-import {
-    type ChangedFileEntry,
-    type GitChangedFile,
-    extractGitChangedFiles,
-    isGitFile,
-} from './changedFiles';
-import { ChangedFilesList } from './ChangedFilesList';
+import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { changedFilesPopoverClassName, changedFilesPopoverStyle } from './changedFilesPopover';
+
+interface PendingChange {
+    path: string;
+    insertions: number;
+    deletions: number;
+    /** Nothing left to stage, so only the staged diff shows the change. */
+    onlyStaged: boolean;
+}
+
+const LineCounts: React.FC<{ insertions: number; deletions: number; className?: string }> = ({ insertions, deletions, className }) => (
+    <span className={cn('inline-flex shrink-0 items-baseline gap-1 tabular-nums', className)}>
+        {insertions > 0 ? <span style={{ color: 'var(--status-success)' }}>+{insertions}</span> : null}
+        {deletions > 0 ? <span style={{ color: 'var(--status-error)' }}>-{deletions}</span> : null}
+    </span>
+);
+
+const PendingChangeRow: React.FC<{ change: PendingChange; onOpen: () => void }> = ({ change, onOpen }) => {
+    const nameStart = change.path.lastIndexOf('/') + 1;
+    return (
+        <button
+            type="button"
+            className="flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2 py-1 text-left typography-ui-label outline-hidden hover:bg-interactive-hover"
+            title={`Open ${change.path}`}
+            onClick={onOpen}
+        >
+            <FileTypeIcon filePath={change.path} className="h-3.5 w-3.5 flex-shrink-0" />
+            <span className="flex min-w-0 flex-1 items-baseline overflow-hidden">
+                {nameStart > 0 ? (
+                    <>
+                        <span className="min-w-0 truncate text-muted-foreground" style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}>
+                            {change.path.slice(0, nameStart - 1)}
+                        </span>
+                        <span className="flex-shrink-0 text-muted-foreground">/</span>
+                    </>
+                ) : null}
+                <span className={nameStart > 0 ? 'flex-shrink-0 text-foreground' : 'truncate text-foreground'}>{change.path.slice(nameStart)}</span>
+            </span>
+            <LineCounts {...change} className="typography-micro" />
+        </button>
+    );
+};
 
 export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.memo(({ align = 'start' }) => {
     
     const [isExpanded, setIsExpanded] = React.useState(false);
     const popoverRef = React.useRef<HTMLDivElement>(null);
     const currentDirectory = useEffectiveDirectory() ?? null;
-    const runtime = React.useContext(RuntimeAPIContext);
     const isGitRepo = useIsGitRepo(currentDirectory);
     const gitStatus = useGitStore((s) =>
         currentDirectory ? s.directories.get(currentDirectory)?.status ?? null : null,
@@ -45,57 +78,33 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
         return () => document.removeEventListener("mousedown", handleClickOutside);
     }, [isExpanded]);
 
-    const gitChangedFiles = React.useMemo<GitChangedFile[]>(() => {
-        if (!currentDirectory || isGitRepo !== true || !gitStatus || gitStatus.isClean) return [];
-        return extractGitChangedFiles(gitStatus.files, gitStatus.diffStats, currentDirectory);
-    }, [isGitRepo, gitStatus, currentDirectory]);
+    const changes = React.useMemo<PendingChange[]>(() => {
+        if (isGitRepo !== true || !gitStatus || gitStatus.isClean) return [];
+        return gitStatus.files.flatMap(({ path, index, working_dir }) => {
+            const staged = index?.trim() ?? '';
+            const working = working_dir?.trim() ?? '';
+            const code = working || staged;
+            if (!code || code === '!') return [];
+            const { insertions = 0, deletions = 0 } = gitStatus.diffStats?.[path] ?? {};
+            return [{ path, insertions, deletions, onlyStaged: !working && staged !== '?' }];
+        });
+    }, [isGitRepo, gitStatus]);
 
-    const { totalAdded, totalRemoved } = React.useMemo(() => {
-        let added = 0;
-        let removed = 0;
-        for (const file of gitChangedFiles) {
-            added += file.insertions;
-            removed += file.deletions;
-        }
-        return { totalAdded: added, totalRemoved: removed };
-    }, [gitChangedFiles]);
+    if (!currentDirectory || changes.length === 0) return null;
 
-    if (!currentDirectory || isGitRepo !== true) return null;
-    if (gitChangedFiles.length === 0) return null;
+    const totals = changes.reduce((sum, { insertions, deletions }) => ({
+        insertions: sum.insertions + insertions,
+        deletions: sum.deletions + deletions,
+    }), { insertions: 0, deletions: 0 });
 
-    const handleOpenFile = (file: ChangedFileEntry) => {
-        if (!currentDirectory) return;
-        if (!isGitFile(file)) return;
-
+    const openChange = ({ path, onlyStaged }: PendingChange) => {
         setIsExpanded(false);
-
-        const absolutePath = file.path;
-
-        // Dedicated mobile root: open the per-file diff inside the mobile Changes surface.
-        if (mobileActions) {
-            mobileActions.openChanges({
-                diffPath: file.relativePath,
-                staged: file.hasStagedChanges && !file.hasWorkingChanges,
-            });
-            return;
-        }
-
-        const editor = runtime?.editor;
-        if (editor) {
-            void editor.openFile(absolutePath);
-            return;
-        }
-
         const store = useUIStore.getState();
-        const openStagedDiff = file.hasStagedChanges && !file.hasWorkingChanges;
-        if (!store.isMobile) {
-            store.openContextDiff(currentDirectory, file.relativePath, openStagedDiff);
-            return;
-        }
-        store.navigateToDiff(file.relativePath, openStagedDiff);
+        if (mobileActions) mobileActions.openChanges({ diffPath: path, staged: onlyStaged });
+        else store.openContextDiff(currentDirectory, path, onlyStaged);
     };
 
-    const fileCount = gitChangedFiles.length;
+    const fileCount = changes.length;
     const labelHead = fileCount === 1
         ? `${fileCount} file`
         : `${fileCount} files`;
@@ -120,10 +129,7 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
                     </span>
                 </>
             )}
-            <span className="inline-flex shrink-0 items-baseline gap-1 typography-meta tabular-nums">
-                {totalAdded > 0 ? <span style={{ color: 'var(--status-success)' }}>+{totalAdded}</span> : null}
-                {totalRemoved > 0 ? <span style={{ color: 'var(--status-error)' }}>-{totalRemoved}</span> : null}
-            </span>
+            <LineCounts {...totals} className="typography-meta" />
             {isExpanded ? (
                 <Icon name="arrow-up-s" className="h-3.5 w-3.5 shrink-0" />
             ) : (
@@ -156,11 +162,13 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
                         "duration-150"
                     )}
                 >
-                    <ChangedFilesList
-                        files={gitChangedFiles}
-                        currentDirectory={currentDirectory}
-                        onOpenFile={handleOpenFile}
-                    />
+                    <div className="flex items-center gap-1.5 px-2 py-1 typography-ui-label font-medium text-muted-foreground">
+                        Changed files
+                        <span className="typography-meta tabular-nums">{changes.length}</span>
+                    </div>
+                    <div className="max-h-[260px] overflow-y-auto">
+                        {changes.map((change) => <PendingChangeRow key={change.path} change={change} onOpen={() => openChange(change)} />)}
+                    </div>
                 </div>
             )}
         </div>

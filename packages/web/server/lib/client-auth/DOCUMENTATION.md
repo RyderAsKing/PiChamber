@@ -12,13 +12,22 @@ revoked or globally invalidated.
 
 ## Files
 
-- `remote-clients.js`: trusted-device client token storage (hashed tokens,
-  atomic writes, cross-process file lock), bearer authentication, last-used
-  tracking, relay-demand signals, revocation, and principal validation.
+- `routes.js`: `/api/client-auth/*`: devices, pairing links and redemption.
+  Registered before the `/api` gate; each route checks its caller itself.
+- `server-addresses.js`: the addresses this server is reachable at, as pairing
+  links and the create-device dialog are told.
+- `server-id.js`: the server's stable identity (see below).
+- `record-store.js`: the locked, private JSON file both credential lists use.
+  A damaged file is an error, never an empty list, so nothing is saved over it.
+- `remote-clients.js`: trusted-device client tokens (stored hashed), bearer
+  authentication, last-used tracking, revocation, and principal validation.
 - `pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption
   into trusted-device client tokens.
-- `principal-tracker.js`: live connection tracking by principal plus the
-  revocation coordinator that closes tracked connections on revocation.
+- `principal-tracker.js`: the revocation coordinator, which knows the live
+  connections by principal and closes them on revocation. WebSockets register
+  with it through `../security/authenticated-websocket.js`. Every WebSocket
+  endpoint is added with `../security/upgrade-endpoints.js`, which refuses a
+  path that none of them serves.
 
 ## Principal model
 
@@ -50,11 +59,7 @@ deterministic barriers cover mint, auth, track, and upgrade:
 3. **Close established connections.** The coordinator closes the tracked
    connections of the revoked principal. Applies to SSE event streams
    (`/api/pi/events`) and the terminal (`/api/terminal/ws`) and dictation
-   (`/api/stt/ws`) WebSocket upgrades over direct connections. Relayed traffic
-   reaches the same server-side gates (the tunnel host dials loopback and
-   presents the loopback origin); the `x-pichamber-relay-connection` header is
-   transport classification only. A header-marked direct request is NOT a true
-   tunnel — see Verification below.
+   (`/api/stt/ws`) WebSocket upgrades.
 4. **Reject late registration (verify-registration race, track/upgrade).**
    Bearer/URL validation awaits the store and the WebSocket path additionally
    awaits the origin gate, so a revocation can commit+close between
@@ -128,16 +133,10 @@ never happened.
 
 ### Resource bounds
 
-- `MAX_LIVE_CONNECTIONS_PER_PRINCIPAL = 50`, `MAX_LIVE_CONNECTIONS_GLOBAL =
-  1000`: a new registration beyond either bound is reject-closed synchronously
-  with `close('over-limit')` without evicting unrelated entries. Memory is
-  O(global) entries (each a small id/principal/closure triple).
-- `MAX_REMEMBERED_REVOKED_CLIENTS = 2000`: revoked-ID memory for the
-  verify-registration barrier is a bounded FIFO; beyond it the oldest ID is
-  evicted and falls back to establishment-time store checks plus the next
-  poll.
-- After `dispose()` (shutdown) every new registration is reject-closed with
-  `close('shutdown')`.
+- At most 50 live connections per principal and 1000 in all. One more is
+  refused with `close('over-limit')`; the others stay.
+- 2000 revoked client IDs are remembered. An older one falls back to the
+  store check at establishment and the next poll.
 
 ## Tracking lifecycle and cleanup
 
@@ -151,25 +150,32 @@ never happened.
 - Entries are removed when the transport ends by itself (`res.once('close')`
   for SSE, `socket.once('close')` for upgrades — this also covers failed
   upgrades), so the index never accumulates dead entries.
-- `close` callbacks are synchronous destroys wrapped idempotently; a failing
-  close is isolated (reported via `onCloseError`) and cannot strand other
-  connections. Reject-close paths (`over-limit`, `credential-revoked`,
-  `global-invalidation`, `shutdown`) use the same isolation.
+- `close` callbacks end the transport at once. One that throws does not keep
+  the other connections open.
 - Shutdown: `dispose()` stops the poll timer and closes remaining tracked
   connections synchronously (bounded cleanup); later registrations are
   reject-closed. The terminal/STT runtimes' own shutdown terminates their
   sockets through their normal paths.
 - Revoke/self-revoke authorization (which caller may revoke which ID) is
-  enforced at the core route; the tracker keys off the store-derived
+  enforced in `routes.js`; the tracker keys off the store-derived
   principal only and never trusts a caller-supplied ID.
 
-## Pairing candidates (routes in `../server/core-routes.js`)
+## Server identity (`server-id.js`)
 
-Pairing v2 payloads (`POST /api/client-auth/pairing/sessions`) and the
-refresh endpoint (`GET /api/client-auth/connection/candidates`) advertise
-transport candidates ordered by priority: direct LAN (`lan`, 10), Tailscale
+`serverId` is the hash of a public key made on first start. `/health` reports
+it, so a client that paired before checks it is talking to the same server
+before it sends its token. The key pair is in `<dataDir>/relay-identity.json`
+under `relaySigningKey`, or in `settings.json` for older installs, from which
+it is moved. Both names date from a relay that was removed. Keep them: a new
+file or key would give every server a new identity, and paired devices would
+refuse it.
+
+## Pairing candidates (`server-addresses.js`)
+
+Pairing v2 payloads (`POST /api/client-auth/pairing/sessions`) advertise
+addresses ordered by priority: direct LAN (`lan`, 10), Tailscale
 (`tailscale`, 20, only while the mapping is `active` — see
-`../tailscale/DOCUMENTATION.md`), relay (`relay`, 30). The Tailscale
+`../tailscale/DOCUMENTATION.md`). The Tailscale
 candidate is `{ type: 'tailscale', url, mode, priority }` and is redeemed
 over its `url` like any direct URL. `tailscale` is a distinct type so new
 clients can label it; old parsers drop unknown candidate types, so old
@@ -184,8 +190,8 @@ each URL once:
    parsed by `../server/public-url.js`);
 2. the origin the create request reached the server at (`X-Forwarded-Host`
    when present, else `Host`, with `X-Forwarded-Proto`), unless its host is
-   loopback (the desktop shell, relay-tunnelled requests, and Tailscale's
-   local leg all arrive over loopback). A UI opened through a reverse proxy
+   loopback (the desktop shell and Tailscale's local leg arrive over
+   loopback). A UI opened through a reverse proxy
    therefore pairs through that proxy even though the dialog sends the LAN
    URL as `serverUrl`;
 3. the caller's `serverUrl` (the dialog sends the server's LAN URL);
@@ -195,15 +201,9 @@ A direct URL equal to the live Tailscale URL is left to the `tailscale`
 candidate while another direct URL remains; when it is the only one it stays,
 because clients older than the `tailscale` type drop that candidate. Within
 one priority the phone tries https before http, so an http public URL can
-follow an https request origin. An https direct URL is typed `tunnel`, an http one `lan`. The
-refresh endpoint lists the configured public URL first, then the non-loopback
-origin the refresh request reached the server at (unless it is the Tailscale
-URL, which stays the `tailscale` entry), then the interface LAN URLs, each URL
-once; the mobile and desktop refreshes learn `lan`, `tunnel`, and `tailscale`
-entries. The desktop probes them in order and saves the first that proves the
-host's identity; when none answers it still saves a moved http LAN address but
-never an unverified https one, since a saved https address ends later
-refreshes. In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
+follow an https request origin. An https direct URL is typed `tunnel`, an http one `lan`.
+
+In Docker (`PICHAMBER_DEPLOYMENT_KIND=docker`) the server lists no
 interface URLs, since they are the container's own, and `pairing/transports`
 adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 `pairing/transports` also reports `publicUrl` (configured, or null) and
@@ -211,14 +211,14 @@ adds `inContainer: true` so the UI points to `PICHAMBER_PUBLIC_URL`.
 either as a reachable route, so a server bound to loopback behind a proxy
 still gets a QR code.
 
-Settings → About reads `GET /api/system/addresses` (in `../server/core-routes.js`,
+Settings → About reads `GET /api/system/addresses` (in `../server/system-routes.js`,
 behind the `/api` auth gate, unlike the open `/api/system/info`): `publicUrl`
 as above, and `requestUrl`, the request origin even when it is loopback, so a
 Docker port mapping shows the host port the client used. Instance URLs lists
 the public URL, then the address the client uses when it differs: a browser
 page's own origin, else (desktop shell, phone app) `requestUrl`, which the
-phone app hides when it is loopback (the relay's leg). Only a 404 (a server
-older than the route) falls back to `http://localhost:<port>/` from
+phone app hides when it is loopback (a proxy that rewrites `Host`). Only a 404
+(a server older than the route) falls back to `http://localhost:<port>/` from
 `/api/system/info`; any other failure hides the row.
 
 The configured public URL is also one of the origins the request-security
@@ -230,19 +230,11 @@ like a network bind.
 ## Verification
 
 ```sh
-bun test packages/web/server/lib/client-auth/principal-tracker.test.js
-bun test packages/web/server/lib/ui-auth/ui-auth.test.js
-bun test packages/web/server/lib/client-auth/live-revocation.test.js
+cd packages/web && npx vitest run server/lib/client-auth server/lib/ui-auth
 ```
 
 `live-revocation.test.js` exercises the real auth and origin gates (no
-stubbed upgrades) with synthetic credentials over direct and
-relay-classified SSE (header only — NOT a true tunnel), terminal and
+stubbed upgrades) with synthetic credentials over SSE, terminal and
 dictation WebSocket upgrades with trusted/untrusted origins, another-device
-isolation, the verify-registration race during the origin gate, the
-cross-process second-runtime revocation, and shutdown cleanup. A disposable
-true-tunnel integration dispatches authenticated HTTP through
-`createTunnelHost` to loopback, proving bearer auth and loopback-origin
-overwrite with the real gate. Gap: tunneled WebSocket upgrades and long-lived
-SSE streaming through the tunnel reuse the same server-side gates but have no
-disposable integration here.
+isolation, the race between a revocation and the sign-in check, the
+cross-process second-runtime revocation, and shutdown cleanup.

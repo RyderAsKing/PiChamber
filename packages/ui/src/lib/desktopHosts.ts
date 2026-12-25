@@ -1,606 +1,131 @@
 import { hasDesktopInvoke, invokeDesktop } from '@/lib/desktop';
-import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
-import { parsePairingConnectionPayload, type PairingEndpointCandidate } from '@/lib/connectionPayload';
 
-type DesktopInvoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-
-const isRecord = (value: unknown): value is Record<string, unknown> => {
-  return typeof value === 'object' && value !== null;
-};
-
-const isReservedRequestHeaderName = (name: string): boolean => name.trim().toLowerCase() === 'authorization';
-
-const sanitizeRequestHeaders = (headers: unknown): Record<string, string> | undefined => {
-  if (!isRecord(headers)) return undefined;
-  const next: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers)) {
-    const name = key.trim();
-    const headerValue = typeof value === 'string' ? value.trim() : '';
-    if (!name || !headerValue || /[\r\n:]/.test(name) || /[\r\n]/.test(headerValue)) continue;
-    if (isReservedRequestHeaderName(name)) continue;
-    next[name] = headerValue;
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
-};
-
-/**
- * Private-relay reachability for a host. A host may carry this ALONGSIDE a
- * direct `apiUrl` (multi-transport: direct on the home network, E2EE tunnel
- * away — mirrors the mobile connection model) or as its only transport.
- * `hostEncPubJwk` is the trust anchor that pins the tunnel to the real server.
- * The relay admission `grant` is a one-time pairing artifact and is
- * intentionally NOT persisted — steady-state relay connections route by
- * `serverId` alone.
- */
-export type DesktopHostRelay = {
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-};
-
+/** A saved server, as the desktop app's main process keeps and checks it. */
 export type DesktopHost = {
   id: string;
   label: string;
-  /** Legacy/UI URL. During migration this may equal apiUrl. For relay hosts this is a display-only `relay://<serverId>` pseudo-URL. */
   url: string;
-  /** API endpoint used by packaged Electron UI for this instance. Absent for relay-only hosts. */
   apiUrl?: string;
-  /** Remote client bearer token for packaged-client API access. */
   clientToken?: string;
-  /** Extra headers for desktop runtime API requests. */
   requestHeaders?: Record<string, string>;
-  /** When set, this host is reached over the private relay tunnel. */
-  relay?: DesktopHostRelay;
   /**
-   * Pinned direct-server identity (TOFU): verified at pairing redemption or
-   * first verified connect, enforced on later direct probes before the
-   * bearer is sent. Absent on older records, which keep working.
+   * Pinned server identity (trust on first use): learned at pairing or by the
+   * main process on the first verified connect, and checked on later
+   * probes before the bearer is sent. Older records lack it and keep working.
    */
   serverId?: string;
 };
 
-/** Display-only pseudo-URL for a relay host (never fetched). */
-export const relayHostDisplayUrl = (serverId: string): string => `relay://${serverId}`;
-
-const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
-  if (!isRecord(value)) return null;
-  const relayUrl = readString(value, 'relayUrl') || readString(value, 'relay_url');
-  const serverId = readString(value, 'serverId') || readString(value, 'server_id');
-  const jwk = value.hostEncPubJwk ?? value.host_enc_pub_jwk;
-  if (!relayUrl || !serverId || !isRecord(jwk)) return null;
-  return { relayUrl, serverId, hostEncPubJwk: jwk as JsonWebKey };
-};
-
-export type DesktopHostsConfig = {
+type DesktopHostsConfig = {
   hosts: DesktopHost[];
   defaultHostId: string | null;
   initialHostChoiceCompleted: boolean;
   localOrigin?: string | null;
 };
 
-/** Backward-compatible input type — callers may omit `initialHostChoiceCompleted`. */
-export type DesktopHostsConfigInput = {
-  hosts: DesktopHost[];
-  defaultHostId: string | null;
-  initialHostChoiceCompleted?: boolean;
-  localClientToken?: string | null;
-};
-
-const desktopPlatformName = (): string | undefined => {
-  if (typeof navigator === 'undefined') return undefined;
-  const ua = navigator.userAgent;
-  if (/Macintosh|Mac OS X/i.test(ua)) return 'macos';
-  if (/Windows/i.test(ua)) return 'windows';
-  if (/Linux/i.test(ua)) return 'linux';
-  return undefined;
-};
-
-/** Bounded timeout for the credential-free /health pin read during pairing import. */
-export const DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS = 5_000;
-
-export type ImportDesktopHostPairingOptions = {
-  /** Override for the /health pin-read timeout (used by tests). Defaults to DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS. */
-  healthTimeoutMs?: number;
-};
-
-export const importDesktopHostPairing = async (
-  link: string,
-  hosts: DesktopHost[],
-  options?: ImportDesktopHostPairingOptions,
-): Promise<{ hosts: DesktopHost[]; hostId: string }> => {
-  const payload = parsePairingConnectionPayload(link);
-  if (!payload) throw new Error('invalid-connect-link');
-
-  const installId = await desktopInstallIdGet().catch(() => '');
-  const redeemInit: RequestInit = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      pairingId: payload.pairingId,
-      secret: payload.secret,
-      clientLabel: payload.label || 'PiChamber Desktop',
-      clientKind: 'desktop',
-      deviceName: 'PiChamber Desktop',
-      devicePlatform: desktopPlatformName(),
-      ...(installId ? { dedupeKey: `desktop:${installId}` } : {}),
-    }),
-  };
-  const readToken = async (response: Response): Promise<string | null> => {
-    if (!response.ok) return null;
-    const body = (await response.json().catch(() => null)) as { clientToken?: unknown } | null;
-    const token = typeof body?.clientToken === 'string' ? body.clientToken.trim() : '';
-    return token || null;
-  };
-
-  let redeemed: { directUrl?: string; relay?: DesktopHostRelay; token: string } | null = null;
-  const candidates = [...payload.candidates].sort(
-    (a, b) => (a.type === 'relay' ? 1 : 0) - (b.type === 'relay' ? 1 : 0),
-  );
-  for (const candidate of candidates) {
-    if (candidate.type === 'relay') {
-      const tunnel = createRelayTunnelClient({
-        relayUrl: candidate.relayUrl,
-        serverId: candidate.serverId,
-        hostEncPubJwk: candidate.hostEncPubJwk,
-        ...(candidate.grant ? { grant: candidate.grant } : {}),
-      });
-      try {
-        const token = await readToken(await tunnel.fetch('/api/client-auth/pairing/redeem', redeemInit));
-        if (token) {
-          redeemed = {
-            relay: { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk },
-            token,
-          };
-          break;
-        }
-      } catch {
-        // Try the next advertised transport.
-      } finally {
-        tunnel.close();
-      }
-      continue;
-    }
-    const directUrl = normalizeHostUrl(candidate.url);
-    if (!directUrl) continue;
-    try {
-      const token = await readToken(await fetch(`${directUrl}/api/client-auth/pairing/redeem`, redeemInit));
-      if (token) {
-        redeemed = { directUrl, token };
-        break;
-      }
-    } catch {
-      // Try the next advertised transport.
-    }
+const parseHostUrl = (raw: string): URL | null => {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
   }
-  if (!redeemed) throw new Error('pairing-redeem-failed');
-
-  const relayCandidate = payload.candidates.find(
-    (candidate): candidate is Extract<PairingEndpointCandidate, { type: 'relay' }> => candidate.type === 'relay',
-  );
-  const relay = redeemed.relay || (relayCandidate
-    ? { relayUrl: relayCandidate.relayUrl, serverId: relayCandidate.serverId, hostEncPubJwk: relayCandidate.hostEncPubJwk }
-    : undefined);
-  const firstDirectUrl = payload.candidates
-    .filter((candidate): candidate is Extract<PairingEndpointCandidate, { type: 'lan' | 'tunnel' | 'tailscale' }> => candidate.type !== 'relay')
-    .map((candidate) => normalizeHostUrl(candidate.url))
-    .find((value): value is string => Boolean(value));
-  const directUrl = redeemed.directUrl || firstDirectUrl;
-  const url = directUrl || (relay ? relayHostDisplayUrl(relay.serverId) : null);
-  if (!url) throw new Error('pairing-missing-transport');
-
-  // Trust on first use: pin the redeemed server's identity from a
-  // credential-free /health read BEFORE dedup, so a re-pair over another
-  // transport can match the pinned row below. Best-effort with a bounded
-  // timeout: a black-holed address must not hang the pairing save UI, and a
-  // failed or timed-out read leaves the record unpinned (old behavior).
-  // Plain fetch (not runtimeFetch) with credentials omitted: this origin is
-  // not adopted yet, so no bearer or ambient credentials may be sent.
-  let reportedServerId: string | null = null;
-  if (redeemed.directUrl) {
-    const timeoutMs = options?.healthTimeoutMs ?? DESKTOP_HOST_HEALTH_PIN_TIMEOUT_MS;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const health = await fetch(`${redeemed.directUrl}/health`, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-        credentials: 'omit',
-      });
-      if (health.ok) {
-        const body = (await health.json().catch(() => null)) as { serverId?: unknown } | null;
-        const reported = typeof body?.serverId === 'string' ? body.serverId.trim() : '';
-        if (reported) reportedServerId = reported;
-      }
-    } catch {
-      // Best-effort pin read: ignore failures, leave the record unpinned.
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  // Dedup: the same server re-paired over another transport (LAN URL vs
-  // Tailscale URL, or a relay candidate now present) must update its row,
-  // not create a second one. The new pairing's identity is the relay
-  // serverId and/or the /health-reported serverId when available; either
-  // pins the row alongside the existing URL/relay match. A URL match whose
-  // pinned serverId contradicts the fresh /health report is a different
-  // server at a reused address — never overwrite its credentials.
-  const pairingServerIds = new Set<string>();
-  if (relay?.serverId) pairingServerIds.add(relay.serverId);
-  if (reportedServerId) pairingServerIds.add(reportedServerId);
-  const matchesPairingIdentity = (host: DesktopHost): boolean => {
-    for (const serverId of pairingServerIds) {
-      if (host.serverId === serverId || host.relay?.serverId === serverId) return true;
-    }
-    return false;
-  };
-  const existing = hosts.find((host) => {
-    if (relay) {
-      if (host.relay?.serverId === relay.serverId) return true;
-    } else if (!host.relay && normalizeHostUrl(host.apiUrl || host.url) === url) {
-      if (host.serverId && reportedServerId && host.serverId !== reportedServerId) return false;
-      return true;
-    }
-    return matchesPairingIdentity(host);
-  });
-  const hostId = existing?.id || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `host-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  const nextHost: DesktopHost = {
-    ...(existing || {}),
-    id: hostId,
-    label: payload.label || existing?.label || redactSensitiveUrl(url),
-    url,
-    apiUrl: directUrl,
-    clientToken: redeemed.token,
-    ...(relay ? { relay } : {}),
-  };
-  // An already-pinned record keeps its pin; otherwise adopt the fresh report.
-  if (existing?.serverId) {
-    nextHost.serverId = existing.serverId;
-  } else if (reportedServerId) {
-    nextHost.serverId = reportedServerId;
-  }
-  return {
-    hostId,
-    hosts: existing
-      ? hosts.map((host) => host.id === hostId ? nextHost : host)
-      : [nextHost, ...hosts],
-  };
 };
 
-export type HostProbeResult = {
-  status: 'ok' | 'auth' | 'update-recommended' | 'incompatible' | 'wrong-service' | 'unreachable';
-  latencyMs: number;
-  /** Server identity asserted by the probe (from /health or /api/version). */
-  reportedServerId?: string;
-};
+export const normalizeHostUrl = (raw: string): string | null =>
+  parseHostUrl(raw) && raw.trim().split('#')[0]!;
 
-export type DesktopHostUrlResolution = {
-  persistedUrl: string;
-  redeemUrl: string | null;
-  kind: 'normal-host' | 'tunnel-connect-link';
+/** A typed address to save, and the page to open when it is a tunnel's one-time connect link. */
+export const resolveDesktopHostUrl = (raw: string): { persistedUrl: string; redeemUrl: string | null } | null => {
+  const url = parseHostUrl(raw);
+  if (!url) return null;
+  url.hash = '';
+  return /^\/connect\/*$/.test(url.pathname) && url.searchParams.has('t')
+    ? { persistedUrl: url.origin, redeemUrl: url.toString() }
+    : { persistedUrl: normalizeHostUrl(raw)!, redeemUrl: null };
 };
 
 const SENSITIVE_QUERY_KEY = /^(t|.*(?:token|auth|secret|api).*)$/i;
 
-export const normalizeHostUrl = (raw: string): string | null => {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      return null;
-    }
-    return trimmed.split('#')[0] || null;
-  } catch {
-    return null;
-  }
-};
-
-export const resolveDesktopHostUrl = (raw: string): DesktopHostUrlResolution | null => {
-  const normalized = normalizeHostUrl(raw);
-  if (!normalized) return null;
-
-  try {
-    const url = new URL(normalized);
-    const pathname = url.pathname.replace(/\/+$/, '') || '/';
-    if (pathname === '/connect' && url.searchParams.has('t')) {
-      return {
-        persistedUrl: url.origin,
-        redeemUrl: url.toString(),
-        kind: 'tunnel-connect-link',
-      };
-    }
-  } catch {
-    return null;
-  }
-
-  return {
-    persistedUrl: normalized,
-    redeemUrl: null,
-    kind: 'normal-host',
-  };
-};
-
 export const redactSensitiveUrl = (raw: string): string => {
-  const normalized = normalizeHostUrl(raw);
-  if (!normalized) {
-    return raw;
+  const url = parseHostUrl(raw);
+  if (!url) return raw;
+  url.hash = '';
+  url.username = '';
+  url.password = '';
+  for (const key of new Set(url.searchParams.keys())) {
+    if (SENSITIVE_QUERY_KEY.test(key)) url.searchParams.set(key, '[REDACTED]');
   }
-
-  try {
-    const url = new URL(normalized);
-    // Redact embedded credentials (userinfo) to prevent leaking user:pass
-    if (url.username || url.password) {
-      url.username = '';
-      url.password = '';
-    }
-
-    const keys = Array.from(new Set(Array.from(url.searchParams.keys())));
-    for (const key of keys) {
-      if (SENSITIVE_QUERY_KEY.test(key)) {
-        url.searchParams.set(key, '[REDACTED]');
-      }
-    }
-    return url.toString();
-  } catch {
-    return normalized;
-  }
+  return url.toString();
 };
 
 export const locationMatchesHost = (locationHref: string, hostUrl: string): boolean => {
-  const normalizedCurrent = normalizeHostUrl(locationHref);
-  const normalizedHost = normalizeHostUrl(hostUrl);
-  if (!normalizedCurrent || !normalizedHost) {
-    return false;
-  }
-
-  try {
-    const current = new URL(normalizedCurrent);
-    const host = new URL(normalizedHost);
-    if (current.origin !== host.origin) {
-      return false;
-    }
-
-    if (host.search && current.search !== host.search) {
-      return false;
-    }
-
-    const hostPath = host.pathname.length > 1 ? host.pathname.replace(/\/+$/, '') : host.pathname;
-    const currentPath = current.pathname.length > 1 ? current.pathname.replace(/\/+$/, '') : current.pathname;
-    if (hostPath === '/') {
-      return true;
-    }
-    return currentPath === hostPath || currentPath.startsWith(`${hostPath}/`);
-  } catch {
-    return false;
-  }
+  const current = parseHostUrl(locationHref);
+  const host = parseHostUrl(hostUrl);
+  if (!current || !host || current.origin !== host.origin) return false;
+  if (host.search && current.search !== host.search) return false;
+  const hostPath = host.pathname.replace(/\/+$/, '');
+  const currentPath = current.pathname.replace(/\/+$/, '');
+  return currentPath === hostPath || currentPath.startsWith(`${hostPath}/`);
 };
 
-const readString = (obj: Record<string, unknown>, key: string): string | null => {
-  const val = obj[key];
-  return typeof val === 'string' ? val : null;
-};
-
-const readNumber = (obj: Record<string, unknown>, key: string): number | null => {
-  const val = obj[key];
-  return typeof val === 'number' && Number.isFinite(val) ? val : null;
-};
-
-const parseHost = (value: unknown): DesktopHost | null => {
-  if (!isRecord(value)) return null;
-  const id = readString(value, 'id');
-  const label = readString(value, 'label');
-  const url = readString(value, 'url');
-  const apiUrl = readString(value, 'apiUrl') || readString(value, 'api_url');
-  const clientToken = readString(value, 'clientToken') || readString(value, 'client_token');
-  const requestHeaders = sanitizeRequestHeaders(value.requestHeaders);
-  const relay = parseHostRelay(value.relay);
-  const serverId = readString(value, 'serverId') || readString(value, 'server_id');
-  if (!id || !label || !url) return null;
-  return {
-    id,
-    label,
-    url,
-    ...(apiUrl ? { apiUrl } : {}),
-    ...(clientToken ? { clientToken } : {}),
-    ...(requestHeaders ? { requestHeaders } : {}),
-    ...(relay ? { relay } : {}),
-    ...(serverId?.trim() ? { serverId: serverId.trim() } : {}),
-  };
-};
-
-export const getDesktopHostApiUrl = (host: DesktopHost): string => {
-  return normalizeHostUrl(host.apiUrl || host.url) || host.apiUrl || host.url;
-};
+export const getDesktopHostApiUrl = (host: DesktopHost): string => host.apiUrl || host.url;
 
 /**
- * Points a host at a manually edited URL. The pinned direct `serverId`
+ * Points a host at a manually edited URL. The pinned `serverId`
  * belongs to the old address, so it is dropped when the address changes;
  * otherwise every probe of the new server would fail as wrong-service. The
  * next verified connect pins the new identity.
  */
 export const withEditedDesktopHostUrl = (host: DesktopHost, url: string): DesktopHost => {
   const next: DesktopHost = { ...host, url, apiUrl: url };
-  if (normalizeHostUrl(getDesktopHostApiUrl(host)) !== normalizeHostUrl(url)) {
-    delete next.serverId;
-  }
+  if (normalizeHostUrl(getDesktopHostApiUrl(host)) !== normalizeHostUrl(url)) delete next.serverId;
   return next;
 };
 
-const getInvoke = (): DesktopInvoke | null => {
-  if (!hasDesktopInvoke()) return null;
-  return (command, args) => invokeDesktop(command, args) as Promise<unknown>;
-};
-
 export const desktopHostsGet = async (): Promise<DesktopHostsConfig> => {
-  const invoke = getInvoke();
-  if (!invoke) {
-    return { hosts: [], defaultHostId: 'local', initialHostChoiceCompleted: false };
-  }
-
-  const raw = await invoke('desktop_hosts_get');
-  if (!isRecord(raw)) {
-    return { hosts: [], defaultHostId: null, initialHostChoiceCompleted: false };
-  }
-
-  const hostsRaw = raw.hosts;
-  const hosts = Array.isArray(hostsRaw)
-    ? hostsRaw.map(parseHost).filter((h): h is DesktopHost => Boolean(h))
-    : [];
-
-  const defaultHostId =
-    readString(raw, 'defaultHostId') ||
-    readString(raw, 'default_host_id') ||
-    readString(raw, 'defaultHostID');
-
-  const initialHostChoiceCompleted =
-    raw.initialHostChoiceCompleted === true || raw.initial_host_choice_completed === true;
-  const localOrigin = readString(raw, 'localOrigin') || readString(raw, 'local_origin');
-
-  return { hosts, defaultHostId, initialHostChoiceCompleted, localOrigin };
+  if (!hasDesktopInvoke()) return { hosts: [], defaultHostId: 'local', initialHostChoiceCompleted: false };
+  const config = await invokeDesktop<DesktopHostsConfig>('desktop_hosts_get');
+  return config ?? { hosts: [], defaultHostId: null, initialHostChoiceCompleted: false };
 };
 
-export const desktopHostsSet = async (config: DesktopHostsConfigInput): Promise<void> => {
-  const invoke = getInvoke();
-  if (!invoke) return;
-  const input: Record<string, unknown> = {
-    hosts: config.hosts,
-    defaultHostId: config.defaultHostId,
-    initialHostChoiceCompleted: config.initialHostChoiceCompleted,
-  };
-  if (config.localClientToken !== undefined) {
-    input.localClientToken = config.localClientToken;
-  }
-  await invoke('desktop_hosts_set', {
-    input,
-  });
-};
-
-export const desktopLocalClientTokenGet = async (): Promise<string> => {
-  const invoke = getInvoke();
-  if (!invoke) return '';
-  const raw = await invoke('desktop_local_client_token_get').catch(() => null);
-  return typeof raw === 'string' ? raw.trim() : '';
+/** `localClientToken: null` forgets this computer's own token; leaving it out keeps it. */
+export const desktopHostsSet = async (input: {
+  hosts: DesktopHost[];
+  defaultHostId: string | null;
+  initialHostChoiceCompleted?: boolean;
+  localClientToken?: string | null;
+}): Promise<void> => {
+  await invokeDesktop('desktop_hosts_set', { input });
 };
 
 /**
- * Stable per-install identifier for this desktop. Used as the client dedupe key
- * so re-pairing or re-authenticating this desktop reuses its single device
- * record on a server instead of piling up duplicates. Empty string when not in
- * the desktop shell.
+ * Changes the saved servers. It starts from what is saved now, never from a
+ * list read earlier: the main process pins identities, other windows save
+ * their own changes, and a stale list would undo both.
  */
-export const desktopInstallIdGet = async (): Promise<string> => {
-  const invoke = getInvoke();
-  if (!invoke) return '';
-  const raw = await invoke('desktop_install_id_get').catch(() => null);
-  return typeof raw === 'string' ? raw.trim() : '';
+export const updateDesktopHosts = async (
+  change: (saved: DesktopHostsConfig) => Partial<DesktopHostsConfig>,
+): Promise<DesktopHostsConfig> => {
+  const saved = await desktopHostsGet();
+  const { hosts, defaultHostId, initialHostChoiceCompleted } = { ...saved, ...change(saved) };
+  await desktopHostsSet({ hosts, defaultHostId, initialHostChoiceCompleted });
+  return { ...saved, hosts, defaultHostId, initialHostChoiceCompleted };
 };
 
-const RELAY_PROBE_TIMEOUT_MS = 8_000;
-
-const fetchRelayProbe = async (
-  tunnel: ReturnType<typeof createRelayTunnelClient>,
-  path: string,
-  init?: RequestInit,
-): Promise<Response> => {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), RELAY_PROBE_TIMEOUT_MS);
-  try {
-    return await tunnel.fetch(path, { ...init, signal: controller.signal });
-  } finally {
-    window.clearTimeout(timer);
-  }
+const readDesktopText = async (command: string): Promise<string> => {
+  const value = await invokeDesktop(command).catch(() => null);
+  return typeof value === 'string' ? value.trim() : '';
 };
 
-/**
- * Reachability and client-auth check for a relay host: open a throwaway E2EE
- * tunnel, verify `/health`, then verify `/auth/session` with the saved bearer.
- * Relay hosts have no HTTP address for `desktopHostProbe`. Hard timeout: a
- * ghost relay registration (relay lost the host, host doesn't know) leaves the
- * tunnel in `connecting` forever — the probe must report unreachable instead
- * of hanging every status/switch flow with it.
- */
-export const probeRelayDesktopHost = async (
-  relay: DesktopHostRelay,
-  // With `keepTunnel`, an 'ok' probe RETURNS its live tunnel (the caller owns
-  // it — typically adopting it as the runtime tunnel, skipping a second
-  // WebSocket connect + E2EE handshake); every other outcome closes it.
-  options?: { keepTunnel?: boolean; clientToken?: string | null; requestHeaders?: Record<string, string> | null },
-): Promise<HostProbeResult & { tunnel?: ReturnType<typeof createRelayTunnelClient> }> => {
-  const tunnel = createRelayTunnelClient({
-    relayUrl: relay.relayUrl,
-    serverId: relay.serverId,
-    hostEncPubJwk: relay.hostEncPubJwk,
-  });
-  const startedAt = Date.now();
-  let keep = false;
-  try {
-    const response = await fetchRelayProbe(tunnel, '/health');
-    if (!response.ok) return { status: 'unreachable', latencyMs: 0 };
-    const headers = new Headers({ Accept: 'application/json' });
-    for (const [name, value] of Object.entries(options?.requestHeaders || {})) {
-      if (name.toLowerCase() !== 'authorization') headers.set(name, value);
-    }
-    const clientToken = options?.clientToken?.trim();
-    if (clientToken) headers.set('Authorization', `Bearer ${clientToken}`);
-    const sessionResponse = await fetchRelayProbe(tunnel, '/auth/session', { headers });
-    if (sessionResponse.status === 401 || sessionResponse.status === 403) {
-      return { status: 'auth', latencyMs: Math.max(0, Date.now() - startedAt) };
-    }
-    if (!sessionResponse.ok) return { status: 'unreachable', latencyMs: 0 };
-    keep = options?.keepTunnel === true;
-    return { status: 'ok', latencyMs: Math.max(0, Date.now() - startedAt), ...(keep ? { tunnel } : {}) };
-  } catch {
-    return { status: 'unreachable', latencyMs: 0 };
-  } finally {
-    if (!keep) tunnel.close();
-  }
-};
+export const desktopLocalClientTokenGet = (): Promise<string> => readDesktopText('desktop_local_client_token_get');
 
-export const desktopHostProbe = async (url: string, options?: { clientToken?: string | null; requestHeaders?: Record<string, string> | null; expectedServerId?: string | null }): Promise<HostProbeResult> => {
-  const invoke = getInvoke();
-  if (!invoke) {
-    return { status: 'unreachable', latencyMs: 0 };
-  }
+/** Identifies this install, so pairing again reuses its device record on the server. */
+export const desktopInstallIdGet = (): Promise<string> => readDesktopText('desktop_install_id_get');
 
-  // `expectedServerId` makes the main-process probe verify the address's
-  // UNAUTHENTICATED /health identity before sending the bearer token — required
-  // when probing an address learned at runtime rather than typed by the user.
-  const raw = await invoke('desktop_host_probe', { url, clientToken: options?.clientToken || undefined, requestHeaders: options?.requestHeaders || undefined, expectedServerId: options?.expectedServerId || undefined });
-  if (!isRecord(raw)) {
-    return { status: 'unreachable', latencyMs: 0 };
-  }
-
-  const rawStatus = raw.status;
-  const status: HostProbeResult['status'] =
-    rawStatus === 'ok' || rawStatus === 'auth' || rawStatus === 'update-recommended' || rawStatus === 'incompatible' || rawStatus === 'wrong-service' || rawStatus === 'unreachable'
-      ? rawStatus
-      : 'unreachable';
-
-  const latencyMs = readNumber(raw, 'latencyMs') ?? readNumber(raw, 'latency_ms') ?? 0;
-  const reportedServerId = readString(raw, 'reportedServerId');
-  return {
-    status,
-    latencyMs,
-    ...(reportedServerId?.trim() ? { reportedServerId: reportedServerId.trim() } : {}),
-  };
-};
-
-export const desktopOpenNewWindowAtUrl = async (url: string, options?: { clientToken?: string | null; requestHeaders?: Record<string, string> | null }): Promise<void> => {
-  const invoke = getInvoke();
-  if (!invoke) return;
-  await invoke('desktop_new_window_at_url', { url, clientToken: options?.clientToken || undefined, requestHeaders: options?.requestHeaders || undefined });
-};
-
-/**
- * Open a saved host in a new window by id. Required for relay-capable hosts —
- * the new window boots the local UI and picks the transport itself (direct
- * first, E2EE tunnel fallback), which a fixed URL cannot express.
- */
-export const desktopOpenNewWindowForHost = async (hostId: string): Promise<void> => {
-  const invoke = getInvoke();
-  if (!invoke) return;
-  await invoke('desktop_new_window_for_host', { hostId });
+export const desktopOpenNewWindowAtUrl = async (
+  url: string,
+  options: { clientToken?: string; requestHeaders?: Record<string, string> } = {},
+): Promise<void> => {
+  await invokeDesktop('desktop_new_window_at_url', { url, ...options });
 };

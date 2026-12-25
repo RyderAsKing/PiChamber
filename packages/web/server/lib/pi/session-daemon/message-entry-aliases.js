@@ -1,140 +1,72 @@
-const scopeKey = (cwd, sessionId) => JSON.stringify([cwd, sessionId]);
-
-const stripPartSuffix = (messageId) => {
-  const suffixIndex = messageId.indexOf(':');
-  return suffixIndex === -1 ? messageId : messageId.slice(0, suffixIndex);
-};
-
-const findPersistedMessageEntry = (sessionManager, message) => {
-  const entries = sessionManager?.getEntries?.();
-  if (!Array.isArray(entries)) return undefined;
-  return entries.find((entry) => entry?.type === 'message' && entry.message === message);
-};
-
 /**
- * Keeps daemon-published live message ids resolvable after Pi persists those
- * messages under its own session-entry ids.
+ * Lets clients keep using the id a message had while it streamed, after Pi
+ * has stored that message under an entry id of its own.
  *
- * Scopes are pruned lazily: every retain stamps the scope's last-touched time
- * and drops scopes idle beyond ALIAS_SCOPE_IDLE_TTL_MS (and, under memory
- * pressure from very long-lived daemons with many abandoned sessions, the
- * oldest scopes beyond MAX_SCOPES). Deleted sessions are cleared eagerly via
- * clearSession; pruning here only bounds the ones that are merely abandoned.
+ * Deleted sessions are cleared at once. Abandoned ones are bounded here: now
+ * and then, sessions without a new message for a day go, and the oldest ones
+ * above a limit.
  */
-export const ALIAS_SCOPE_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
-export const MAX_SCOPES = 512;
-const PRUNE_EVERY_N_RETAINS = 64;
+const SESSION_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SESSIONS = 512;
+const PRUNE_EVERY_N_MESSAGES = 64;
 
-export function createMessageEntryAliases({ scheduleMicrotask = queueMicrotask, now = () => Date.now() } = {}) {
-  const aliasesByScope = new Map();
-  const pendingByMessage = new WeakMap();
-  let retainsSincePrune = 0;
+const keyOf = ({ cwd, sessionId }) => JSON.stringify([cwd, sessionId]);
 
-  const pruneScopes = (nowMs) => {
-    for (const [key, entry] of aliasesByScope.entries()) {
-      if (!entry || nowMs - (entry.lastTouchedAt || 0) > ALIAS_SCOPE_IDLE_TTL_MS) {
-        aliasesByScope.delete(key);
+export function createMessageEntryAliases() {
+  // key -> { aliases: Map<live id, { message } | { entryId }>, touchedAt }, least recently touched first.
+  const sessions = new Map();
+  let untilPrune = PRUNE_EVERY_N_MESSAGES;
+
+  const prune = () => {
+    for (const [key, { touchedAt }] of sessions) {
+      if (sessions.size <= MAX_SESSIONS && Date.now() - touchedAt <= SESSION_IDLE_TTL_MS) return;
+      sessions.delete(key);
+    }
+  };
+
+  /** The entry Pi stored a message as. Once known, the message itself is let go. */
+  const entryIdOf = (alias, sessionManager) => {
+    if (alias.message) {
+      const entry = sessionManager?.getEntries().find(({ type, message }) => type === 'message' && message === alias.message);
+      if (entry) {
+        alias.entryId = entry.id;
+        alias.message = undefined;
       }
     }
-    while (aliasesByScope.size > MAX_SCOPES) {
-      let oldestKey = null;
-      let oldestAt = Infinity;
-      for (const [key, entry] of aliasesByScope.entries()) {
-        const touchedAt = entry?.lastTouchedAt || 0;
-        if (touchedAt < oldestAt) {
-          oldestAt = touchedAt;
-          oldestKey = key;
-        }
-      }
-      if (!oldestKey) break;
-      aliasesByScope.delete(oldestKey);
-    }
-  };
-
-  const getScopeEntry = (cwd, sessionId, create = false) => {
-    const key = scopeKey(cwd, sessionId);
-    let entry = aliasesByScope.get(key);
-    if (!entry && create) {
-      entry = { aliases: new Map(), lastTouchedAt: now() };
-      aliasesByScope.set(key, entry);
-    }
-    return entry;
-  };
-
-  const getScope = (cwd, sessionId, create = false) => getScopeEntry(cwd, sessionId, create)?.aliases;
-
-  const retain = ({ cwd, sessionId, syntheticMessageId, message }) => {
-    if (typeof cwd !== 'string' || typeof sessionId !== 'string' || typeof syntheticMessageId !== 'string'
-      || !message || typeof message !== 'object') return;
-    const alias = { message };
-    const entry = getScopeEntry(cwd, sessionId, true);
-    entry.aliases.set(syntheticMessageId, alias);
-    entry.lastTouchedAt = now();
-    pendingByMessage.set(message, { alias });
-    if (++retainsSincePrune >= PRUNE_EVERY_N_RETAINS) {
-      retainsSincePrune = 0;
-      pruneScopes(now());
-    }
-  };
-
-  const releasePersisted = (pending, sessionManager) => {
-    const entry = findPersistedMessageEntry(sessionManager, pending.alias.message);
-    if (!entry || typeof entry.id !== 'string' || entry.id.length === 0) return undefined;
-    pending.alias.entryId = entry.id;
-    delete pending.alias.message;
-    pendingByMessage.delete(entry.message);
-    return entry.id;
+    return alias.entryId;
   };
 
   return {
-    retain,
+    retain({ cwd, sessionId, syntheticMessageId, message }) {
+      const key = keyOf({ cwd, sessionId });
+      const aliases = sessions.get(key)?.aliases ?? new Map();
+      aliases.set(syntheticMessageId, { message });
+      sessions.delete(key);
+      sessions.set(key, { aliases, touchedAt: Date.now() });
+      untilPrune -= 1;
+      if (untilPrune > 0) return;
+      untilPrune = PRUNE_EVERY_N_MESSAGES;
+      prune();
+    },
 
+    /** Pi may store another object than the one it streamed. It does so right after this event. */
     observeMessageEnd({ cwd, sessionId, syntheticMessageId, message, sessionManager }) {
-      if (typeof syntheticMessageId !== 'string' || !message || typeof message !== 'object') return;
-      const alias = getScope(cwd, sessionId)?.get(syntheticMessageId);
+      const alias = sessions.get(keyOf({ cwd, sessionId }))?.aliases.get(syntheticMessageId);
       if (!alias) return;
-      if (alias.message && alias.message !== message) pendingByMessage.delete(alias.message);
       alias.message = message;
-      const pending = { alias };
-      pendingByMessage.set(message, pending);
-      scheduleMicrotask(() => {
-        releasePersisted(pending, sessionManager);
-      });
+      queueMicrotask(() => entryIdOf(alias, sessionManager));
     },
 
+    /** `requestedId` can name a part of a message (`<message id>:<part>`). */
     resolve({ cwd, sessionId, requestedId, sessionManager }) {
-      if (typeof requestedId !== 'string' || requestedId.length === 0) return requestedId;
-      const entryId = stripPartSuffix(requestedId);
-      if (sessionManager?.getEntry?.(entryId)) return entryId;
-
-      const alias = getScope(cwd, sessionId)?.get(entryId);
-      if (!alias) return entryId;
-      if (typeof alias.entryId === 'string' && alias.entryId.length > 0) return alias.entryId;
-      if (alias.message) {
-        const pending = pendingByMessage.get(alias.message);
-        const persistedEntryId = pending ? releasePersisted(pending, sessionManager) : undefined;
-        if (persistedEntryId) return persistedEntryId;
-      }
-      return entryId;
+      if (typeof requestedId !== 'string') return requestedId;
+      const [messageId] = requestedId.split(':', 1);
+      if (sessionManager?.getEntry(messageId)) return messageId;
+      const alias = sessions.get(keyOf({ cwd, sessionId }))?.aliases.get(messageId);
+      return (alias && entryIdOf(alias, sessionManager)) ?? messageId;
     },
 
-    clearSession({ cwd, sessionId }) {
-      const key = scopeKey(cwd, sessionId);
-      const entry = aliasesByScope.get(key);
-      if (!entry) return;
-      for (const alias of entry.aliases.values()) {
-        if (alias.message) pendingByMessage.delete(alias.message);
-      }
-      aliasesByScope.delete(key);
-    },
-
-    clear() {
-      for (const entry of aliasesByScope.values()) {
-        for (const alias of entry.aliases.values()) {
-          if (alias.message) pendingByMessage.delete(alias.message);
-        }
-      }
-      aliasesByScope.clear();
-    },
+    clearSession: (session) => { sessions.delete(keyOf(session)); },
+    clear: () => sessions.clear(),
   };
 }

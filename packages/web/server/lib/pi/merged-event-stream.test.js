@@ -17,6 +17,9 @@ const fakeRuntime = () => {
   return runtime;
 };
 
+// Checks here answer without waiting, so one turn of the event loop is enough.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 const open = async ({ ownsSession } = {}) => {
   const main = fakeRuntime();
   const box = fakeRuntime();
@@ -34,11 +37,9 @@ const open = async ({ ownsSession } = {}) => {
     onError: () => {},
     ...(ownsSession ? { ownsSession } : {}),
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await settle();
   return { box, events };
 };
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe('a project daemon\'s frames', () => {
   it('are delivered only for sessions the server finds in that daemon\'s folders', async () => {
@@ -46,7 +47,6 @@ describe('a project daemon\'s frames', () => {
     const { box, events } = await open({
       ownsSession: async (key, sessionId, directory) => {
         asked.push([key, sessionId, directory]);
-        await new Promise((resolve) => setTimeout(resolve, 2));
         return sessionId === 's-own';
       },
     });

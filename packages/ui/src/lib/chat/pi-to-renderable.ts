@@ -1,7 +1,8 @@
-import type { Session, Message, Part, SessionMessageRecord } from '@/lib/chat/types';
+import type { Session, Message, Part, SessionMessageRecord, ToolState } from '@/lib/chat/types';
 import type { PiProjectedMessage, PiProjectedMessagePart, PiProjectedSession } from '@/lib/pi/event-reducer';
 import type { PiSession } from '@/lib/pi/types';
-import type { PiToolRender } from '@/lib/pi/protocol';
+import type { PiToolRender } from '@/lib/pi/types';
+import { countPatchLines } from './tools';
 
 export const SETTLED_TOOL_RECORD_BUDGET_CHARS = 2048;
 
@@ -24,22 +25,16 @@ const measureUnknown = (value: unknown): number => {
 
 const stubSettledToolMetadata = (
   metadata: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined => {
-  if (!metadata) return metadata;
-  const heavy = metadata.patch ?? metadata.diff ?? (metadata.filediff as { patch?: unknown; diff?: unknown } | undefined)?.patch
-    ?? (metadata.filediff as { patch?: unknown; diff?: unknown } | undefined)?.diff;
-  if (measureUnknown(heavy) <= SETTLED_TOOL_RECORD_BUDGET_CHARS) return metadata;
-  const next = { ...metadata };
-  delete next.patch;
-  delete next.diff;
-  if (next.filediff && typeof next.filediff === 'object') {
-    const rest = { ...(next.filediff as Record<string, unknown>) };
-    delete rest.patch;
-    delete rest.diff;
-    next.filediff = rest;
-  }
-  next.deferredBody = true;
-  return next;
+): Pick<ToolState, 'metadata' | 'patchLines'> => {
+  if (!metadata) return { metadata };
+  const { patch, diff, ...rest } = metadata;
+  const body = patch ?? diff;
+  if (measureUnknown(body) <= SETTLED_TOOL_RECORD_BUDGET_CHARS) return { metadata };
+  return {
+    metadata: { ...rest, deferredBody: true },
+    // The closed row shows them, and only an open one reads the patch again.
+    ...(typeof body === 'string' ? { patchLines: countPatchLines(body) } : {}),
+  };
 };
 
 export const mapPart = (
@@ -71,7 +66,9 @@ export const mapPart = (
     const running = isRunningToolState(part.tool?.state);
     const keepFull = options?.full === true || running;
     const outputOverBudget = !keepFull && measureUnknown(part.tool?.output) > SETTLED_TOOL_RECORD_BUDGET_CHARS;
-    const metadata = keepFull ? part.tool?.metadata : stubSettledToolMetadata(part.tool?.metadata);
+    const { metadata, patchLines }: Pick<ToolState, 'metadata' | 'patchLines'> = keepFull
+      ? { metadata: part.tool?.metadata }
+      : stubSettledToolMetadata(part.tool?.metadata);
     const deferredBody = Boolean(!keepFull && (outputOverBudget || metadata?.deferredBody));
     const toolRender = part.tool?.render;
     let render: PiToolRender | undefined;
@@ -101,6 +98,7 @@ export const mapPart = (
         error: part.tool?.error,
         time: { start: part.tool?.startedAt, end: part.tool?.endedAt },
         metadata,
+        ...(patchLines ? { patchLines } : {}),
         ...(deferredBody ? { deferredBody: true } : {}),
       },
     };
@@ -142,7 +140,7 @@ export const piMessageToRecord = (message: PiProjectedMessage, sessionId: string
     }
   }
   const isCompletedAssistant = message.role === 'assistant' && !message.streaming;
-  const finish = isCompletedAssistant ? (message.error ? 'error' : 'stop') : undefined;
+  const finish = isCompletedAssistant ? (message.error && message.error.code !== 'TURN_STOPPED' ? 'error' : 'stop') : undefined;
   const info: Message = {
     id: message.id,
     sessionID: sessionId,

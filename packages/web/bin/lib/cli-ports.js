@@ -1,13 +1,8 @@
 import net from 'net';
-import { DEFAULT_PORT } from './cli-args.js';
 import { fetchSystemInfoFromPort } from './cli-http.js';
 
-async function isPortAvailable(port, host) {
-  if (!Number.isFinite(port) || port <= 0) {
-    return false;
-  }
-
-  return await new Promise((resolve) => {
+function isPortAvailable(port, host) {
+  return new Promise((resolve) => {
     const server = net.createServer();
     server.unref();
     server.on('error', () => resolve(false));
@@ -17,35 +12,13 @@ async function isPortAvailable(port, host) {
   });
 }
 
-async function resolveAvailablePort(desiredPort, explicitPort = false, onNotice) {
-  const startPort = Number.isFinite(desiredPort) ? Math.trunc(desiredPort) : DEFAULT_PORT;
-  if (explicitPort) {
-    return startPort;
-  }
-  if (await isPortAvailable(startPort)) {
-    return startPort;
-  }
-
-  const occupant = await fetchSystemInfoFromPort(startPort);
-  let message;
-  if (occupant?.runtime === 'desktop') {
-    message = `Port ${startPort} is used by PiChamber Desktop; using a free port`;
-  } else if (occupant?.runtime) {
-    message = `Port ${startPort} is used by an existing PiChamber instance; using a free port`;
-  } else {
-    message = `Port ${startPort} in use; using a free port`;
-  }
-  if (typeof onNotice === 'function' && message) {
-    onNotice({
-      level: 'warning',
-      code: 'PORT_REASSIGNED',
-      message,
-    });
-  } else if (message) {
-    console.warn(message);
-  }
+/** The port when it is free, or 0, for any free one, after saying what uses it. */
+async function resolveAvailablePort(port, notify) {
+  if (await isPortAvailable(port)) return port;
+  const occupant = await fetchSystemInfoFromPort(port);
+  const used = !occupant ? 'in use' : `is used by ${occupant.runtime === 'desktop' ? 'PiChamber Desktop' : 'an existing PiChamber instance'}`;
+  notify({ level: 'warning', code: 'PORT_REASSIGNED', message: `Port ${port} ${used}; using a free port` });
   return 0;
 }
-
 
 export { isPortAvailable, resolveAvailablePort };

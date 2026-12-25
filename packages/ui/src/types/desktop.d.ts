@@ -1,5 +1,3 @@
-import type { DesktopBootOutcome } from '@/lib/desktopBoot';
-
 declare global {
   interface Window {
     __PICHAMBER_HOME__?: string;
@@ -7,7 +5,8 @@ declare global {
     __PICHAMBER_LOCAL_ORIGIN__?: string;
     __PICHAMBER_ELECTRON__?: { runtime?: string; arch?: string; trayEnabled?: boolean };
     __PICHAMBER_PLATFORM__?: string;
-    __PICHAMBER_DESKTOP_BOOT_OUTCOME__?: DesktopBootOutcome;
+    /** Which server the desktop app started this window for. */
+    __PICHAMBER_DESKTOP_BOOT_OUTCOME__?: { target: 'local' | 'remote' | null };
   }
 
   interface WebviewElement extends HTMLElement {

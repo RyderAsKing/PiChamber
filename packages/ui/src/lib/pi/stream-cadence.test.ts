@@ -1,174 +1,79 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
 
 import type { PiSessionEvent } from './protocol';
-import { foldConsecutiveStreamDeltas, PiStreamCadence } from './stream-cadence';
+import { PiStreamCadence } from './stream-cadence';
 
-const delta = (
-  sequence: number,
-  text: string,
-  sessionId = 'sess-1',
-  contentIndex = 0,
-): PiSessionEvent => ({
-  protocolVersion: 1,
-  kind: 'event',
-  name: 'assistant.message.delta',
-  sequence,
-  sessionId,
-  directory: '/work',
-  payload: { messageId: 'm1', contentIndex, delta: text },
+// Text and tool output reach React once per frame, in as few events as
+// possible; everything else at once, after what was waiting.
+
+const real = { raf: globalThis.requestAnimationFrame, cancel: globalThis.cancelAnimationFrame };
+let frames: Map<number, FrameRequestCallback>;
+let published: Array<Array<[string, number, unknown]>>;
+let cadence: PiStreamCadence;
+let sequence: number;
+
+beforeEach(() => {
+  frames = new Map();
+  published = [];
+  sequence = 0;
+  globalThis.requestAnimationFrame = (callback) => frames.set(frames.size + 1, callback).size;
+  globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
+  cadence = new PiStreamCadence((events) => published.push(events.map((event) => {
+    const payload = event.payload as { delta?: string; output?: string };
+    return [event.name, event.sequence, payload.delta ?? payload.output];
+  })));
+});
+afterEach(() => {
+  globalThis.requestAnimationFrame = real.raf;
+  globalThis.cancelAnimationFrame = real.cancel;
 });
 
-const toolUpdate = (sequence: number): PiSessionEvent => ({
-  protocolVersion: 1,
-  kind: 'event',
-  name: 'session.tool.update',
-  sequence,
-  sessionId: 'sess-1',
-  directory: '/work',
-  payload: {
-    toolCallId: 't1',
-    partId: 'p-tool',
-    messageId: 'm1',
-    name: 'bash',
-    state: 'running',
-    output: `chunk-${sequence}`,
-  },
+const push = (name: string, payload: Record<string, unknown>, sessionId = 's1') => cadence.push({
+  protocolVersion: 1, kind: 'event', name, sequence: sequence += 1, sessionId, directory: '/work', payload: { messageId: 'm1', ...payload },
+} as unknown as PiSessionEvent);
+const text = (delta: string, contentIndex = 0, sessionId?: string) => push('assistant.message.delta', { contentIndex, delta }, sessionId);
+const output = (value: string, toolCallId = 't1') => push('session.tool.update', { toolCallId, partId: toolCallId, output: value });
+const nextFrame = () => { for (const [id, callback] of [...frames]) { frames.delete(id); callback(0); } };
+
+test('one frame carries the pieces of a text as one, and only a tool\'s newest output', () => {
+  text('10');
+  text('00');
+  output('one');
+  output('one two');
+  expect(published).toEqual([]);
+  expect(frames.size).toBe(1);
+  nextFrame();
+  expect(published).toEqual([[['assistant.message.delta', 2, '1000'], ['session.tool.update', 4, 'one two']]]);
+  text('next');
+  nextFrame();
+  expect(published[1]).toEqual([['assistant.message.delta', 5, 'next']]);
 });
 
-const ended = (sequence: number): PiSessionEvent => ({
-  protocolVersion: 1,
-  kind: 'event',
-  name: 'assistant.message.end',
-  sequence,
-  sessionId: 'sess-1',
-  directory: '/work',
-  payload: { messageId: 'm1', text: 'ab' },
+test('pieces of different texts, tools, or sessions stay apart, in order', () => {
+  text('a');
+  text('b', 1);
+  text('c', 1, 's2');
+  push('assistant.thinking.delta', { contentIndex: 1, delta: 'd' }, 's2');
+  output('one');
+  output('two', 't2');
+  nextFrame();
+  expect(published[0].map(([, , value]) => value)).toEqual(['a', 'b', 'c', 'd', 'one', 'two']);
 });
 
-describe('foldConsecutiveStreamDeltas', () => {
-  test('concatenates adjacent same-part deltas and keeps the later sequence', () => {
-    const folded = foldConsecutiveStreamDeltas([delta(1, 'a'), delta(2, 'b'), delta(3, 'c')]);
-    expect(folded).toHaveLength(1);
-    expect(folded[0]?.sequence).toBe(3);
-    expect(folded[0]?.name === 'assistant.message.delta' && folded[0].payload.delta).toBe('abc');
-  });
-
-  test('folds cumulative snapshots without stuttering', () => {
-    const folded = foldConsecutiveStreamDeltas([
-      delta(1, 'Let'),
-      delta(2, 'Let me look'),
-      delta(3, 'Let me look at the tests'),
-    ]);
-    expect(folded).toHaveLength(1);
-    expect(folded[0]?.name === 'assistant.message.delta' && folded[0].payload.delta).toBe(
-      'Let me look at the tests',
-    );
-  });
-
-  test('does not fold different content indexes or sessions', () => {
-    const folded = foldConsecutiveStreamDeltas([
-      delta(1, 'a', 'sess-1', 0),
-      delta(2, 'b', 'sess-1', 1),
-      delta(3, 'c', 'sess-2', 0),
-    ]);
-    expect(folded).toHaveLength(3);
-  });
+test('any other event goes out at once, behind the text that waited', () => {
+  text('a');
+  push('assistant.message.end', { delta: 'end' });
+  expect(published.map((events) => events.map(([, , value]) => value))).toEqual([['a', 'end']]);
+  nextFrame();
+  expect(published).toHaveLength(1);
 });
 
-describe('PiStreamCadence', () => {
-  test('publishes folded deltas on the scheduled frame', () => {
-    const frames: Array<readonly PiSessionEvent[]> = [];
-    const pending: FrameRequestCallback[] = [];
-    const previousRaf = globalThis.requestAnimationFrame;
-    const previousCancel = globalThis.cancelAnimationFrame;
-    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      pending.push(callback);
-      return pending.length;
-    }) as typeof requestAnimationFrame;
-    globalThis.cancelAnimationFrame = ((id: number) => {
-      pending[id - 1] = () => undefined;
-    }) as typeof cancelAnimationFrame;
-
-    const cadence = new PiStreamCadence((events) => frames.push(events));
-    cadence.push(delta(1, 'a'));
-    cadence.push(delta(2, 'b'));
-    expect(frames).toEqual([]);
-    pending[0]?.(0);
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.[0]?.name === 'assistant.message.delta' && frames[0][0].payload.delta).toBe('ab');
-
-    cadence.dispose();
-    globalThis.requestAnimationFrame = previousRaf;
-    globalThis.cancelAnimationFrame = previousCancel;
-  });
-
-  test('flushes pending deltas before a boundary event and keeps order', () => {
-    const frames: Array<readonly PiSessionEvent[]> = [];
-    const pending: FrameRequestCallback[] = [];
-    const previousRaf = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      pending.push(callback);
-      return pending.length;
-    }) as typeof requestAnimationFrame;
-
-    const cadence = new PiStreamCadence((events) => frames.push(events));
-    cadence.push(delta(1, 'a'));
-    cadence.push(ended(2));
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.map((event) => event.name)).toEqual([
-      'assistant.message.delta',
-      'assistant.message.end',
-    ]);
-    expect(frames[0]?.[0]?.name === 'assistant.message.delta' && frames[0][0].payload.delta).toBe('a');
-
-    cadence.dispose();
-    globalThis.requestAnimationFrame = previousRaf;
-  });
-
-  test('dispose flushes pending deltas instead of dropping them', () => {
-    const frames: Array<readonly PiSessionEvent[]> = [];
-    const previousRaf = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      void callback;
-      return 1;
-    }) as typeof requestAnimationFrame;
-
-    const cadence = new PiStreamCadence((events) => frames.push(events));
-    cadence.push(delta(1, 'a'));
-    cadence.dispose();
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.[0]?.name === 'assistant.message.delta' && frames[0][0].payload.delta).toBe('a');
-
-    globalThis.requestAnimationFrame = previousRaf;
-  });
-
-  test('holds live tool updates until the scheduled frame', () => {
-    const frames: Array<readonly PiSessionEvent[]> = [];
-    const pending: FrameRequestCallback[] = [];
-    const previousRaf = globalThis.requestAnimationFrame;
-    const previousCancel = globalThis.cancelAnimationFrame;
-    globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      pending.push(callback);
-      return pending.length;
-    }) as typeof requestAnimationFrame;
-    globalThis.cancelAnimationFrame = ((id: number) => {
-      pending[id - 1] = () => undefined;
-    }) as typeof cancelAnimationFrame;
-
-    const cadence = new PiStreamCadence((events) => frames.push(events));
-    cadence.push(toolUpdate(1));
-    cadence.push(toolUpdate(2));
-    expect(frames).toEqual([]);
-    pending[0]?.(0);
-    expect(frames).toHaveLength(1);
-    expect(frames[0]).toHaveLength(1);
-    expect(frames[0]?.[0]?.sequence).toBe(2);
-    expect(
-      frames[0]?.[0]?.name === 'session.tool.update' && frames[0][0].payload.output,
-    ).toBe('chunk-2');
-
-    cadence.dispose();
-    globalThis.requestAnimationFrame = previousRaf;
-    globalThis.cancelAnimationFrame = previousCancel;
-  });
+test('what waits can be published early or dropped, once', () => {
+  text('a');
+  cadence.flush();
+  cadence.flush();
+  text('b');
+  cadence.drop();
+  nextFrame();
+  expect(published).toEqual([[['assistant.message.delta', 1, 'a']]]);
 });

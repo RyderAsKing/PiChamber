@@ -10,7 +10,8 @@ export interface ComposerDictationController extends DictationController {
   available: boolean;
 }
 
-export function useComposerDictation(): ComposerDictationController {
+/** `onFull` runs when a recording has reached its longest; finishing it then keeps every word. */
+export function useComposerDictation(onFull: () => void): ComposerDictationController {
   const [state, setState] = React.useState<DictationState>('idle');
   const [error, setError] = React.useState<string | null>(null);
   const [available, setAvailable] = React.useState(false);
@@ -20,6 +21,8 @@ export function useComposerDictation(): ComposerDictationController {
   const providerConfigIdRef = React.useRef('local');
   const startedAtRef = React.useRef(0);
   const generationRef = React.useRef(0);
+  const onFullRef = React.useRef(onFull);
+  React.useEffect(() => { onFullRef.current = onFull; });
 
   const refreshAvailability = React.useCallback(async () => {
     // Shared runtime-scoped memo: every ChatInput mount reuses one status
@@ -69,6 +72,7 @@ export function useComposerDictation(): ComposerDictationController {
       providerConfigIdRef.current,
       (nextState) => { if (generationRef.current === generation) setState(nextState); },
       (nextError) => { if (generationRef.current === generation) stopCaptureAfterError(nextError); },
+      () => { if (generationRef.current === generation) onFullRef.current(); },
     );
     const capture = new DictationAudioCapture({
       onChunk: (chunk) => client.append(chunk),

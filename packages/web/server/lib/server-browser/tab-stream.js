@@ -75,7 +75,6 @@ export const createTabStream = ({ viewport }) => {
     const wait = Math.max(0, interval - (Date.now() - lastChromeAck));
     clearTimeout(ackTimer);
     ackTimer = setTimeout(() => {
-      ackTimer = null;
       lastChromeAck = Date.now();
       void current?.('Page.screencastFrameAck', { sessionId: frameSessionId }).catch(() => {});
     }, wait);
@@ -114,9 +113,12 @@ export const createTabStream = ({ viewport }) => {
     void restartScreencast();
   };
 
-  const resetScrolling = () => {
+  /** Drops what belongs to a screencast that ended. */
+  const reset = () => {
+    screencasting = false;
+    latest = null;
+    clearTimeout(ackTimer);
     clearTimeout(settleTimer);
-    settleTimer = null;
     scrolling = false;
     recentFrames = [];
   };
@@ -124,7 +126,6 @@ export const createTabStream = ({ viewport }) => {
   const settleLater = (wait) => {
     clearTimeout(settleTimer);
     settleTimer = setTimeout(() => {
-      settleTimer = null;
       if (!scrolling) return;
       const quiet = Date.now() - scrolledAt;
       if (quiet >= SCROLL_SETTLE_MS) setScrolling(false);
@@ -144,31 +145,15 @@ export const createTabStream = ({ viewport }) => {
 
   const stop = async () => {
     if (!screencasting) return;
-    screencasting = false;
-    latest = null;
-    clearTimeout(ackTimer);
-    ackTimer = null;
-    resetScrolling();
+    reset();
     await send?.('Page.stopScreencast').catch(() => {});
   };
-
-  const header = (metadata = {}) => ({
-    seq: ++frameSeq,
-    width: metadata.deviceWidth,
-    height: metadata.deviceHeight,
-    offsetTop: metadata.offsetTop || 0,
-    pageScaleFactor: metadata.pageScaleFactor || 1,
-  });
 
   return {
     /** Uses a (new) page session; the screencast restarts on it. */
     async bind(nextSend) {
-      clearTimeout(ackTimer);
-      ackTimer = null;
-      resetScrolling();
+      reset();
       send = nextSend;
-      screencasting = false;
-      latest = null;
       await start();
     },
 
@@ -177,9 +162,10 @@ export const createTabStream = ({ viewport }) => {
       if (viewers.size === 0) return;
       noteFrameForScrolling();
       const jpeg = Buffer.from(params.data, 'base64');
-      const frameHeader = header(params.metadata);
-      const frame = encodeFrame(frameHeader, jpeg);
-      latest = { frame, jpeg, width: frameHeader.width, height: frameHeader.height };
+      const { deviceWidth: width, deviceHeight: height, offsetTop = 0, pageScaleFactor = 1 } = params.metadata;
+      frameSeq += 1;
+      const frame = encodeFrame({ seq: frameSeq, width, height, offsetTop, pageScaleFactor }, jpeg);
+      latest = { frame, jpeg, width, height };
       for (const viewer of viewers) deliver(viewer, frame);
     },
 
@@ -207,9 +193,7 @@ export const createTabStream = ({ viewport }) => {
     },
 
     /** The newest frame's JPEG and its CSS size, or null before the first. */
-    still() {
-      return latest ? { jpeg: latest.jpeg, width: latest.width, height: latest.height } : null;
-    },
+    still: () => latest,
 
     removeViewer(viewer) {
       viewers.delete(viewer);
@@ -218,12 +202,9 @@ export const createTabStream = ({ viewport }) => {
 
     ack(viewer) {
       viewer.inflight = Math.max(0, viewer.inflight - 1);
-      if (viewer.pendingFrame && viewer.inflight < VIEWER_MAX_INFLIGHT_FRAMES) {
-        const frame = viewer.pendingFrame;
-        viewer.pendingFrame = null;
-        viewer.inflight += 1;
-        viewer.sendFrame(frame);
-      }
+      const frame = viewer.pendingFrame;
+      viewer.pendingFrame = null;
+      if (frame) deliver(viewer, frame);
     },
 
     /** Retries a screencast that failed to start. */
@@ -242,9 +223,7 @@ export const createTabStream = ({ viewport }) => {
     },
 
     close() {
-      clearTimeout(ackTimer);
-      ackTimer = null;
-      resetScrolling();
+      reset();
       viewers.clear();
       send = null;
     },

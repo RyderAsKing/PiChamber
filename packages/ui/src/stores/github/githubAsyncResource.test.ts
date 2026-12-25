@@ -3,14 +3,15 @@ import { describe, expect, test } from 'bun:test';
 import { createKeyedAsyncResource } from './githubAsyncResource';
 
 describe('githubAsyncResource', () => {
-  test('notifies onSettle when a background revalidation of cached data settles', async () => {
+  test('notifies the subscribers when a background revalidation of cached data settles', async () => {
     // Regression: ensure() on a cached entry resolves immediately and flips
     // isLoading in the background; without a settle notification the view
     // kept rendering isLoading forever (Closed -> Open loads forever).
-    const settled: string[] = [];
-    const resource = createKeyedAsyncResource<string[]>({ onSettle: (key) => settled.push(key) });
+    const resource = createKeyedAsyncResource<string[]>();
+    const seen: Array<boolean | undefined> = [];
+    resource.subscribe('open', () => seen.push(resource.getEntry('open')?.isLoading));
     await resource.refresh('open', async () => []);
-    expect(settled).toEqual(['open']);
+    expect(seen).toEqual([true, false]);
 
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -21,12 +22,12 @@ describe('githubAsyncResource', () => {
     // Last-known data is served synchronously while the fresh read runs behind it.
     expect(cached.data).toEqual([]);
     expect(resource.getEntry('open')?.isLoading).toBe(true);
-    expect(settled).toEqual(['open']);
+    expect(seen).toEqual([true, false, true]);
 
     release();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(resource.getEntry('open')?.isLoading).toBe(false);
-    expect(settled).toEqual(['open', 'open']);
+    expect(seen).toEqual([true, false, true, false]);
   });
 
   test('coalesces in-flight loads for the same key', async () => {
@@ -51,9 +52,9 @@ describe('githubAsyncResource', () => {
       const value = await slowGate;
       return value;
     });
-    // Invalidate bumps the generation while the slow load is in flight;
-    // the replacement load wins the race.
-    await resource.invalidate('k');
+    // The entry is removed while the slow load is in flight; the replacement
+    // load wins the race.
+    resource.remove('k');
     const fast = await resource.refresh('k', async () => 'new');
     expect(fast.data).toBe('new');
     releaseSlow('old');

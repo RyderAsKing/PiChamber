@@ -72,11 +72,11 @@ mock.module('@/apps/pi-session-store', () => ({
       directory: '/work',
       reducer: { bySession: new Map([...sessionControls].map(([id, controls]) => [id, { extensionControls: controls }])) },
     }),
+    subscribeDraftEvents: (listener: DraftListener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   }),
-  subscribeDraftEvents: (listener: DraftListener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  },
 }));
 mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => 'runtime-1' }));
 mock.module('@/lib/pi/tab-client-id', () => ({ getTabClientId: () => 'tab-1' }));
@@ -87,8 +87,7 @@ interface FakeConfig {
   currentModelId: string;
   currentVariant: string | undefined;
   providers: Array<{ id: string; models: Array<{ id: string }> }>;
-  setProvider: (id: string) => void;
-  setModel: (id: string) => void;
+  selectModel: (providerId: string, modelId: string) => void;
   setCurrentVariant: (variant: string | undefined) => void;
   getCurrentModelVariants: () => string[];
 }
@@ -99,16 +98,26 @@ const useFakeConfig = create<FakeConfig>((set, get) => ({
   currentModelId: 'm1',
   currentVariant: 'low',
   providers: [{ id: 'p', models: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] }],
-  setProvider: (id) => set({ currentProviderId: id }),
-  setModel: (id) => set({ currentModelId: id }),
+  selectModel: (currentProviderId, currentModelId) => set({ currentProviderId, currentModelId }),
   setCurrentVariant: (variant) => set({ currentVariant: variant }),
   getCurrentModelVariants: () => VARIANTS[get().currentModelId] ?? [],
 }));
 mock.module('@/stores/useConfigStore', () => ({ useConfigStore: useFakeConfig }));
 
+const useFakeSessionUi = create(() => ({
+  newSessionDraft: { open: false, id: '', directoryOverride: null as string | null },
+  currentSessionId: null as string | null,
+  sendingNewSessionDraftId: null as string | null,
+}));
+mock.module('@/sync/session-ui-store', () => ({ useSessionUIStore: useFakeSessionUi }));
+mock.module('@/sync/pi-session-context', () => ({
+  usePiSessionSnapshot: (select: (state: unknown) => unknown) => select({ directory: '/work' }),
+}));
+
+const { mountHook } = await import('@/test-kit/page');
+const { useDraftRuntime } = await import('./useDraftRuntime');
 const runtime = await import('./draftRuntime');
 const {
-  applyControlEvent,
   applyDraftControlPicks,
   consumeDraftRuntime,
   draftRuntimeTargetOf,
@@ -116,10 +125,12 @@ const {
   pickDraftControl,
   releaseDraftRuntime,
   resetDraftRuntimeForTests,
-  useDraftRuntimeStore,
 } = runtime;
+const { useDraftRuntimeStore } = await import('./draftRuntimeState');
 
 const entry = () => useDraftRuntimeStore.getState().entry;
+/** The clicks the composer still draws. */
+const drawn = () => Object.fromEntries(Object.entries(useDraftRuntimeStore.getState().picks?.values ?? {}).filter(([, pick]) => !pick.settled));
 const target = { draftId: 'draft-1', directory: '/work' };
 const event = (name: string, payload: unknown, sessionId = 'pi-draft'): PiSessionEvent => ({
   protocolVersion: 1,
@@ -158,30 +169,18 @@ beforeEach(() => {
 });
 
 describe('draftRuntimeTargetOf', () => {
-  const draft = { open: true, id: 'draft-1', directoryOverride: null, parentID: null };
+  const draft = { open: true, id: 'draft-1', directoryOverride: null };
 
   test('starts one for an open draft in its folder or the current one', () => {
     expect(draftRuntimeTargetOf(draft, '/work')).toEqual({ draftId: 'draft-1', directory: '/work' });
     expect(draftRuntimeTargetOf({ ...draft, directoryOverride: '/other' }, '/work')).toEqual({ draftId: 'draft-1', directory: '/other' });
   });
 
-  test('none for a closed draft, a fork, or a worktree or branch still to make', () => {
+  test('none for a closed draft or a worktree or branch still to make', () => {
     expect(draftRuntimeTargetOf({ ...draft, open: false }, '/work')).toBeNull();
-    expect(draftRuntimeTargetOf({ ...draft, parentID: 'parent' }, '/work')).toBeNull();
     expect(draftRuntimeTargetOf({ ...draft, worktreeIntent: {} as never }, '/work')).toBeNull();
     expect(draftRuntimeTargetOf({ ...draft, branchIntent: {} as never }, '/work')).toBeNull();
     expect(draftRuntimeTargetOf(draft, null)).toBeNull();
-  });
-});
-
-describe('applyControlEvent', () => {
-  test('replaces in place, adds at the end, and removes', () => {
-    const plan: PiComposerControl = { id: 'plan', kind: 'toggle', label: 'Plan', value: false, command: 'plan' };
-    const start = [mode('economy'), plan];
-    expect(applyControlEvent(start, { control: mode('balance') })).toEqual([mode('balance'), plan]);
-    const extra: PiComposerControl = { id: 'run', kind: 'action', label: 'Run', command: 'go' };
-    expect(applyControlEvent(start, { control: extra })).toEqual([...start, extra]);
-    expect(applyControlEvent(start, { id: 'mode', removed: true })).toEqual([plan]);
   });
 });
 
@@ -247,6 +246,10 @@ describe('draft runtime', () => {
     expect(entry()?.controls).toEqual([mode('balance')]);
     emit(event('extension.control', { control: mode('economy') }, 'someone-else'));
     expect(entry()?.controls).toEqual([mode('balance')]);
+    const plan: PiComposerControl = { id: 'plan', kind: 'toggle', label: 'Plan', value: false, command: 'plan' };
+    emit(event('extension.control', { control: plan }));
+    expect(entry()?.controls).toEqual([mode('balance'), plan]);
+    emit(event('extension.control', { id: 'plan', removed: true }));
     emit(event('session.deleted', {}));
     expect(entry()).toMatchObject({ status: 'expired', sessionId: null, controls: [mode('balance')] });
 
@@ -275,16 +278,16 @@ describe('draft runtime', () => {
     await settle();
     pickDraftControl('draft-1', mode('economy'), 'balance');
     expect(calls.some(([name]) => name === 'run')).toBe(false);
-    expect(useDraftRuntimeStore.getState().picks?.values.mode).toEqual({ value: 'balance' });
+    expect(drawn().mode).toEqual({ value: 'balance' });
 
     pending.resolve(detail('pi-draft'));
     await started;
     expect(calls.find(([name]) => name === 'run')).toEqual(['run', { sessionId: 'pi-draft', id: 'mode', value: 'balance', clientId: 'tab-1' }]);
     // The draft's folder routes it: nothing is on disk for the server to read.
     expect(runDirectories).toEqual(['/work']);
-    expect(typeof useDraftRuntimeStore.getState().picks?.values.mode?.sentAt).toBe('number');
+    expect(typeof drawn().mode?.sentAt).toBe('number');
     emit(event('extension.control', { control: mode('balance') }));
-    expect(useDraftRuntimeStore.getState().picks).toBeNull();
+    expect(drawn()).toEqual({});
   });
 
   test('clicking back to the value the draft session reported asks for nothing', async () => {
@@ -294,14 +297,14 @@ describe('draft runtime', () => {
     // Settled by the extension's report, then back again.
     emit(event('extension.control', { control: mode('balance') }));
     pickDraftControl('draft-1', mode('balance'), 'economy');
-    expect(useDraftRuntimeStore.getState().picks?.values.mode?.value).toBe('economy');
+    expect(drawn().mode?.value).toBe('economy');
   });
 
   test('a click on a remembered value is kept: it is no proof of the session\'s', async () => {
     // Before the draft session reported, the composer shows a remembered
     // "economy"; choosing it must still reach the new session.
     pickDraftControl('draft-1', mode('economy'), 'economy');
-    expect(useDraftRuntimeStore.getState().picks?.values.mode).toEqual({ value: 'economy' });
+    expect(drawn().mode).toEqual({ value: 'economy' });
     sessionControls.set('pi-created', new Map([['mode', mode('balance')]]));
     await applyDraftControlPicks('draft-1', 'pi-created');
     expect(calls).toEqual([['run', { sessionId: 'pi-created', id: 'mode', value: 'economy', clientId: 'tab-1' }]]);
@@ -309,7 +312,7 @@ describe('draft runtime', () => {
 
   test('an action waits for nothing: it needs a ready draft session', () => {
     pickDraftControl('draft-1', { id: 'go', kind: 'action', label: 'Go', command: 'go' }, undefined);
-    expect(useDraftRuntimeStore.getState().picks).toBeNull();
+    expect(drawn()).toEqual({});
   });
 
   test('a send adopts it only when it is ready in the same folder', async () => {
@@ -327,7 +330,7 @@ describe('draft runtime', () => {
     pickDraftControl('draft-1', mode('economy'), 'balance');
     await applyDraftControlPicks('draft-1', 'pi-created');
     expect(calls).toEqual([['run', { sessionId: 'pi-created', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
-    expect(useDraftRuntimeStore.getState().picks).toBeNull();
+    expect(drawn()).toEqual({});
 
     pickDraftControl('draft-1', mode('economy'), 'balance');
     runImpl = async () => {
@@ -364,11 +367,11 @@ describe('draft runtime', () => {
 
   test('a model picked in the draft reaches its runtime', async () => {
     await ensureDraftRuntime(target);
-    useFakeConfig.getState().setModel('m2');
+    useFakeConfig.getState().selectModel('p', 'm2');
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(calls.at(-1)).toEqual(['model', { sessionId: 'pi-draft', model: { providerId: 'p', modelId: 'm2' } }]);
     // Its echo changes nothing.
-    useFakeConfig.getState().setModel('m1');
+    useFakeConfig.getState().selectModel('p', 'm1');
     emit(event('session.model', { model: { providerId: 'p', modelId: 'm2' } }));
     expect(useFakeConfig.getState().currentModelId).toBe('m1');
   });
@@ -378,7 +381,7 @@ describe('draft runtime', () => {
     pickDraftControl('draft-1', mode('economy'), 'balance');
     await settle();
     emit(event('extension.control', { control: mode('balance') }));
-    expect(useDraftRuntimeStore.getState().picks).toBeNull();
+    expect(drawn()).toEqual({});
     emit(event('session.deleted', {}));
     calls.length = 0;
     createImpl = async () => detail('pi-draft-2');
@@ -410,7 +413,7 @@ describe('draft runtime', () => {
     await settle();
     await settle();
     expect(toasts).toEqual(['Could not change Mode']);
-    expect(useDraftRuntimeStore.getState().picks).toBeNull();
+    expect(drawn()).toEqual({});
     consumeDraftRuntime('draft-1', '/work');
     calls.length = 0;
     runImpl = async () => ({ ran: true });
@@ -434,7 +437,7 @@ describe('draft runtime', () => {
     first.resolve({ ran: true });
     await settle();
     expect(entry()).toMatchObject({ status: 'failed', sessionId: null, turnStarted: true });
-    expect(useDraftRuntimeStore.getState().picks).toBeNull();
+    expect(drawn()).toEqual({});
     expect(calls.filter(([name]) => name === 'discard')).toEqual([]);
 
     // Neither the window coming back nor a click starts another draft session.
@@ -503,7 +506,7 @@ describe('draft runtime', () => {
       if (gone-- > 0) throw Object.assign(new Error('gone'), { code: 'INVALID_SESSION' });
     };
     createImpl = async () => detail('pi-draft-2');
-    useFakeConfig.getState().setModel('m2');
+    useFakeConfig.getState().selectModel('p', 'm2');
     await new Promise((resolve) => setTimeout(resolve, 350));
     await settle();
     expect(entry()).toMatchObject({ status: 'ready', sessionId: 'pi-draft-2' });
@@ -513,7 +516,7 @@ describe('draft runtime', () => {
     modelImpl = async () => {
       throw Object.assign(new Error('gone'), { code: 'INVALID_SESSION' });
     };
-    useFakeConfig.getState().setModel('m1');
+    useFakeConfig.getState().selectModel('p', 'm1');
     await new Promise((resolve) => setTimeout(resolve, 350));
     await settle();
     expect(entry()).toMatchObject({ status: 'failed', sessionId: null });
@@ -555,9 +558,9 @@ describe('draft runtime', () => {
       await settle();
       expect(timers).toHaveLength(2);
       timers[0]();
-      expect(useDraftRuntimeStore.getState().picks?.values.mode?.value).toBe('economy');
+      expect(drawn().mode?.value).toBe('economy');
       timers[1]();
-      expect(useDraftRuntimeStore.getState().picks).toBeNull();
+      expect(drawn()).toEqual({});
     } finally {
       globalThis.setTimeout = realSetTimeout;
     }
@@ -579,6 +582,25 @@ describe('draft runtime', () => {
     emit(event('extension.control', { control: mode('balance') }));
     await waiting;
     expect(settled).toBe(true);
+  });
+
+  test('a click still waiting when the send closes the draft runs on the adopted session', async () => {
+    const plan: PiComposerControl = { id: 'plan', kind: 'toggle', label: 'Plan', value: false, command: 'plan' };
+    createImpl = async () => detail('pi-draft', [mode('economy'), plan]);
+    useFakeSessionUi.setState({ newSessionDraft: { open: true, id: 'draft-1', directoryOverride: null } });
+    const composer = await mountHook(useDraftRuntime, undefined);
+    expect(entry()?.status).toBe('ready');
+    await composer.unmount();
+    const running = deferred<{ ran: boolean }>();
+    runImpl = () => running.promise;
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    pickDraftControl('draft-1', plan, true);
+    const adopted = consumeDraftRuntime('draft-1', '/work');
+    useFakeSessionUi.setState({ newSessionDraft: { open: false, id: '', directoryOverride: null }, currentSessionId: 'pi-draft' });
+    calls.length = 0;
+    runImpl = async () => ({ ran: true });
+    await applyDraftControlPicks('draft-1', 'pi-draft', adopted?.sessionId);
+    expect(calls).toEqual([['run', { sessionId: 'pi-draft', id: 'plan', value: true, clientId: 'tab-1' }]]);
   });
 
   test('a click that did not run on the created session and is still not set is reported', async () => {
@@ -604,7 +626,7 @@ describe('draft runtime', () => {
     // A model the user picks clears it.
     await ensureDraftRuntime({ draftId: 'draft-2', directory: '/work' });
     emit(event('session.model', { model: { providerId: 'ext', modelId: 'secret' } }));
-    useFakeConfig.getState().setModel('m2');
+    useFakeConfig.getState().selectModel('p', 'm2');
     expect(entry()?.modelUnlisted).toBe(false);
   });
 

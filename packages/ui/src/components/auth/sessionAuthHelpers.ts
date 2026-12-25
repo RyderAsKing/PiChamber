@@ -3,22 +3,28 @@ import { resolveDesktopHostIdentity } from '@/lib/desktopCurrentHost';
 import { desktopHostsGet, desktopHostsSet, normalizeHostUrl } from '@/lib/desktopHosts';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl, getRuntimeKey, switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { runtimeIdentityMatches, type RuntimeIdentity } from './sessionAuthGateState';
 
-export const STATUS_CHECK_ENDPOINT = '/auth/session';
+export type GateState = 'pending' | 'authenticated' | 'locked' | 'error' | 'rate-limited';
+
+type RuntimeIdentity = {
+  apiBaseUrl: string;
+  runtimeKey: string;
+};
+
+const STATUS_CHECK_ENDPOINT = '/auth/session';
 export const TRANSIENT_RETRY_MAX_ATTEMPTS = 4;
 export const TRANSIENT_RETRY_BASE_DELAY_MS = 1_500;
 export const TRUST_DEVICE_STORAGE_KEY = 'pichamber.uiAuth.trustDevice';
-export const LOCAL_DESKTOP_CLIENT_KIND = 'desktop-local';
-export const LOCAL_DESKTOP_CLIENT_DEDUPE_KEY = 'desktop-local';
+const LOCAL_DESKTOP_CLIENT_KIND = 'desktop-local';
+const LOCAL_DESKTOP_CLIENT_DEDUPE_KEY = 'desktop-local';
 
-export const readLocalOrigin = (): string => {
+const readLocalOrigin = (): string => {
   if (typeof window === 'undefined') return '';
   const injected = (window as typeof window & { __PICHAMBER_LOCAL_ORIGIN__?: string }).__PICHAMBER_LOCAL_ORIGIN__;
   return typeof injected === 'string' ? injected.trim() : '';
 };
 
-export const sameOrigin = (left: string, right: string): boolean => {
+const sameOrigin = (left: string, right: string): boolean => {
   const normalizedLeft = normalizeHostUrl(left);
   const normalizedRight = normalizeHostUrl(right);
   if (!normalizedLeft || !normalizedRight) return false;
@@ -33,12 +39,12 @@ export const shouldIssueDesktopClientToken = (): boolean => {
   return isDesktopShell();
 };
 
-export const isLoopbackHostname = (hostname: string): boolean => {
+const isLoopbackHostname = (hostname: string): boolean => {
   const clean = hostname.replace(/^\[|\]$/g, '');
   return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
 };
 
-export const isLocalDesktopRuntime = (): boolean => {
+const isLocalDesktopRuntime = (): boolean => {
   if (!isDesktopShell()) return false;
   const localOrigin = readLocalOrigin();
   if (!localOrigin) return false;
@@ -143,10 +149,10 @@ export const captureRuntimeIdentity = (): RuntimeIdentity => ({
 });
 
 export const isRuntimeIdentityActive = (identity: RuntimeIdentity): boolean => {
-  return runtimeIdentityMatches(identity, captureRuntimeIdentity());
+  return identity.apiBaseUrl === getRuntimeApiBaseUrl() && identity.runtimeKey === getRuntimeKey();
 };
 
-export type DesktopPasswordLoginResult = {
+type DesktopPasswordLoginResult = {
   token: string;
   status?: number;
 };
@@ -177,7 +183,7 @@ export const issueDesktopClientTokenViaShell = async (
   };
 };
 
-export const persistDesktopClientToken = async (runtime: RuntimeIdentity, clientToken: string): Promise<boolean> => {
+const persistDesktopClientToken = async (runtime: RuntimeIdentity, clientToken: string): Promise<boolean> => {
   if (!isDesktopShell() || !clientToken || !isRuntimeIdentityActive(runtime)) return false;
   const cfg = await desktopHostsGet().catch(() => null);
   if (!cfg || !isRuntimeIdentityActive(runtime)) return false;

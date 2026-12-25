@@ -1,11 +1,5 @@
 import { streamPerfCount } from '@/stores/utils/streamDebug';
 
-// Shared row geometry: the gutter edge matches the zone-header band padding
-// (px-1.5 = 6px), the marker slot is icon-wide (14px) with a 6px gap, so row
-// text starts exactly where the zone-header label starts. Nested children
-// shift by one gutter step per depth level.
-export const ROW_GUTTER_LEFT_PX = 6;
-
 const cancelScrollAnchorByContainer = new WeakMap<HTMLElement, () => void>();
 
 export const holdSessionRowPosition = (target: HTMLElement): void => {

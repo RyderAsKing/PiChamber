@@ -12,7 +12,7 @@ import { MAX_PAGE_CHARS, readPage } from './files.js';
 
 export { MAX_PAGE_CHARS };
 export const TOOL_NAME = 'render_html';
-export const TOOL_NAMES = [TOOL_NAME, CHOICES_TOOL_NAME];
+const TOOL_NAMES = [TOOL_NAME, CHOICES_TOOL_NAME];
 export const MAX_TITLE_CHARS = 120;
 export const MIN_HEIGHT = 120;
 export const MAX_HEIGHT = 2_000;
@@ -39,8 +39,8 @@ const PARAMETERS = {
   additionalProperties: false,
 };
 
-/** Validate the call and produce the page. Exported for tests. */
-export const renderHtml = async (params, { cwd } = {}) => {
+/** Validate the call and produce the page. */
+const renderHtml = async (params, { cwd } = {}) => {
   const title = typeof params?.title === 'string' ? params.title.trim() : '';
   if (title.length === 0) throw new Error('title is required.');
   if (title.length > MAX_TITLE_CHARS) throw new Error(`title is longer than ${MAX_TITLE_CHARS} characters.`);

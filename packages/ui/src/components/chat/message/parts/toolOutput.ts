@@ -133,46 +133,15 @@ export const renderTerminalOutput = (output: string): string => {
     return lines.map((line) => line.join('')).join('\n');
 };
 
-export const getToolOutput = (
-    tool: string,
-    stateOutput: unknown,
-    metadataOutput: unknown,
-    status?: string,
-): string | undefined => {
-    const isBash = tool === 'bash';
-    const shouldNormalize = isBash && status !== 'running';
-
-    if (typeof stateOutput === 'string') {
-        return shouldNormalize ? renderTerminalOutput(stateOutput) : stateOutput;
-    }
-
-    if (isBash && typeof metadataOutput === 'string' && metadataOutput.length > 0) {
-        return shouldNormalize ? renderTerminalOutput(metadataOutput) : metadataOutput;
-    }
-
-    return undefined;
-};
-
-export const getStreamingOutputAppend = (previous: string, next: string): string | undefined => {
-    return next.startsWith(previous) ? next.slice(previous.length) : undefined;
-};
-
-/** DeepSeek chat tool cards keep 8–16 lines in the DOM. Live bash follows the same cap. */
-export const STREAM_OUTPUT_MAX_LINES = 16;
+/** How many lines of a live log are kept on the page. */
+const STREAM_OUTPUT_MAX_LINES = 16;
 
 export const lastOutputLines = (output: string, maxLines: number = STREAM_OUTPUT_MAX_LINES): string => {
-    if (maxLines <= 0 || output.length === 0) {
-        return output;
+    let start = output.length;
+    for (let lines = 0; lines < maxLines; lines += 1) {
+        if (start <= 0) return output;
+        start = output.lastIndexOf('\n', start - 1);
+        if (start === -1) return output;
     }
-    let lines = 1;
-    for (let index = output.length - 1; index >= 0; index -= 1) {
-        if (output.charCodeAt(index) !== 10) {
-            continue;
-        }
-        lines += 1;
-        if (lines > maxLines) {
-            return output.slice(index + 1);
-        }
-    }
-    return output;
+    return output.slice(start + 1);
 };

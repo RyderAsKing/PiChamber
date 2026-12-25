@@ -1,7 +1,16 @@
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import express from 'express';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { afterTest, request, serve } from '../http.test-kit.js';
+import { createTailscaleCommand, resolveTailscaleExecutable } from './command.js';
+import { persistTailscaleConfigForStartup } from './config.js';
+import { createPublicDnsCheck } from './public-dns.js';
+import { registerTailscaleRoutes } from './routes.js';
+import { createTailnetHealthFetch } from './server-check.js';
+import { createTailscaleService } from './service.js';
 import {
   checkTailscaleAuthGate,
   classifyApplyFailure,
@@ -11,24 +20,20 @@ import {
   findServeMappingForPort,
   normalizeTailscaleConfig,
   parseTailscaleStatus,
-  resolveTailscaleExecutable,
   validateTailscaleConfig,
 } from './tailscale.js';
-import { createDefaultTailscaleRunner, createTailscaleService, persistTailscaleConfigForStartup } from './service.js';
-import { createTailscaleNcHealthFetch } from './nc-probe.js';
-import { createResolvePublicDns } from './public-dns.js';
 
 const HOST = 'mymachine.tailabc.ts.net';
 const SERVER_ID = 'test-server-id';
-const CONFIG = '/data/tailscale-config.json';
-const RECORD = '/data/tailscale-mapping.json';
+const CONFIG = 'tailscale-config.json';
+const RECORD = 'tailscale-mapping.json';
 const APPROVAL_URL = 'https://login.tailscale.com/f/serve?node=n123';
 const PRIVATE = { enabled: true, mode: 'private', httpsPort: 443 };
 const PUBLIC = { enabled: true, mode: 'public', httpsPort: 443 };
 
-const ok = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '', spawnError: null, timedOut: false });
-const failed = (stderr = 'boom', extra = {}) => ({ ok: false, code: 1, stdout: '', stderr, spawnError: null, timedOut: false, ...extra });
-const missing = () => failed('', { code: null, spawnError: 'spawn tailscale ENOENT' });
+const ok = (stdout = '') => ({ ok: true, code: 0, stdout, output: stdout });
+const failed = (output = 'boom', reason = 'exit') => ({ ok: false, code: 1, stdout: '', output, reason });
+const missing = () => failed('', 'missing');
 const hostStatus = (patch = {}) => JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${HOST}.` }, CertDomains: [HOST], ...patch });
 const health = (serverId, status = 200) => async () => ({ ok: status < 400, status, json: async () => ({ serverId }) });
 const deferred = () => {
@@ -37,76 +42,67 @@ const deferred = () => {
   return { promise, resolve };
 };
 
-const cleanups = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-  vi.useRealTimers();
-});
+afterEach(() => { vi.useRealTimers(); });
+
+const tempDir = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pichamber-tailscale-'));
+  afterTest(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
 
 /**
- * A machine running tailscaled, with a disk. Commands change `live` the way
+ * A machine running tailscaled, with a data directory. Commands change `live` the way
  * the real CLI does, so tests state the situation and check what is left.
  * `intercept(command, options)` may return a result to use instead.
  * `start()` boots PiChamber on it; calling it again is a restart.
  */
 const createMachine = ({ config, record, serve = {}, funnel = {} } = {}) => {
-  const files = new Map();
-  if (config) files.set(CONFIG, JSON.stringify(config));
-  if (record) files.set(RECORD, JSON.stringify(record));
+  const dataDir = tempDir();
+  const file = (name) => path.join(dataDir, name);
+  const read = (name) => (fs.existsSync(file(name)) ? JSON.parse(fs.readFileSync(file(name), 'utf8')) : null);
+  if (config) fs.writeFileSync(file(CONFIG), JSON.stringify(config));
+  if (record) fs.writeFileSync(file(RECORD), JSON.stringify(record));
   const live = { serve, funnel };
   const machine = {
-    files,
+    dataDir,
+    file,
     live,
     commands: [],
     warnings: [],
     intercept: () => undefined,
-    record: () => (files.has(RECORD) ? JSON.parse(files.get(RECORD)) : null),
+    config: () => read(CONFIG),
+    record: () => read(RECORD),
     changes: () => machine.commands.filter((command) => !command.endsWith('status --json')),
-    fsPromises: {
-      readFile: async (file) => {
-        if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-        return files.get(file);
-      },
-      writeFile: async (file, content) => { files.set(file, content); },
-      mkdir: async () => {},
-      rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
-      unlink: async (file) => { files.delete(file); },
-    },
     start: async ({ port = 3000, password = true, ...options } = {}) => {
       const service = createTailscaleService({
-        dataDir: '/data',
-        platform: 'linux',
-        existsSync: () => false,
+        dataDir,
         getPort: () => port,
         isUiAuthEnabled: () => password,
         getServerId: async () => SERVER_ID,
-        fsPromises: machine.fsPromises,
         fetchImpl: health(SERVER_ID),
-        tailnetHealthFetch: async () => ({ ok: false }),
-        resolvePublicDns: async () => 'not-found',
+        tailnetHealthFetch: async () => { throw new Error('no answer'); },
+        checkPublicDns: async () => 'pending',
         logWarn: (message) => machine.warnings.push(message),
-        runner: {
-          runTailscale: async ([, ...args], commandOptions = {}) => {
-            const command = args.join(' ');
-            machine.commands.push(command);
-            const replaced = await machine.intercept(command, commandOptions);
-            if (replaced) return replaced;
-            if (command === 'status --json') return ok(hostStatus());
-            const mappings = live[args[0]];
-            if (args[1] === 'status') {
-              return ok(JSON.stringify({ Web: Object.fromEntries(Object.entries(mappings).map(
-                ([httpsPort, local]) => [`${HOST}:${httpsPort}`, { Handlers: { '/': `http://127.0.0.1:${local}` } }],
-              )) }));
-            }
-            const httpsPort = command.match(/--https=(\d+)/)[1];
-            if (args.at(-1) === 'off') delete mappings[httpsPort];
-            else mappings[httpsPort] = Number(args.at(-1).split(':').at(-1));
-            return ok();
-          },
+        run: async (args, commandOptions) => {
+          const command = args.join(' ');
+          machine.commands.push(command);
+          const replaced = await machine.intercept(command, commandOptions);
+          if (replaced) return replaced;
+          if (command === 'status --json') return ok(hostStatus());
+          const mappings = live[args[0]];
+          if (args[1] === 'status') {
+            return ok(JSON.stringify({ Web: Object.fromEntries(Object.entries(mappings).map(
+              ([httpsPort, local]) => [`${HOST}:${httpsPort}`, { Handlers: { '/': `http://127.0.0.1:${local}` } }],
+            )) }));
+          }
+          const httpsPort = command.match(/--https=(\d+)/)[1];
+          if (args.at(-1) === 'off') delete mappings[httpsPort];
+          else mappings[httpsPort] = Number(args.at(-1).split(':').at(-1));
+          return ok();
         },
         ...options,
       });
-      cleanups.push(() => service.dispose());
+      afterTest(() => service.shutdown());
       await service.loadConfig();
       return service;
     },
@@ -131,41 +127,40 @@ describe('tailscale helpers', () => {
     ['win32', 'tailscale.exe', 'D:\\Apps\\Tailscale\\tailscale.exe'],
   ])('finds the executable on %s', (platform, command, installed) => {
     const env = { ProgramFiles: 'D:\\Apps' };
-    expect(resolveTailscaleExecutable({ platform, env, existsSync: () => false })).toMatchObject({ command, source: 'path' });
+    expect(resolveTailscaleExecutable({ platform, env, existsSync: () => false })).toBe(command);
     if (installed) {
-      expect(resolveTailscaleExecutable({ platform, env, existsSync: (file) => file === installed }).command).toBe(installed);
+      expect(resolveTailscaleExecutable({ platform, env, existsSync: (file) => file === installed })).toBe(installed);
     }
   });
 
   it('accepts partial config and rejects each bad field', () => {
-    expect(validateTailscaleConfig({ httpsPort: 8443 }).ok).toBe(true);
-    for (const bad of [null, [], { mode: 'funnel' }, { httpsPort: 3000 }, { httpsPort: '443' }, { enabled: 'yes' }]) {
-      expect(validateTailscaleConfig(bad).ok).toBe(false);
+    expect(validateTailscaleConfig({ httpsPort: 8443 })).toEqual([]);
+    for (const bad of [{ mode: 'funnel' }, { httpsPort: 3000 }, { httpsPort: '443' }, { enabled: 'yes' }]) {
+      expect(validateTailscaleConfig(bad)).toHaveLength(1);
     }
     expect(normalizeTailscaleConfig({ enabled: 'yes', mode: 'x', httpsPort: 1 })).toEqual({ enabled: false, mode: 'private', httpsPort: 443 });
   });
 
   // Tailscale proxies to loopback, so this gate is all that stops an open server.
   it.each([
-    // enabled, mode, password, unauthenticated LAN allowed, result
-    [false, 'public', false, false, true],
-    [true, 'private', true, false, true],
-    [true, 'public', true, false, true],
-    [true, 'private', false, false, false],
-    [true, 'private', false, true, true],
-    [true, 'public', false, true, false],
-  ])('auth gate: enabled %s, %s, password %s, open LAN %s', (enabled, mode, uiPasswordConfigured, unsafeUnauthenticatedLanAllowed, allowed) => {
-    const gate = checkTailscaleAuthGate({ enabled, mode, uiPasswordConfigured, unsafeUnauthenticatedLanAllowed });
+    // mode, password, unauthenticated LAN allowed, result
+    ['private', true, false, true],
+    ['public', true, false, true],
+    ['private', false, false, false],
+    ['private', false, true, true],
+    ['public', false, true, false],
+  ])('auth gate: %s, password %s, open LAN %s', (mode, uiPasswordConfigured, unsafeUnauthenticatedLanAllowed, allowed) => {
+    const gate = checkTailscaleAuthGate({ mode, uiPasswordConfigured, unsafeUnauthenticatedLanAllowed });
     expect(gate.allowed).toBe(allowed);
     if (!allowed) expect(gate.code).toBe('auth_required');
   });
 
   it('matches a mapping by its exact port', () => {
     const status = { Web: { 'm.ts.net:8443': 'a', 'm.ts.net:4433': 'b', 10000: 'c' } };
-    expect(findServeMappingForPort(status, 8443)?.key).toBe('m.ts.net:8443');
-    expect(findServeMappingForPort(status, 10000)?.key).toBe('10000');
-    expect(findServeMappingForPort(status, 443)).toBeNull();
-    expect(findServeMappingForPort(null, 443)).toBeNull();
+    expect(findServeMappingForPort(status, 8443)).toBe('a');
+    expect(findServeMappingForPort(status, 10000)).toBe('c');
+    expect(findServeMappingForPort(status, 443)).toBeUndefined();
+    expect(findServeMappingForPort(null, 443)).toBeUndefined();
   });
 
   it.each([
@@ -175,7 +170,7 @@ describe('tailscale helpers', () => {
     ['foreign', { '/': 'http://127.0.0.1:3000', '/other': 'http://127.0.0.1:9999' }],
     ['foreign', {}],
   ])('a mapping is %s with handlers %j', (kind, Handlers) => {
-    expect(classifyServeMapping({ mapping: { entry: { Handlers } }, boundPort: 3000 }).kind).toBe(kind);
+    expect(classifyServeMapping({ Handlers }, 3000)).toBe(kind);
   });
 
   it('suggests only other ports on a conflict', () => {
@@ -186,11 +181,13 @@ describe('tailscale helpers', () => {
     ['Error: access denied: serve config denied', 'permission_denied'],
     ['failed: must be root or operator', 'permission_denied'],
     ['tailscale is not logged in', 'not_logged_in'],
-    [`visit ${APPROVAL_URL}.`, 'needs_approval'],
     ['weird unknown boom', undefined],
-  ])('classifies apply output %j', (output, code) => {
-    expect(classifyApplyFailure(output)?.code).toBe(code);
-    expect(extractApprovalUrl(output)).toBe(code === 'needs_approval' ? APPROVAL_URL : null);
+  ])('classifies apply output %j', (output, errorCode) => {
+    expect(classifyApplyFailure(output)?.errorCode).toBe(errorCode);
+  });
+
+  it('finds the approval page in what Tailscale prints', () => {
+    expect([extractApprovalUrl(`visit ${APPROVAL_URL}.`), extractApprovalUrl('visit https://example.com')]).toEqual([APPROVAL_URL, null]);
   });
 });
 
@@ -211,15 +208,6 @@ describe('turning Tailscale on', () => {
     expect(request.headers).toEqual({ Accept: 'application/json' });
   });
 
-  it('uses the macOS app bundle when it is installed', async () => {
-    const bundle = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-    const executables = new Set();
-    const runTailscale = async ([executable]) => { executables.add(executable); return ok('{}'); };
-    const service = await createMachine().start({ platform: 'darwin', existsSync: (file) => file === bundle, runner: { runTailscale } });
-    await service.retry();
-    expect([...executables]).toEqual([bundle]);
-  });
-
   it.each([
     ['not_installed', missing()],
     ['not_running', ok(hostStatus({ BackendState: 'Stopped' }))],
@@ -235,8 +223,8 @@ describe('turning Tailscale on', () => {
   it.each([
     ['error', 'permission_denied', failed('access denied')],
     ['error', 'apply_failed', failed('weird')],
-    ['error', 'apply_failed', failed('', { spawnError: 'EACCES' })],
-    ['error', 'timeout', failed('', { timedOut: true })],
+    ['error', 'apply_failed', failed('', 'spawn')],
+    ['error', 'timeout', failed('', 'timeout')],
     ['unavailable', 'not_installed', missing()],
     ['needs-approval', 'needs_approval', failed(`visit ${APPROVAL_URL}`)],
   ])('reports %s / %s when the mapping fails, and records nothing', async (state, errorCode, result) => {
@@ -257,7 +245,7 @@ describe('turning Tailscale on', () => {
       await approved.promise;
       return ok();
     };
-    const service = await machine.start({ configResponseGraceMs: 20 });
+    const service = await machine.start({ responseGraceMs: 20 });
     expect(await service.setConfig(PRIVATE)).toMatchObject({ state: 'needs-approval', approvalUrl: APPROVAL_URL });
     expect(service.getTransports().available).toBe(false);
     approved.resolve();
@@ -272,22 +260,44 @@ describe('turning Tailscale on', () => {
     await expect(guarded.setConfig({ httpsPort: 3000 })).rejects.toMatchObject({ code: 'invalid_config' });
     await expect(guarded.setConfig(PRIVATE)).rejects.toMatchObject({ code: 'auth_required' });
     await expect(lan.setConfig(PUBLIC)).rejects.toMatchObject({ code: 'auth_required' });
-    const startup = { dataDir: '/data', fsPromises: machine.fsPromises };
+    const startup = { dataDir: machine.dataDir };
     await expect(persistTailscaleConfigForStartup({ ...startup, patch: PUBLIC, unsafeUnauthenticatedLanAllowed: true })).rejects.toMatchObject({ code: 'auth_required' });
     await expect(persistTailscaleConfigForStartup({ ...startup, patch: PRIVATE })).rejects.toMatchObject({ code: 'auth_required' });
     await expect(persistTailscaleConfigForStartup({ ...startup, patch: { httpsPort: 1 } })).rejects.toThrow('httpsPort');
-    expect(machine.files.size).toBe(0);
+    expect(fs.readdirSync(machine.dataDir)).toEqual([]);
     expect(machine.commands).toEqual([]);
     expect(guarded.getStatus().authGate).toEqual({ privateAllowed: false, publicAllowed: false });
     expect(lan.getStatus().authGate).toEqual({ privateAllowed: true, publicAllowed: false });
     await persistTailscaleConfigForStartup({ ...startup, patch: PUBLIC, uiPasswordConfigured: true });
-    expect(JSON.parse(machine.files.get(CONFIG))).toEqual(PUBLIC);
+    expect(machine.config()).toEqual(PUBLIC);
   });
+});
+
+it('the settings page reads and changes it only when signed in', async () => {
+  let signedIn = false;
+  const machine = createMachine();
+  const app = express();
+  registerTailscaleRoutes(app, {
+    express,
+    tailscaleService: await machine.start(),
+    uiAuthController: { requireAuth: (_req, res, next) => (signedIn ? next() : res.sendStatus(401)) },
+  });
+  const url = `${await serve(app)}/api/pichamber/tailscale`;
+  const configure = (body) => request(`${url}/config`, { method: 'PUT', body });
+  const all = () => Promise.all([request(`${url}/status`), configure(PRIVATE), request(`${url}/retry`, { method: 'POST' })]);
+  expect((await all()).map(({ status }) => status)).toEqual([401, 401, 401]);
+  expect(machine.commands).toEqual([]);
+
+  signedIn = true;
+  expect(await configure({ ...PRIVATE, unknown: true })).toMatchObject({ status: 200, body: { state: 'active' } });
+  expect(await request(`${url}/status`)).toMatchObject({ status: 200, body: { state: 'active' } });
+  expect(await request(`${url}/retry`, { method: 'POST' })).toMatchObject({ status: 200, body: { state: 'active' } });
+  expect(await configure({ httpsPort: 1 })).toMatchObject({ status: 422, body: { code: 'invalid_config' } });
 });
 
 describe('proving the URL reaches this server', () => {
   const offline = async () => { throw new Error('getaddrinfo ENOTFOUND'); };
-  const viaTailnet = (serverId, status = 200) => async () => ({ ok: true, status, body: { serverId } });
+  const viaTailnet = (serverId, status = 200) => async () => ({ status, body: { serverId } });
   it.each([
     // direct answer, tailnet answer, state, tailnet asked
     ['another server answers', health('other'), viaTailnet(SERVER_ID), 'starting', 0],
@@ -295,8 +305,7 @@ describe('proving the URL reaches this server', () => {
     ['only the tailnet path answers', offline, viaTailnet(SERVER_ID), 'active', 1],
     ['another server answers over the tailnet', offline, viaTailnet('other'), 'starting', 1],
     ['the tailnet path returns an error page', offline, viaTailnet(SERVER_ID, 502), 'starting', 1],
-    ['the tailnet path fails', offline, async () => ({ ok: false }), 'starting', 1],
-    ['the tailnet path throws', offline, offline, 'starting', 1],
+    ['the tailnet path fails', offline, offline, 'starting', 1],
   ])('%s', async (_name, fetchImpl, tailnet, state, asked) => {
     const tailnetHealthFetch = vi.fn(tailnet);
     const service = await createMachine().start({ fetchImpl, tailnetHealthFetch });
@@ -464,7 +473,7 @@ describe('overlapping changes', () => {
       machine.live.serve[443] = 3000;
       started.resolve();
       await new Promise((resolve) => signal.addEventListener('abort', resolve));
-      return failed('', { spawnError: 'aborted' });
+      return failed('', 'spawn');
     };
     const service = await machine.start();
     const first = service.setConfig(PRIVATE);
@@ -476,7 +485,7 @@ describe('overlapping changes', () => {
 
   it('turning it back on while it is turning off keeps the mapping', async () => {
     const machine = createMachine();
-    const service = await machine.start({ configResponseGraceMs: 20 });
+    const service = await machine.start({ responseGraceMs: 20 });
     await service.setConfig(PRIVATE);
     const checking = deferred();
     const release = deferred();
@@ -506,24 +515,20 @@ describe('overlapping changes', () => {
 
   it('an unexpected failure is reported, logged, and does not block the next try', async () => {
     const machine = createMachine();
-    const { writeFile } = machine.fsPromises;
-    machine.fsPromises.writeFile = async (file, content) => {
-      if (file.startsWith(RECORD)) throw new Error('disk full');
-      return writeFile(file, content);
-    };
+    // A folder in its place, so the record cannot be written.
+    fs.mkdirSync(machine.file(RECORD));
     const service = await machine.start();
-    await service.setConfig(PRIVATE);
-    expect(service.getStatus()).toMatchObject({ state: 'error', errorCode: 'unknown' });
-    expect(machine.warnings).toEqual([expect.stringContaining('disk full')]);
-    machine.fsPromises.writeFile = writeFile;
+    expect(await service.setConfig(PRIVATE)).toMatchObject({ state: 'error', errorCode: 'unknown' });
+    expect(machine.warnings).toEqual([expect.stringContaining('Reconcile failed')]);
+    fs.rmdirSync(machine.file(RECORD));
     expect((await service.retry()).state).toBe('active');
   });
 });
 
 describe('public DNS readiness', () => {
-  const startPublic = async (resolvePublicDns, config = PUBLIC) => {
+  const startPublic = async (checkPublicDns, config = PUBLIC) => {
     vi.useFakeTimers();
-    const service = await createMachine().start({ resolvePublicDns });
+    const service = await createMachine().start({ checkPublicDns });
     expect((await service.setConfig(config)).state).toBe('active');
     await vi.advanceTimersByTimeAsync(0);
     return service;
@@ -531,12 +536,15 @@ describe('public DNS readiness', () => {
 
   it('follows the record until it is published, then stops asking', async () => {
     let answer = 'error';
-    const resolve = vi.fn(async () => answer);
+    const resolve = vi.fn(async () => {
+      if (answer === 'error') throw new Error('no network');
+      return answer;
+    });
     const service = await startPublic(resolve);
     expect(resolve).toHaveBeenCalledWith(HOST);
     expect(service.getStatus().publicDns).toBe('unknown');
-    for (const [next, state] of [['not-found', 'pending'], ['found', 'ready']]) {
-      answer = next;
+    for (const state of ['pending', 'ready']) {
+      answer = state;
       await vi.advanceTimersByTimeAsync(30_000);
       expect(service.getStatus().publicDns).toBe(state);
     }
@@ -545,7 +553,7 @@ describe('public DNS readiness', () => {
   });
 
   it('asks every 30 seconds for 20 minutes, then every 2 minutes', async () => {
-    const resolve = vi.fn(async () => 'not-found');
+    const resolve = vi.fn(async () => 'pending');
     await startPublic(resolve);
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(resolve).toHaveBeenCalledTimes(41);
@@ -560,7 +568,7 @@ describe('public DNS readiness', () => {
     ['turning off', (service) => service.setConfig({ enabled: false })],
     ['shutting down', (service) => service.shutdown()],
   ])('%s stops asking', async (_name, stop) => {
-    const resolve = vi.fn(async () => 'not-found');
+    const resolve = vi.fn(async () => 'pending');
     const service = await startPublic(resolve);
     await stop(service);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -569,17 +577,18 @@ describe('public DNS readiness', () => {
 
   it('ignores an answer that arrives after turning off', async () => {
     const answer = deferred();
-    const service = await startPublic(() => answer.promise);
+    const resolve = vi.fn(() => new Promise(() => {})).mockReturnValueOnce(answer.promise);
+    const service = await startPublic(resolve);
     expect(service.getStatus().publicDns).toBe('pending');
     await service.setConfig({ enabled: false });
-    answer.resolve('found');
+    answer.resolve('ready');
     await vi.advanceTimersByTimeAsync(0);
     // Back on public, a leaked "ready" would show here.
     expect(await service.setConfig(PUBLIC)).toMatchObject({ state: 'active', publicDns: 'pending' });
   });
 
   it('never asks for a private mapping', async () => {
-    const resolve = vi.fn(async () => 'found');
+    const resolve = vi.fn(async () => 'ready');
     const service = await startPublic(resolve, PRIVATE);
     expect(resolve).not.toHaveBeenCalled();
     expect(service.getStatus().publicDns).toBeNull();
@@ -587,80 +596,71 @@ describe('public DNS readiness', () => {
 
   const dnsError = (code) => Object.assign(new Error(code), { code });
   it.each([
-    ['found', 'm.ts.net.', ['93.184.216.34'], dnsError('ENODATA')],
-    ['found', 'm.ts.net', dnsError('ENOTFOUND'), ['::1']],
-    ['not-found', 'm.ts.net', dnsError('ENOTFOUND'), dnsError('ENODATA')],
-    ['error', 'm.ts.net', dnsError('ETIMEOUT'), dnsError('ENODATA')],
-    ['error', '', ['1.1.1.1'], ['::1']],
-    ['error', null, ['1.1.1.1'], ['::1']],
-  ])('resolves to %s for %j', async (expected, hostname, v4, v6) => {
+    ['ready', ['93.184.216.34'], dnsError('ENODATA')],
+    ['ready', dnsError('ENOTFOUND'), ['::1']],
+    ['pending', dnsError('ENOTFOUND'), dnsError('ENODATA')],
+    ['unknown', dnsError('ETIMEOUT'), dnsError('ENODATA')],
+  ])('a name is %s', async (expected, v4, v6) => {
     const reply = (value) => async (name) => {
-      expect(name).toBe('m.ts.net');
+      expect(name).toBe(HOST);
       if (value instanceof Error) throw value;
       return value;
     };
-    const resolver = { setServers: vi.fn(), cancel: () => {}, resolve4: reply(v4), resolve6: reply(v6) };
-    expect(await createResolvePublicDns({ createResolver: () => resolver })(hostname)).toBe(expected);
+    const resolver = { setServers: vi.fn(), resolve4: reply(v4), resolve6: reply(v6) };
+    expect(await createPublicDnsCheck(() => resolver)(HOST)).toBe(expected);
     // The machine's own resolver would answer from MagicDNS.
-    if (hostname) expect(resolver.setServers).toHaveBeenCalledWith(['1.1.1.1', '8.8.8.8']);
+    expect(resolver.setServers).toHaveBeenCalledWith(['1.1.1.1', '8.8.8.8']);
   });
 });
 
-describe('child processes', () => {
-  const createChild = () => Object.assign(new EventEmitter(), {
-    stdin: new PassThrough().on('error', () => {}),
-    stdout: new PassThrough().on('error', () => {}),
-    stderr: new PassThrough(),
-    kill: vi.fn(),
+describe.skipIf(process.platform === 'win32')('running tailscale', () => {
+  /** A made-up `tailscale` that runs a shell script. It must not be found by its name on PATH. */
+  const install = (script) => {
+    const executable = path.join(tempDir(), 'tailscale');
+    fs.writeFileSync(executable, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    return executable;
+  };
+  const isRunning = (pidFile) => {
+    try { return process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); } catch { return false; }
+  };
+
+  it('collects the output and says how it ended', async () => {
+    const printed = [];
+    const run = createTailscaleCommand(install('echo "$@"; echo warning >&2; exit 3'));
+    const { output, ...result } = await run(['serve', 'a b'], { onOutput: (text) => printed.push(text) });
+    expect(result).toEqual({ ok: false, code: 3, stdout: 'serve a b\n', reason: 'exit' });
+    expect([output.length, printed.at(-1)]).toEqual(['serve a b\nwarning\n'.length, output]);
+    expect(await createTailscaleCommand(install('echo done'))(['status'])).toMatchObject({ ok: true, stdout: 'done\n' });
+    // The status of a tailnet with thousands of devices.
+    const large = await createTailscaleCommand(install('head -c 3000000 /dev/zero'))(['status', '--json']);
+    expect([large.ok, large.stdout.length]).toEqual([true, 3_000_000]);
   });
 
-  it('collects output and the exit code', async () => {
-    const child = createChild();
-    const spawnFn = vi.fn(() => child);
-    const chunks = [];
-    const run = createDefaultTailscaleRunner({ spawnFn }).runTailscale(['tailscale', 'status'], { onOutput: (chunk) => chunks.push(chunk) });
-    child.stdout.emit('data', 'out');
-    child.stderr.emit('data', 'err');
-    child.emit('close', 1);
-    expect(await run).toMatchObject({ ok: false, code: 1, stdout: 'out', stderr: 'err', spawnError: null });
-    expect(chunks).toEqual(['out', 'err']);
-    expect(spawnFn).toHaveBeenCalledWith('tailscale', ['status'], expect.objectContaining({ windowsHide: true }));
+  it('says so when Tailscale is not installed', async () => {
+    const executable = path.join(tempDir(), 'tailscale');
+    expect(await createTailscaleCommand(executable)(['status'])).toMatchObject({ ok: false, reason: 'missing' });
+    await expect(createTailnetHealthFetch(executable)({ host: HOST, port: 443 })).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('reports a missing executable instead of throwing', async () => {
-    const spawnFn = () => { throw new Error('spawn tailscale ENOENT'); };
-    expect(await createDefaultTailscaleRunner({ spawnFn }).runTailscale(['tailscale'])).toMatchObject({ ok: false, spawnError: 'spawn tailscale ENOENT' });
-    expect(await createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn })({ host: HOST, port: 443 })).toMatchObject({ ok: false, error: 'spawn' });
-  });
-
-  it('kills a command or probe that is aborted or takes too long', async () => {
-    const children = [];
-    const spawnFn = vi.fn(() => { children.push(createChild()); return children.at(-1); });
-    const { runTailscale } = createDefaultTailscaleRunner({ spawnFn });
-    const probe = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
-    const abortSoon = () => {
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(), 5);
-      return controller.signal;
+  it('kills a command that is aborted, or takes too long', async () => {
+    const pidFile = path.join(tempDir(), 'pid');
+    const executable = install(`echo $$ > '${pidFile}'; exec sleep 30`);
+    const run = createTailscaleCommand(executable);
+    const isStarted = () => vi.waitFor(() => { if (!isRunning(pidFile)) throw new Error('not yet'); });
+    const isGone = async () => {
+      await vi.waitFor(() => { if (isRunning(pidFile)) throw new Error('still there'); });
+      fs.rmSync(pidFile);
     };
-    const target = { host: HOST, port: 443 };
-    const results = await Promise.all([
-      runTailscale(['tailscale'], { timeoutMs: 5 }),
-      runTailscale(['tailscale'], { signal: abortSoon() }),
-      probe({ ...target, timeoutMs: 20 }),
-      probe({ ...target, signal: abortSoon() }),
-    ]);
-    expect(results).toMatchObject([{ timedOut: true }, { spawnError: 'aborted' }, { ok: false, error: 'timeout' }, { ok: false, error: 'aborted' }]);
-    for (const child of children) expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-    expect(spawnFn).toHaveBeenLastCalledWith('tailscale', ['nc', HOST, '443'], expect.objectContaining({ shell: false, windowsHide: true }));
-  });
 
-  it('never starts a probe for an invalid target', async () => {
-    const spawnFn = vi.fn();
-    const probe = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
-    for (const target of [{ host: '', port: 443 }, { host: HOST, port: 0 }, { host: HOST, port: 65536 }]) {
-      expect(await probe(target)).toMatchObject({ ok: false, error: 'invalid-target' });
-    }
-    expect(spawnFn).not.toHaveBeenCalled();
+    expect(await run(['serve'], { timeoutMs: 200 })).toMatchObject({ ok: false, reason: 'timeout' });
+    await isGone();
+    const controller = new AbortController();
+    const aborted = run(['serve'], { signal: controller.signal });
+    await isStarted();
+    controller.abort();
+    expect(await aborted).toMatchObject({ ok: false, reason: 'spawn' });
+    await isGone();
+    await expect(createTailnetHealthFetch(executable)({ host: HOST, port: 443, timeoutMs: 200 })).rejects.toThrow('Timed out.');
+    await isGone();
   });
 });

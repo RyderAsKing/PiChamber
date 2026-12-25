@@ -8,7 +8,7 @@ import {
   SettingsFieldRow,
   SettingsStackedField,
   SETTINGS_ICON_BUTTON_CLASS,
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
 } from '@/components/sections/shared/SettingsSection';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -162,7 +162,7 @@ export const ProviderLoginFlow: React.FC<ProviderLoginFlowProps> = (props) => {
         <SettingsFieldRow label={login.prompt.message || 'Copy the authorization code from your browser and paste it here.'}>
           {login.prompt.type === 'select' && login.prompt.options ? (
             <Select value={promptValue} onValueChange={onPromptValueChange}>
-              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS}>
+              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

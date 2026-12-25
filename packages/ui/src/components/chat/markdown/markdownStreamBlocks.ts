@@ -1,13 +1,13 @@
 import { marked, type Tokens } from 'marked';
 import remend from 'remend';
+import { RecentMap } from '@/lib/recentMap';
 
 export type MarkdownBlock = {
   raw: string;
   src: string;
   mode: 'full' | 'live';
-  // When false, skip syntax highlighting for this block. While a message
-  // streams, every block stays unhighlighted (DeepSeek: Shiki/KaTeX wait for
-  // settle). Highlighting lands on the finalize `full` parse.
+  // False while the message streams: code is coloured and math drawn once,
+  // when it has settled.
   highlight: boolean;
 };
 
@@ -18,7 +18,7 @@ const defaultMarkdownLexer: MarkdownLexer = (text) => marked.lexer(text) as Toke
 const hasReferenceDefinitions = (text: string): boolean =>
   /^\[[^\]]+\]:\s+\S+/m.test(text) || /^\[\^[^\]]+\]:\s+/m.test(text);
 
-export const hasOpenFence = (raw: string): boolean => {
+const hasOpenFence = (raw: string): boolean => {
   const match = raw.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
   if (!match) return false;
   const mark = match[1];
@@ -45,20 +45,11 @@ const heal = (text: string): string => {
   }
 };
 
-const fallbackBlock = (text: string, live: boolean): MarkdownBlock[] => (
-  [{ raw: text, src: text, mode: live ? 'live' : 'full', highlight: !live }]
-);
-
-type SplitOptions = {
-  markLastLive: boolean;
-  // DeepSeek keeps Shiki/KaTeX off for the whole in-flight message. Frozen
-  // stream blocks stay unhighlighted until the settle pass re-parses as `full`.
-  cheap: boolean;
-};
+const wholeLive = (text: string): MarkdownBlock[] => [{ raw: text, src: text, mode: 'live', highlight: false }];
 
 const tokensToBlocks = (
   tokens: readonly Tokens.Generic[],
-  options: SplitOptions,
+  { markLastLive }: { markLastLive: boolean },
 ): MarkdownBlock[] => {
   let tail = -1;
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
@@ -74,45 +65,15 @@ const tokensToBlocks = (
     const token = tokens[i];
     if (!token || token.type === 'space') continue;
     const raw = token.raw ?? '';
-    const isLast = options.markLastLive && i === tail;
-    const openFence = token.type === 'code' && hasOpenFence(raw);
+    const isLast = markLastLive && i === tail;
     blocks.push({
       raw,
-      src: openFence || isLast ? raw : heal(raw),
+      src: isLast || (token.type === 'code' && hasOpenFence(raw)) ? raw : heal(raw),
       mode: isLast ? 'live' : 'full',
-      highlight: !options.cheap && !openFence,
+      highlight: false,
     });
   }
   return blocks;
-};
-
-/**
- * Split markdown into render blocks. When not streaming, returns a single
- * `full` block. While streaming, heals incomplete syntax and isolates an
- * unclosed trailing code fence into its own `live` block so a partial fence
- * does not corrupt the parse of stable content above it.
- */
-export const streamMarkdownBlocks = (
-  text: string,
-  live: boolean,
-  lex: MarkdownLexer = defaultMarkdownLexer,
-): MarkdownBlock[] => {
-  if (!live) return [{ raw: text, src: text, mode: 'full', highlight: true }];
-  // Reference-style links/footnotes span multiple tokens (definition elsewhere);
-  // keep them as a single block so per-block parsing doesn't break the refs.
-  if (hasReferenceDefinitions(text)) {
-    return fallbackBlock(text, true);
-  }
-
-  let tokens: Tokens.Generic[];
-  try {
-    tokens = lex(text);
-  } catch {
-    return fallbackBlock(text, true);
-  }
-
-  const blocks = tokensToBlocks(tokens, { markLastLive: true, cheap: true });
-  return blocks.length === 0 ? fallbackBlock(text, true) : blocks;
 };
 
 const UNSTABLE_TAIL_BLOCKS = 2;
@@ -122,6 +83,8 @@ const UNSTABLE_TAIL_BLOCKS = 2;
  * every chunk is quadratic in final length. CommonMark block parsing is
  * line-based, so appended text can only reshape the last couple of top-level
  * blocks; earlier blocks freeze and later chunks parse only the source tail.
+ * Frozen blocks are healed, and an unclosed code fence is its own `live` block,
+ * so a partial fence does not corrupt the content above it.
  */
 export class IncrementalMarkdownStream {
   private prevText = '';
@@ -138,10 +101,11 @@ export class IncrementalMarkdownStream {
       this.frozenBlocks = [];
     }
     this.prevText = text;
+    // A reference is defined away from where it is used, so its text stays whole.
     if (hasReferenceDefinitions(text)) {
       this.frozenSrc = '';
       this.frozenBlocks = [];
-      this.cached = fallbackBlock(text, true);
+      this.cached = wholeLive(text);
       return this.cached;
     }
     if (this.frozenSrc && !text.startsWith(this.frozenSrc)) {
@@ -154,7 +118,7 @@ export class IncrementalMarkdownStream {
     try {
       tokens = this.lex(tail);
     } catch {
-      this.cached = fallbackBlock(text, true);
+      this.cached = wholeLive(text);
       return this.cached;
     }
 
@@ -166,43 +130,28 @@ export class IncrementalMarkdownStream {
     if (freezeCount > 0) {
       const cutExclusive = (nonSpaceIndexes[freezeCount - 1] ?? -1) + 1;
       const frozenTokens = tokens.slice(0, cutExclusive);
-      const newlyFrozen = tokensToBlocks(frozenTokens, { markLastLive: false, cheap: true });
+      const newlyFrozen = tokensToBlocks(frozenTokens, { markLastLive: false });
       this.frozenBlocks = [...this.frozenBlocks, ...newlyFrozen];
       this.frozenSrc += frozenTokens.map((token) => token.raw ?? '').join('');
       tokens = tokens.slice(cutExclusive);
     }
 
-    const liveBlocks = tokensToBlocks(tokens, { markLastLive: true, cheap: true });
+    const liveBlocks = tokensToBlocks(tokens, { markLastLive: true });
     const next = liveBlocks.length > 0
       ? [...this.frozenBlocks, ...liveBlocks]
-      : (this.frozenBlocks.length > 0 ? this.frozenBlocks : fallbackBlock(text, true));
+      : (this.frozenBlocks.length > 0 ? this.frozenBlocks : wholeLive(text));
     this.cached = next;
     return next;
   }
 }
 
-const STREAM_PARSER_CACHE_MAX = 32;
-const streamParserCache = new Map<string, IncrementalMarkdownStream>();
+const streamParsers = new RecentMap<IncrementalMarkdownStream>(32);
 
-export const streamParserFor = (cacheKey: string): IncrementalMarkdownStream => {
-  const existing = streamParserCache.get(cacheKey);
-  if (existing) {
-    streamParserCache.delete(cacheKey);
-    streamParserCache.set(cacheKey, existing);
-    return existing;
-  }
-  const parser = new IncrementalMarkdownStream();
-  streamParserCache.set(cacheKey, parser);
-  while (streamParserCache.size > STREAM_PARSER_CACHE_MAX) {
-    const oldest = streamParserCache.keys().next().value;
-    if (typeof oldest !== 'string') break;
-    streamParserCache.delete(oldest);
-  }
-  return parser;
-};
+export const streamParserFor = (cacheKey: string): IncrementalMarkdownStream =>
+  streamParsers.getOrMake(cacheKey, () => new IncrementalMarkdownStream());
 
 export const releaseStreamParser = (cacheKey: string): void => {
-  streamParserCache.delete(cacheKey);
+  streamParsers.delete(cacheKey);
 };
 
 /** True when only the live tail raw changed; frozen leading blocks are identical. */

@@ -15,37 +15,13 @@ import { normalizePath } from '@/lib/pathNormalization';
 import { PiSessionCatalogFeeder } from '@/sync/pi-session-catalog-feeder';
 import { WorktreeDiscovery } from '@/sync/worktree-discovery';
 import { useConfigStoreReconciliation } from '@/apps/useConfigStoreReconciliation';
+import { useMiniChatPresence } from '@/apps/miniChatPresence';
 
-const MINI_CHAT_PRESENCE_CHANNEL = 'pichamber:mini-chat-presence';
-
-type MiniChatPresenceMessage = {
-  type?: string;
-  sessionId?: string;
-  directory?: string;
-  viewed?: boolean;
-};
-
-const MiniChatPresenceBridge: React.FC = () => {
-  React.useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return;
-
-    const channel = new BroadcastChannel(MINI_CHAT_PRESENCE_CHANNEL);
-    channel.onmessage = (event) => {
-      const data = event.data as MiniChatPresenceMessage | null;
-      if (data?.type !== 'mini-chat-session-presence' || !data.sessionId || !data.directory) {
-        return;
-      }
-
-      const viewed = data.viewed !== false;
-      if (viewed) {
-        markSessionViewed(data.sessionId);
-      }
-    };
-
-    return () => channel.close();
-  }, []);
-
-  return null;
+/** The session store's state, without a render for every streamed token. */
+const useSessionChrome = () => {
+  const store = getPiSessionStore();
+  const subscribe = React.useCallback((listener: () => void) => store.subscribe(listener, 'chrome'), [store]);
+  return React.useSyncExternalStore(subscribe, store.getState, store.getState);
 };
 
 export function SyncRuntimeEffects({ embeddedBackgroundWorkEnabled }: {
@@ -54,10 +30,7 @@ export function SyncRuntimeEffects({ embeddedBackgroundWorkEnabled }: {
   useSessionAutoCleanup(embeddedBackgroundWorkEnabled);
   useQueuedMessageAutoSend(embeddedBackgroundWorkEnabled);
 
-  // Catalog fill is intentional background coverage, not retention work:
-  // every runtime (full app, mobile, mini-chat) mounts this component, so
-  // the feeder stays unconditional here and never couples to the
-  // auto-delete preference or `embeddedBackgroundWorkEnabled`.
+  // Every app fills the catalog, whatever its background work.
   return <PiSessionCatalogFeeder />;
 }
 
@@ -67,87 +40,44 @@ export function SyncRuntimeEffects({ embeddedBackgroundWorkEnabled }: {
  * or resurrect a visible project from its process working directory.
  */
 const PiSessionBootstrapBridge: React.FC = () => {
-  const store = React.useMemo(() => getPiSessionStore(), []);
-  // Only chrome fields are consumed below. Subscribe on `chrome` so
-  // token deltas on background sessions do not wake this bridge. The
-  // `subscribe` closure must be stable across renders — a fresh
-  // closure makes `useSyncExternalStore` re-subscribe every render.
-  const subscribe = React.useMemo(
-    () => (listener: () => void) => store.subscribe(listener, 'chrome'),
-    [store],
-  );
-  const snapshot = React.useSyncExternalStore(subscribe, store.getState, store.getState);
-  const { selectedSessionId, directory, connection, focusPending } = snapshot;
+  const { selectedSessionId, directory, connection, focusPending } = useSessionChrome();
 
   React.useEffect(() => {
     if (!directory) return;
     // Focus moved again after this render (mobile's folder focus runs in the
     // same commit). Skip the stale value; the store already scheduled a
     // render with the new one. Writing it back would start a ping-pong.
-    if (normalizePath(store.getState().directory) !== normalizePath(directory)) return;
+    if (normalizePath(getPiSessionStore().getState().directory) !== normalizePath(directory)) return;
     const currentDirectory = useDirectoryStore.getState().currentDirectory;
     if (normalizePath(currentDirectory) !== normalizePath(directory)) {
-      useDirectoryStore.getState().setDirectory(directory, { showOverlay: false });
+      useDirectoryStore.getState().setDirectory(directory);
     }
     void useConfigStore.getState().activateDirectory(directory);
-  }, [directory, store]);
+  }, [directory]);
 
-  // The composer still reads the restored session UI store. Keep its complete
-  // identity synchronized, including project switches and the no-project state.
-  // While the focus pointer is still resolving, leave the existing UI store
-  // identity in place so the chat pane keeps its loader instead of clearing
-  // back to `ChatEmptyState`. Likewise, while the cluster is in its first
-  // attach `'loading'` window we don't want to clear the existing identity.
+  // The open session as the UI store has it, project switches and "none" too.
   React.useEffect(() => {
+    // Still finding out which one: keep the chat on its loader, not on empty.
+    if (focusPending) return;
     const ui = useSessionUIStore.getState();
     if (!selectedSessionId || !directory) {
-      if (connection === 'loading' || focusPending) return;
+      if (connection === 'loading') return;
       if (ui.currentSessionId !== null || ui.currentSessionDirectory !== null) {
         useSessionUIStore.setState({ currentSessionId: null, currentSessionDirectory: null });
       }
       return;
     }
-    if (focusPending) {
-      // Focus is still resolving — preserve the existing chat identity so
-      // the chat pane can show the PiChamber logo loader instead of
-      // `ChatEmptyState`.
-      return;
-    }
     // A user-opened draft is a blank-chat navigation intent. A stale URL or
     // background folder selection must not force-open a resident session and
     // dismiss it; genuine deep links are applied before a draft exists.
-    if (isNewSessionDraftActive(ui.newSessionDraft, ui.currentSessionId)) {
-      return;
-    }
+    if (isNewSessionDraftActive(ui.newSessionDraft, ui.currentSessionId)) return;
     if (ui.currentSessionId !== selectedSessionId || ui.currentSessionDirectory !== directory) {
-      // Close any open draft together with the session switch. The bridge
-      // intentionally uses setState (not setCurrentSession) to avoid
-      // duplicating session lifecycle work, but that bypasses
-      // closeNewSessionDraft(). Without this, ChatInput still sees
-      // newSessionDraft.open === true and renders draft-mode UI (welcome
-      // title, preset chips) even after the session has loaded.
-      const draftUpdate = ui.newSessionDraft?.open
-        ? {
-            newSessionDraft: {
-              id: null,
-              open: false as const,
-              selectedProjectId: null,
-              directoryOverride: null,
-              branchIntent: null,
-              worktreeIntent: null,
-              preserveDirectoryOverride: false,
-              parentID: null,
-              title: undefined,
-              initialPrompt: undefined,
-              syntheticParts: undefined,
-              targetFolderId: undefined,
-            },
-          }
-        : {};
+      // Not `setCurrentSession`, whose work the session store has done; so an
+      // open draft has to be closed here.
+      ui.closeNewSessionDraft();
       useSessionUIStore.setState({
         currentSessionId: selectedSessionId,
         currentSessionDirectory: directory,
-        ...draftUpdate,
       });
       markSessionViewed(selectedSessionId);
     }
@@ -156,32 +86,21 @@ const PiSessionBootstrapBridge: React.FC = () => {
   return null;
 };
 
-const ConfigStoreBootstrap: React.FC = () => {
-  const store = React.useMemo(() => getPiSessionStore(), []);
-  // Only `directory` and `connection` (chrome) are consumed below;
-  // subscribe on `chrome` so token deltas do not wake this bridge.
-  const subscribe = React.useMemo(
-    () => (listener: () => void) => store.subscribe(listener, 'chrome'),
-    [store],
-  );
-  const pi = React.useSyncExternalStore(subscribe, store.getState, store.getState);
+/** Loads the app's configuration and keeps it loaded across reconnects. */
+export const ConfigStoreBootstrap: React.FC = () => {
+  const { connection, directory } = useSessionChrome();
   const initializeApp = useConfigStore((state) => state.initializeApp);
   const isInitialized = useConfigStore((state) => state.isInitialized);
   const isConnected = useConfigStore((state) => state.isConnected);
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const providersCount = useConfigStore((state) => state.providers.length);
 
-  useConfigStoreReconciliation({
-    connection: pi.connection,
-    isInitialized,
-    isConnected,
-    initializeApp,
-  });
+  useConfigStoreReconciliation({ connection, isInitialized, isConnected, initializeApp });
 
   React.useEffect(() => {
-    if (!pi.directory || pi.connection !== 'ready' || !isConnected) return;
-    if (providersCount === 0) void loadProviders({ source: 'webApp:recovery' });
-  }, [isConnected, loadProviders, pi.connection, pi.directory, providersCount]);
+    if (!directory || connection !== 'ready' || !isConnected) return;
+    if (providersCount === 0) void loadProviders();
+  }, [isConnected, loadProviders, connection, directory, providersCount]);
 
   return null;
 };
@@ -193,13 +112,13 @@ export function SyncAppEffects({ embeddedBackgroundWorkEnabled }: {
   useWindowControlsOverlayLayout();
   useKeyboardShortcuts();
   useDesktopMenuActions();
+  useMiniChatPresence();
 
   return (
     <>
       <ConfigStoreBootstrap />
       <SyncRuntimeEffects embeddedBackgroundWorkEnabled={embeddedBackgroundWorkEnabled} />
       <PiSessionBootstrapBridge />
-      <MiniChatPresenceBridge />
       <WorktreeDiscovery />
     </>
   );

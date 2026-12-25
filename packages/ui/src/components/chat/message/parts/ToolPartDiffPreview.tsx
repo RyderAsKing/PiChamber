@@ -1,11 +1,10 @@
 import React from 'react';
 import { PatchDiff } from '@pierre/diffs/react';
 
-import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
-import { ensurePierreThemeRegistered } from '@/lib/shiki/appThemeRegistry';
-import { getDefaultTheme } from '@/lib/theme/themes';
 import type { DiffViewMode } from '../DiffViewToggle';
+import { usePierreThemeConfig } from '../usePierreThemeConfig';
 import { PlainDiffFallback } from './PlainDiffFallback';
+import { ToolErrorBoundary } from './ToolPartChrome';
 import { TOOL_DIFF_METRICS, TOOL_DIFF_UNSAFE_CSS } from './toolPartStyles';
 
 // Loaded lazily from ToolPart: this is the only part of the tool card that
@@ -13,79 +12,13 @@ import { TOOL_DIFF_METRICS, TOOL_DIFF_UNSAFE_CSS } from './toolPartStyles';
 // eager chat graph stays free of it and the chunk downloads on the first
 // rendered tool diff.
 
-const usePierreThemeConfig = () => {
-    const themeSystem = useOptionalThemeSystem();
-    const fallbackLightTheme = React.useMemo(() => getDefaultTheme(false), []);
-    const fallbackDarkTheme = React.useMemo(() => getDefaultTheme(true), []);
-
-    const availableThemes = React.useMemo(
-        () => themeSystem?.availableThemes ?? [fallbackLightTheme, fallbackDarkTheme],
-        [fallbackDarkTheme, fallbackLightTheme, themeSystem?.availableThemes],
-    );
-    const lightThemeId = themeSystem?.lightThemeId ?? fallbackLightTheme.metadata.id;
-    const darkThemeId = themeSystem?.darkThemeId ?? fallbackDarkTheme.metadata.id;
-
-    const lightTheme = React.useMemo(
-        () => availableThemes.find((theme) => theme.metadata.id === lightThemeId) ?? fallbackLightTheme,
-        [availableThemes, fallbackLightTheme, lightThemeId],
-    );
-    const darkTheme = React.useMemo(
-        () => availableThemes.find((theme) => theme.metadata.id === darkThemeId) ?? fallbackDarkTheme,
-        [availableThemes, darkThemeId, fallbackDarkTheme],
-    );
-
-    // Registration is synchronous module state inside @pierre/diffs; rendering
-    // a PatchDiff with these theme ids requires it to have happened first, so
-    // register during render rather than in an effect.
-    ensurePierreThemeRegistered(lightTheme);
-    ensurePierreThemeRegistered(darkTheme);
-
-    const currentVariant = themeSystem?.currentTheme.metadata.variant ?? 'light';
-
-    return {
-        pierreTheme: { light: lightTheme.metadata.id, dark: darkTheme.metadata.id },
-        pierreThemeType: currentVariant === 'dark' ? ('dark' as const) : ('light' as const),
-    };
-};
-
-class DiffPreviewErrorBoundary extends React.Component<{
-    resetKey: string;
-    fallback: React.ReactNode;
-    children: React.ReactNode;
-}, { hasError: boolean }> {
-    state = { hasError: false };
-
-    static getDerivedStateFromError(): { hasError: boolean } {
-        return { hasError: true };
-    }
-
-    componentDidUpdate(prevProps: { resetKey: string }) {
-        if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
-            this.setState({ hasError: false });
-        }
-    }
-
-    componentDidCatch(error: Error) {
-        if (process.env.NODE_ENV === 'development') {
-            console.warn('Tool diff preview failed; rendering raw patch instead.', error);
-        }
-    }
-
-    render() {
-        if (this.state.hasError) {
-            return this.props.fallback;
-        }
-        return this.props.children;
-    }
-}
-
-export interface ToolPartDiffPreviewProps {
+interface ToolPartDiffPreviewProps {
     diff: string;
     diffViewMode: DiffViewMode;
 }
 
 const ToolPartDiffPreview: React.FC<ToolPartDiffPreviewProps> = React.memo(({ diff, diffViewMode }) => {
-    const { pierreTheme, pierreThemeType } = usePierreThemeConfig();
+    const { theme, themeType } = usePierreThemeConfig();
     const options = React.useMemo(
         () => ({
             diffStyle: diffViewMode === 'side-by-side' ? 'split' as const : 'unified' as const,
@@ -96,25 +29,23 @@ const ToolPartDiffPreview: React.FC<ToolPartDiffPreviewProps> = React.memo(({ di
             maxLineDiffLength: 1000,
             expansionLineCount: 20,
             overflow: 'wrap' as const,
-            theme: pierreTheme,
-            themeType: pierreThemeType,
+            theme,
+            themeType,
             unsafeCSS: TOOL_DIFF_UNSAFE_CSS,
         }),
-        [diffViewMode, pierreTheme, pierreThemeType]
+        [diffViewMode, theme, themeType]
     );
-
-    const fallback = <PlainDiffFallback diff={diff} />;
 
     return (
         <div className="typography-code px-1 pb-1 pt-0">
-            <DiffPreviewErrorBoundary resetKey={diff} fallback={fallback}>
+            <ToolErrorBoundary resetKey={diff} fallback={() => <PlainDiffFallback diff={diff} />}>
                 <PatchDiff
                     patch={diff}
                     metrics={TOOL_DIFF_METRICS}
                     options={options}
                     className="block w-full"
                 />
-            </DiffPreviewErrorBoundary>
+            </ToolErrorBoundary>
         </div>
     );
 });

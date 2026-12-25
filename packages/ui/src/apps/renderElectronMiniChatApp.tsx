@@ -7,38 +7,15 @@ import { SessionAuthGate } from '@/components/auth/SessionAuthGate';
 import { ThemeSystemProvider } from '@/contexts/ThemeSystemContext';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import type { RuntimeAPIs } from '@/lib/api/types';
-import { startAppearanceAutoSave } from '@/lib/appearanceAutoSave';
-import { applyPersistedDirectoryPreferences } from '@/lib/directoryPersistence';
-import { syncDesktopSettings } from '@/lib/persistence';
-import { startModelPrefsAutoSave } from '@/lib/modelPrefsAutoSave';
-import { startSettingsResumeSync } from '@/lib/settingsResumeSync';
-import { startTypographyWatcher } from '@/lib/typographyWatcher';
 import { ElectronMiniChatApp } from './ElectronMiniChatApp';
-
-const initializeSharedPreferences = () => {
-  void (async () => {
-    try {
-      await Promise.all([
-        syncDesktopSettings(),
-        applyPersistedDirectoryPreferences(),
-      ]);
-    } catch (err) {
-      console.error('[mini-chat-main] settings init failed:', err);
-    }
-
-    startAppearanceAutoSave();
-    startModelPrefsAutoSave();
-    startSettingsResumeSync();
-    startTypographyWatcher();
-  })();
-};
+import { loadPreferences } from './loadPreferences';
 
 export function renderElectronMiniChatApp(apis?: RuntimeAPIs) {
   const resolved = apis ?? getRegisteredRuntimeAPIs();
   if (!resolved) {
     throw new Error('Runtime APIs not registered');
   }
-  initializeSharedPreferences();
+  void loadPreferences();
 
   const rootElement = document.getElementById('root');
   if (!rootElement) {
@@ -47,11 +24,11 @@ export function renderElectronMiniChatApp(apis?: RuntimeAPIs) {
 
   createRoot(rootElement).render(
     <StrictMode>
-        <ThemeSystemProvider>
-              <SessionAuthGate>
-              <ElectronMiniChatApp apis={resolved} />
-            </SessionAuthGate>
-          </ThemeSystemProvider>
+      <ThemeSystemProvider>
+        <SessionAuthGate>
+          <ElectronMiniChatApp apis={resolved} />
+        </SessionAuthGate>
+      </ThemeSystemProvider>
     </StrictMode>,
   );
 }

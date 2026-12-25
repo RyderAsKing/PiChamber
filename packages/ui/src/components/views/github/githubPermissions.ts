@@ -1,59 +1,54 @@
 import type { GitHubCapabilities } from '@/lib/api/types';
 
-/**
- * Shared viewer-permission gating for the PR and Issues surfaces.
- * Both entities gate the same way: state transitions that are impossible
- * stay disabled with a reason, push-gated actions allow the author on their
- * own item, and comments need read access. Without a permission shape (or on
- * resolution fallback) everything is attempted and server errors surface in
- * place.
- */
-
 export type ActionGate = { allowed: boolean; reason: string | null };
 
 /**
- * Viewer access for permission gating: server `capabilities` plus whether
- * the viewer authored the PR/issue. Omitted (undefined) when the server
- * sent no permission shape — gating degrades to attempting the action and
- * surfacing server errors in place.
+ * What the viewer may do with one issue or pull request. Without it, or when
+ * GitHub's answer could not be read, every action is on and GitHub's own
+ * refusal is shown instead.
  */
 export type ViewerAccess = {
   capabilities?: GitHubCapabilities | null;
-  /** True when the viewer authored this PR/issue (case-insensitive login match). */
   isAuthor?: boolean;
-  /** True when permission resolution failed: everything stays enabled. */
+  /** Reading the permissions failed. */
   permissionFallback?: boolean;
 } | null | undefined;
 
-/** True when the viewer authored the item (case-insensitive login match). */
-export const isAuthorLogin = (authorLogin?: string | null, viewerLogin?: string | null): boolean => {
-  if (!authorLogin || !viewerLogin) return false;
-  return authorLogin.toLowerCase() === viewerLogin.toLowerCase();
+type AccessSource = {
+  capabilities?: GitHubCapabilities | null;
+  viewerLogin?: string | null;
+  viewerPermission?: { fallback?: boolean } | null;
 };
 
-/** Push-gated action (merge, labels, resolve): the author exception does not apply. */
-export const requiresPush = (access: ViewerAccess): boolean => {
-  if (!access || access.permissionFallback) return false;
-  return access.capabilities?.canPush !== true;
+/** What the viewer may do, from the detail read of the item they opened. */
+export const viewerAccess = (detail: AccessSource | null, authorLogin: string | null | undefined) => ({
+  capabilities: detail?.capabilities ?? null,
+  isAuthor: Boolean(authorLogin) && authorLogin?.toLowerCase() === detail?.viewerLogin?.toLowerCase(),
+  permissionFallback: detail?.viewerPermission?.fallback === true,
+});
+
+/** The first reason given turns the action off. */
+export const gate = (...reasons: Array<string | false | null | undefined>): ActionGate => {
+  const reason = reasons.find(Boolean) || null;
+  return { allowed: !reason, reason };
 };
 
-/** Author-or-push action (close/reopen/edit): authors act on their own items. */
-export const requiresPushOrAuthor = (access: ViewerAccess): boolean => {
-  if (!access || access.permissionFallback) return false;
-  if (access.isAuthor) return false;
-  return access.capabilities?.canPush !== true;
-};
+const lacks = (access: ViewerAccess, capability: keyof GitHubCapabilities): boolean =>
+  Boolean(access && !access.permissionFallback && access.capabilities?.[capability] !== true);
 
-/** Comments and reviews require read access. */
-export const gateCommentAccess = (access: ViewerAccess): ActionGate => {
-  if (!access || access.permissionFallback) return { allowed: true, reason: null };
-  if (access.capabilities?.canComment !== true) return { allowed: false, reason: 'You need read access to comment' };
-  return { allowed: true, reason: null };
-};
+/** For `gate`: why someone without write access cannot do `what`. */
+export const needsPush = (access: ViewerAccess, what: string): string | false =>
+  lacks(access, 'canPush') && `You need write access to ${what}`;
 
-/** Shared title validation for the create-PR / create-issue forms. */
-export const titleValidationError = (title: string, maxLength: number): string | null => {
+/** The same, for what authors may also do with their own. */
+export const needsPushOrAuthor = (access: ViewerAccess, what: string): string | false =>
+  !access?.isAuthor && lacks(access, 'canPush') && `You need write access or be the author to ${what}`;
+
+export const gateComment = (access: ViewerAccess): ActionGate =>
+  gate(lacks(access, 'canComment') && 'You need read access to comment');
+
+/** What is wrong with the title of a new pull request or issue. */
+export const titleError = (title: string, maxLength: number): string | undefined => {
   if (!title.trim()) return 'Enter a title';
-  if (title.trim().length > maxLength) return `Title is too long (max ${maxLength} characters)`;
-  return null;
+  return title.trim().length > maxLength ? `Title is too long (max ${maxLength} characters)` : undefined;
 };

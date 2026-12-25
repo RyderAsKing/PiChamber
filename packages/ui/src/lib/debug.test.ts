@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 
-import { PiSessionStore, getPiSessionStore } from '@/apps/pi-session-store';
+import { type PiSessionStore, getPiSessionStore } from '@/apps/pi-session-store';
 import type { PiReducerMessage, PiReducerSessionState } from '@/lib/pi/event-reducer';
 import { createReducerPartMap } from '@/lib/pi/event-reducer';
+import { insideStore } from '@/sync/__tests__/store-inside';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { debugUtils } from './debug';
 
@@ -42,15 +43,8 @@ const reducerMessage = (
   ...overrides,
 });
 
-interface StoreInternal {
-  state: ReturnType<PiSessionStore['getState']>;
-}
-
-const asInternal = (store: PiSessionStore): StoreInternal => store as unknown as StoreInternal;
-
 /** Seed a two-session resident cluster: A streaming an assistant turn, B idle. */
 const seedCluster = (store: PiSessionStore): void => {
-  const internal = asInternal(store);
   const sessionA = reducerSession({
     sessionId: 'a',
     lastSequence: 1,
@@ -59,13 +53,12 @@ const seedCluster = (store: PiSessionStore): void => {
     messages: new Map([['m1', reducerMessage({ id: 'm1', role: 'assistant', streaming: true })]]),
   });
   const sessionB = reducerSession({ sessionId: 'b', lastSequence: 1 });
-  internal.state = {
-    ...store.getState(),
+  insideStore(store).core.patch({
     reducer: {
       bySession: new Map([['a', sessionA], ['b', sessionB]]),
       lastSequence: new Map([['a', 1], ['b', 1]]),
     },
-  };
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -90,19 +83,17 @@ describe('debugUtils.getStreamingState', () => {
   test('reports no streaming id once the resident reducer settles', () => {
     const store = getPiSessionStore();
     seedCluster(store);
-    const internal = asInternal(store);
-    const sessionA = reducerSession({
+      const sessionA = reducerSession({
       sessionId: 'a',
       lastSequence: 2,
       lifecycle: 'idle',
     });
-    internal.state = {
-      ...store.getState(),
+    insideStore(store).core.patch({
       reducer: {
         bySession: new Map([['a', sessionA]]),
         lastSequence: new Map([['a', 2]]),
       },
-    };
+    });
     useSessionUIStore.setState({ currentSessionId: 'a' });
 
     const snapshot = debugUtils.getStreamingState();

@@ -6,9 +6,7 @@ import type { PiExtensionDialogPayload } from '@/lib/pi/protocol';
 import { markQuestionDrawn, sameToolQuestions, selectToolQuestions, toPluginQuestion } from '@/plugins/questions';
 import type { PluginQuestion } from '@/plugins/types';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
-import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import AssistantTextPart from '../message/parts/AssistantTextPart';
-import type { StreamPhase } from '../message/types';
 import type { TurnActivityRecord, TurnRecord } from '../lib/turns/types';
 import type { TurnArtifact } from './useTurnArtifacts';
 
@@ -16,7 +14,6 @@ import type { TurnArtifact } from './useTurnArtifacts';
 type TurnStrandItem =
     | { kind: 'text'; activity: TurnActivityRecord }
     | { kind: 'artifact'; artifact: TurnArtifact };
-
 
 const NO_QUESTIONS: PiExtensionDialogPayload[] = [];
 
@@ -68,18 +65,11 @@ function ArtifactItem({ artifact, directory, question, sessionId }: {
     );
 }
 
-interface StrandStreamProps {
-    isLiveTurn: boolean;
-    activeStreamingMessageId?: string | null;
-    activeStreamingPhase?: StreamPhase | null;
-    onContentChange?: (reason?: ContentChangeReason) => void;
-}
-
-/** Only mounted for a turn that has artifacts, so other turns skip the lookups. */
-function ArtifactList({ items, sessionId, isLiveTurn, activeStreamingMessageId, activeStreamingPhase, onContentChange }: {
+function ArtifactList({ items, sessionId, streamingMessageId }: {
     items: TurnStrandItem[];
     sessionId: string | undefined;
-} & StrandStreamProps) {
+    streamingMessageId: string | null;
+}) {
     const directory = useEffectiveDirectory() ?? null;
     const questions = useToolQuestions(sessionId);
     return (
@@ -87,14 +77,12 @@ function ArtifactList({ items, sessionId, isLiveTurn, activeStreamingMessageId, 
             {items.map((item) => {
                 if (item.kind === 'text') {
                     const { activity } = item;
-                    const streaming = isLiveTurn && activeStreamingMessageId && activity.messageId === activeStreamingMessageId;
                     return (
                         <AssistantTextPart
                             key={activity.id}
                             part={activity.part}
                             messageId={activity.messageId}
-                            streamPhase={streaming ? activeStreamingPhase ?? 'streaming' : 'completed'}
-                            onContentChange={onContentChange}
+                            isStreaming={activity.messageId === streamingMessageId}
                         />
                     );
                 }
@@ -129,7 +117,11 @@ function ArtifactList({ items, sessionId, isLiveTurn, activeStreamingMessageId, 
  * it as `question`, and its component must offer every choice: the dock
  * above the composer folds to one line while the question is drawn here.
  */
-const TurnPluginArtifacts: React.FC<{ turn: TurnRecord; artifacts: TurnArtifact[] } & StrandStreamProps> = ({ turn, artifacts, ...stream }) => {
+const TurnPluginArtifacts: React.FC<{
+    turn: TurnRecord;
+    artifacts: TurnArtifact[];
+    streamingMessageId: string | null;
+}> = ({ turn, artifacts, streamingMessageId }) => {
     const items = React.useMemo((): TurnStrandItem[] => {
         const byId = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
         return turn.activityParts.flatMap((activity): TurnStrandItem[] => {
@@ -139,8 +131,7 @@ const TurnPluginArtifacts: React.FC<{ turn: TurnRecord; artifacts: TurnArtifact[
         });
     }, [artifacts, turn.activityParts]);
 
-    if (artifacts.length === 0) return null;
-    return <ArtifactList items={items} sessionId={turn.userMessage.info.sessionID} {...stream} />;
+    return <ArtifactList items={items} sessionId={turn.userMessage.info.sessionID} streamingMessageId={streamingMessageId} />;
 };
 
 export default React.memo(TurnPluginArtifacts);

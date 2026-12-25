@@ -1,540 +1,244 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 
 import { writeFileAtomicSync } from '../fs/atomic-write.js';
-import { resolvePiChamberDataDir, resolvePiChamberDataPath } from '../pichamber-data-dir.js';
+import { resolvePiChamberDataPath } from '../pichamber-data-dir.js';
+import { httpOrigin, requestOrigin } from '../security/request-address.js';
 import { loadWebAuthnLibrary } from './webauthn-library.js';
 
-const DEFAULT_STORE_VERSION = 1;
-const DEFAULT_CHALLENGE_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_RP_NAME = 'PiChamber';
+const STORE_VERSION = 1;
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
-const PICHAMBER_DATA_DIR = resolvePiChamberDataDir();
-const PASSKEY_STORE_FILE = resolvePiChamberDataPath('ui-passkeys.json');
+const randomId = (bytes) => crypto.randomBytes(bytes).toString('base64url');
 
-const createUserId = () => crypto.randomBytes(32).toString('base64url');
+const passkeyError = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 
-const decodeUserId = (value) => {
-  if (typeof value !== 'string' || !value) {
-    return null;
-  }
+const labelOf = (value, fallback) => (
+  (typeof value === 'string' && value.trim().replace(/\s+/g, ' ').slice(0, 120)) || fallback
+);
 
-  try {
-    return Uint8Array.from(Buffer.from(value, 'base64url'));
-  } catch {
-    return null;
-  }
+/** The host a passkey belongs to: the one the browser shows, without its port. */
+const rpIdOf = (req) => {
+  const origin = requestOrigin(req);
+  return origin ? new URL(origin).hostname.replace(/^\[|\]$/g, '') : '';
 };
 
-const normalizeLabel = (value, fallback) => {
-  if (typeof value !== 'string') {
-    return fallback;
-  }
-  const normalized = value.trim().replace(/\s+/g, ' ');
-  return normalized ? normalized.slice(0, 120) : fallback;
-};
-
-const normalizeHost = (value) => {
-  if (typeof value !== 'string') {
-    return '';
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return '';
-  }
-
-  if (trimmed.startsWith('[')) {
-    const end = trimmed.indexOf(']');
-    return end >= 0 ? trimmed.slice(1, end).toLowerCase() : trimmed.toLowerCase();
-  }
-
-  const colonIndex = trimmed.indexOf(':');
-  return (colonIndex >= 0 ? trimmed.slice(0, colonIndex) : trimmed).toLowerCase();
-};
-
-const isLocalRpId = (rpID) => rpID === 'localhost' || rpID === '127.0.0.1' || rpID === '::1';
-
-const getCurrentRequestOrigin = (req) => {
-  const forwardedProto = typeof req.headers['x-forwarded-proto'] === 'string'
-    ? req.headers['x-forwarded-proto'].split(',')[0].trim().toLowerCase()
-    : '';
-  const protocol = forwardedProto || (req.socket?.encrypted ? 'https' : 'http');
-  const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string'
-    ? req.headers['x-forwarded-host'].split(',')[0].trim()
-    : '';
-  const host = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
-
-  if (!host) {
-    return '';
-  }
-
-  return `${protocol}://${host}`;
-};
-
-const getCurrentRpId = (req) => {
-  const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string'
-    ? req.headers['x-forwarded-host'].split(',')[0].trim()
-    : '';
-  const host = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
-  return normalizeHost(host || req.hostname || '');
-};
-
-const parseStoredPasskey = (record) => {
-  if (!record || typeof record !== 'object') {
-    return null;
-  }
-
-  if (typeof record.id !== 'string' || typeof record.publicKey !== 'string' || typeof record.rpID !== 'string') {
-    return null;
-  }
-
+const parsePasskey = (record) => {
+  if (typeof record?.id !== 'string' || typeof record.publicKey !== 'string' || typeof record.rpID !== 'string') return null;
   return {
     id: record.id,
     publicKey: record.publicKey,
-    counter: typeof record.counter === 'number' && Number.isFinite(record.counter) ? record.counter : 0,
-    transports: Array.isArray(record.transports)
-      ? record.transports.filter((value) => typeof value === 'string')
-      : [],
-    deviceType: typeof record.deviceType === 'string' ? record.deviceType : 'singleDevice',
+    counter: Number.isFinite(record.counter) ? record.counter : 0,
+    transports: Array.isArray(record.transports) ? record.transports : [],
+    deviceType: record.deviceType ?? 'singleDevice',
     backedUp: record.backedUp === true,
-    createdAt: typeof record.createdAt === 'number' ? record.createdAt : Date.now(),
-    lastUsedAt: typeof record.lastUsedAt === 'number' ? record.lastUsedAt : null,
-    label: normalizeLabel(record.label, 'Unnamed device'),
+    createdAt: record.createdAt ?? Date.now(),
+    lastUsedAt: record.lastUsedAt ?? null,
+    label: labelOf(record.label, 'Unnamed device'),
     rpID: record.rpID,
   };
 };
 
+/** Challenges handed to browsers; each is good for one answer. */
+const createChallenges = () => {
+  const open = new Map();
+  return {
+    add(challenge) {
+      for (const [id, { expiresAt }] of open) {
+        if (Date.now() >= expiresAt) open.delete(id);
+      }
+      const requestId = randomId(16);
+      open.set(requestId, { ...challenge, expiresAt: Date.now() + CHALLENGE_TTL_MS });
+      return requestId;
+    },
+    take(requestId, expiredMessage) {
+      const challenge = open.get(requestId);
+      open.delete(requestId);
+      if (!challenge || Date.now() >= challenge.expiresAt) throw passkeyError(400, expiredMessage);
+      return challenge;
+    },
+    clear: () => open.clear(),
+  };
+};
+
+/**
+ * Passkeys for the browser UI, kept in `ui-passkeys.json`. They belong to the
+ * UI password: `passwordBinding` changes with it, and the passkeys made under
+ * another binding are dropped. A passkey is usable only at the host it was made
+ * at. Errors carry the `statusCode` to answer with.
+ */
 export const createUiPasskeys = ({
   passwordBinding,
   getPublicUrl = () => null,
-  storeFile = PASSKEY_STORE_FILE,
-  rpName = DEFAULT_RP_NAME,
-  challengeTtlMs = DEFAULT_CHALLENGE_TTL_MS,
+  storeFile = resolvePiChamberDataPath('ui-passkeys.json'),
   loadLibrary = loadWebAuthnLibrary,
-} = {}) => {
-  const registrationChallenges = new Map();
-  const authenticationChallenges = new Map();
+}) => {
+  const registrations = createChallenges();
+  const authentications = createChallenges();
 
-  const persistStore = (store) => {
-    // Atomic replace so a concurrent server never reads a torn store.
-    writeFileAtomicSync(storeFile, JSON.stringify(store, null, 2));
-  };
+  // Replaced in one step, so another server never reads half a store.
+  const save = (store) => writeFileAtomicSync(storeFile, JSON.stringify(store, null, 2));
 
-  const createEmptyStore = () => ({
-    version: DEFAULT_STORE_VERSION,
-    userID: createUserId(),
-    passwordBinding,
-    passkeys: [],
-  });
-
-  const loadStore = () => {
-    let store = createEmptyStore();
-
-    try {
-      if (fs.existsSync(storeFile)) {
-        const raw = fs.readFileSync(storeFile, 'utf8');
-        const parsed = JSON.parse(raw);
-        store = {
-          version: DEFAULT_STORE_VERSION,
-          userID: decodeUserId(parsed?.userID) ? parsed.userID : store.userID,
-          passwordBinding: typeof parsed?.passwordBinding === 'string' ? parsed.passwordBinding : '',
-          passkeys: Array.isArray(parsed?.passkeys) ? parsed.passkeys.map(parseStoredPasskey).filter(Boolean) : [],
-        };
-      }
-    } catch (error) {
-      console.warn('[UI Passkeys] Failed to read passkey store:', error?.message || error);
-    }
-
-    if (!passwordBinding) {
-      if (store.passkeys.length > 0 || store.passwordBinding) {
-        store = { ...store, passkeys: [], passwordBinding: '' };
-        persistStore(store);
-      }
-      return store;
-    }
-
-    if (store.passwordBinding !== passwordBinding) {
-        store = {
-          version: DEFAULT_STORE_VERSION,
-          userID: store.userID || createUserId(),
-          passwordBinding,
-          passkeys: [],
-        };
-      persistStore(store);
-      return store;
-    }
-
-    if (!fs.existsSync(storeFile)) {
-      persistStore(store);
-    }
-
+  const startOver = (userID = randomId(32)) => {
+    const store = { version: STORE_VERSION, userID, passwordBinding, passkeys: [] };
+    save(store);
     return store;
   };
 
-  const cleanupChallengeMap = (map) => {
-    const now = Date.now();
-    for (const [requestId, record] of map.entries()) {
-      if (!record || now >= record.expiresAt) {
-        map.delete(requestId);
-      }
-    }
-  };
-
-  const buildOriginCandidates = async (req) => {
-    const origins = new Set();
-    const currentOrigin = getCurrentRequestOrigin(req);
-    if (currentOrigin) {
-      origins.add(currentOrigin);
-    }
-
+  const load = () => {
+    let stored;
     try {
-      const publicUrl = getPublicUrl();
-      if (typeof publicUrl === 'string' && publicUrl.trim().length > 0) {
-        origins.add(new URL(publicUrl.trim()).origin);
-      }
-    } catch {
+      stored = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+    } catch (error) {
+      if (error?.code === 'ENOENT') return startOver();
+      // Read as empty, the next save would forget every passkey.
+      console.warn('[UI Passkeys] Failed to read passkey store:', error?.code ?? 'not valid JSON');
+      throw passkeyError(500, 'The saved passkeys cannot be read. Sign in with the password instead.');
     }
-
-    return Array.from(origins);
-  };
-
-  const assertEnabled = () => {
-    if (!passwordBinding) {
-      const error = new Error('Passkeys require UI password protection to be enabled');
-      error.statusCode = 400;
-      throw error;
-    }
-  };
-
-  const getPasskeysForRpId = (store, rpID) => store.passkeys.filter((passkey) => passkey.rpID === rpID);
-
-  const getStatus = (req) => {
-    const store = loadStore();
-    const rpID = getCurrentRpId(req);
+    const userID = typeof stored?.userID === 'string' && stored.userID ? stored.userID : undefined;
+    if (stored?.passwordBinding !== passwordBinding) return startOver(userID);
     return {
-      enabled: Boolean(passwordBinding),
-      hasPasskeys: Boolean(rpID) && getPasskeysForRpId(store, rpID).length > 0,
-      passkeyCount: Boolean(rpID) ? getPasskeysForRpId(store, rpID).length : 0,
-      rpID,
-    };
-  };
-
-  const listPasskeys = (req) => {
-    assertEnabled();
-
-    const store = loadStore();
-    const rpID = getCurrentRpId(req);
-    if (!rpID) {
-      return [];
-    }
-
-    return getPasskeysForRpId(store, rpID).map((passkey) => ({
-      id: passkey.id,
-      label: passkey.label,
-      createdAt: passkey.createdAt,
-      lastUsedAt: passkey.lastUsedAt,
-      deviceType: passkey.deviceType,
-      backedUp: passkey.backedUp,
-    }));
-  };
-
-  const revokePasskey = (req, passkeyId) => {
-    assertEnabled();
-
-    const normalizedPasskeyId = typeof passkeyId === 'string' ? passkeyId.trim() : '';
-    if (!normalizedPasskeyId) {
-      const error = new Error('Passkey ID is required');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    const store = loadStore();
-    const rpID = getCurrentRpId(req);
-    const existingPasskey = store.passkeys.find((passkey) => passkey.id === normalizedPasskeyId && passkey.rpID === rpID);
-
-    if (!existingPasskey) {
-      const error = new Error('Passkey not found for this host');
-      error.statusCode = 404;
-      throw error;
-    }
-
-    const nextPasskeys = store.passkeys.filter((passkey) => !(passkey.id === normalizedPasskeyId && passkey.rpID === rpID));
-    persistStore({
-      ...store,
+      version: STORE_VERSION,
+      userID: userID ?? randomId(32),
       passwordBinding,
-      passkeys: nextPasskeys,
-    });
-
-    return {
-      revoked: true,
-      passkeyCount: nextPasskeys.filter((passkey) => passkey.rpID === rpID).length,
+      passkeys: Array.isArray(stored.passkeys) ? stored.passkeys.map(parsePasskey).filter(Boolean) : [],
     };
   };
 
-  const clearAllPasskeys = () => {
-    assertEnabled();
+  const passkeysAt = (rpID, { passkeys } = load()) => passkeys.filter((passkey) => passkey.rpID === rpID);
 
-    const store = loadStore();
-    const clearedCount = store.passkeys.length;
-    persistStore({
-      ...store,
-      userID: crypto.randomBytes(32).toString('base64url'),
-      passwordBinding,
-      passkeys: [],
-    });
+  const credentialIds = (passkeys) => passkeys.map(({ id, transports }) => ({ id, transports }));
 
-    return {
-      cleared: true,
-      clearedCount,
-    };
-  };
+  /** What an answer to a challenge from this request must match. */
+  const expectationsOf = (req) => ({
+    origins: [...new Set([requestOrigin(req), httpOrigin(getPublicUrl())].filter(Boolean))],
+    rpID: rpIdOf(req),
+  });
 
-  const beginRegistration = async (req, { label } = {}) => {
-    assertEnabled();
-    cleanupChallengeMap(registrationChallenges);
-
-    const rpID = getCurrentRpId(req);
-    if (!rpID) {
-      const error = new Error('Unable to resolve a valid passkey host for this request');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    const currentOrigin = getCurrentRequestOrigin(req);
-    if (!currentOrigin) {
-      const error = new Error('Unable to resolve a valid passkey origin for this request');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    const store = loadStore();
-    const userID = decodeUserId(store.userID);
-    if (!userID) {
-      const error = new Error('Passkey storage is invalid. Please try again.');
-      error.statusCode = 500;
-      throw error;
-    }
-
-    const { generateRegistrationOptions } = await loadLibrary();
-    const options = await generateRegistrationOptions({
-      rpName,
-      rpID,
-      userID,
-      userName: 'pichamber-ui',
-      userDisplayName: 'PiChamber UI',
-      attestationType: 'none',
-      excludeCredentials: getPasskeysForRpId(store, rpID).map((passkey) => ({
-        id: passkey.id,
-        transports: passkey.transports,
-      })),
-      authenticatorSelection: {
-        residentKey: 'required',
-        userVerification: 'required',
-      },
-    });
-
-    const requestId = crypto.randomBytes(16).toString('base64url');
-    registrationChallenges.set(requestId, {
-      challenge: options.challenge,
-      expectedOrigins: await buildOriginCandidates(req),
-      expectedRPIDs: [rpID],
-      rpID,
-      label: normalizeLabel(label, 'This device'),
-      createdAt: Date.now(),
-      expiresAt: Date.now() + challengeTtlMs,
-    });
-
-    return {
-      requestId,
-      optionsJSON: options,
-    };
-  };
-
-  const finishRegistration = async (payload) => {
-    assertEnabled();
-    cleanupChallengeMap(registrationChallenges);
-    const { verifyRegistrationResponse } = await loadLibrary();
-
-    const store = loadStore();
-    const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
-    const response = payload?.response;
-
-    const matchingRecord = requestId ? registrationChallenges.get(requestId) : null;
-    if (!matchingRecord) {
-      const error = new Error('Passkey setup has expired. Please try again.');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    registrationChallenges.delete(requestId);
-
-    const verification = await verifyRegistrationResponse({
-      response,
-      expectedChallenge: matchingRecord.challenge,
-      expectedOrigin: matchingRecord.expectedOrigins,
-      expectedRPID: matchingRecord.expectedRPIDs,
-      requireUserVerification: true,
-    });
-
-    if (!verification.verified || !verification.registrationInfo) {
-      const error = new Error('Passkey registration could not be verified');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    const {
-      credential,
-      credentialDeviceType,
-      credentialBackedUp,
-    } = verification.registrationInfo;
-
-    const nextPasskeys = store.passkeys.filter((passkey) => passkey.id !== credential.id);
-    nextPasskeys.push({
-      id: credential.id,
-      publicKey: Buffer.from(credential.publicKey).toString('base64url'),
-      counter: credential.counter,
-      transports: Array.isArray(credential.transports) ? credential.transports.filter((value) => typeof value === 'string') : [],
-      deviceType: credentialDeviceType,
-      backedUp: credentialBackedUp,
-      createdAt: Date.now(),
-      lastUsedAt: null,
-      label: matchingRecord.label,
-      rpID: matchingRecord.rpID,
-    });
-
-    persistStore({
-      ...store,
-      passwordBinding,
-      passkeys: nextPasskeys,
-    });
-
-    return {
-      verified: true,
-      passkeyCount: nextPasskeys.filter((passkey) => passkey.rpID === matchingRecord.rpID).length,
-    };
-  };
-
-  const beginAuthentication = async (req) => {
-    assertEnabled();
-    cleanupChallengeMap(authenticationChallenges);
-
-    const store = loadStore();
-    const rpID = getCurrentRpId(req);
-    const passkeys = getPasskeysForRpId(store, rpID);
-
-    if (!rpID || passkeys.length === 0) {
-      const error = new Error('No passkeys are registered for this host yet');
-      error.statusCode = 404;
-      throw error;
-    }
-
-    const { generateAuthenticationOptions } = await loadLibrary();
-    const options = await generateAuthenticationOptions({
-      rpID,
-      userVerification: 'required',
-      allowCredentials: passkeys.map((passkey) => ({
-        id: passkey.id,
-        transports: passkey.transports,
-      })),
-    });
-
-    const requestId = crypto.randomBytes(16).toString('base64url');
-    authenticationChallenges.set(requestId, {
-      challenge: options.challenge,
-      expectedOrigins: await buildOriginCandidates(req),
-      expectedRPIDs: [rpID],
-      createdAt: Date.now(),
-      expiresAt: Date.now() + challengeTtlMs,
-    });
-
-    return {
-      requestId,
-      optionsJSON: options,
-    };
-  };
-
-  const finishAuthentication = async (payload) => {
-    assertEnabled();
-    cleanupChallengeMap(authenticationChallenges);
-    const { verifyAuthenticationResponse } = await loadLibrary();
-
-    const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
-    const response = payload?.response;
-    const store = loadStore();
-    const passkey = store.passkeys.find((item) => item.id === response?.id);
-
-    if (!passkey) {
-      const error = new Error('That passkey is not registered for this PiChamber instance');
-      error.statusCode = 404;
-      throw error;
-    }
-
-    const matchingRecord = requestId ? authenticationChallenges.get(requestId) : null;
-    if (!matchingRecord) {
-      const error = new Error('Passkey sign-in has expired. Please try again.');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    authenticationChallenges.delete(requestId);
-
-    const verification = await verifyAuthenticationResponse({
-      response,
-      expectedChallenge: matchingRecord.challenge,
-      expectedOrigin: matchingRecord.expectedOrigins,
-      expectedRPID: matchingRecord.expectedRPIDs,
-      credential: {
-        id: passkey.id,
-        publicKey: Buffer.from(passkey.publicKey, 'base64url'),
-        counter: passkey.counter,
-        transports: passkey.transports,
-      },
-      requireUserVerification: true,
-    });
-
-    if (!verification.verified || !verification.authenticationInfo) {
-      const error = new Error('Passkey sign-in could not be verified');
-      error.statusCode = 400;
-      throw error;
-    }
-
-    const nextPasskeys = store.passkeys.map((item) => (
-      item.id === passkey.id
-        ? {
-            ...item,
-            counter: verification.authenticationInfo.newCounter,
-            lastUsedAt: Date.now(),
-          }
-        : item
-    ));
-
-    persistStore({
-      ...store,
-      passwordBinding,
-      passkeys: nextPasskeys,
-    });
-
-    return { verified: true };
-  };
-
-  const dispose = () => {
-    registrationChallenges.clear();
-    authenticationChallenges.clear();
-  };
+  const verificationOf = ({ challenge, origins, rpID }, response) => ({
+    response,
+    expectedChallenge: challenge,
+    expectedOrigin: origins,
+    expectedRPID: [rpID],
+    requireUserVerification: true,
+  });
 
   return {
-    enabled: Boolean(passwordBinding),
-    getStatus,
-    listPasskeys,
-    revokePasskey,
-    clearAllPasskeys,
-    beginRegistration,
-    finishRegistration,
-    beginAuthentication,
-    finishAuthentication,
-    dispose,
-    isLocalRpId,
+    getStatus(req) {
+      const rpID = rpIdOf(req);
+      const passkeyCount = passkeysAt(rpID).length;
+      return { enabled: true, hasPasskeys: passkeyCount > 0, passkeyCount, rpID };
+    },
+
+    listPasskeys: (req) => passkeysAt(rpIdOf(req)).map(({ id, label, createdAt, lastUsedAt, deviceType, backedUp }) => (
+      { id, label, createdAt, lastUsedAt, deviceType, backedUp }
+    )),
+
+    revokePasskey(req, id) {
+      const store = load();
+      const rpID = rpIdOf(req);
+      const passkeys = store.passkeys.filter((passkey) => passkey.id !== id || passkey.rpID !== rpID);
+      if (passkeys.length === store.passkeys.length) throw passkeyError(404, 'Passkey not found for this host');
+      save({ ...store, passkeys });
+      return { revoked: true, passkeyCount: passkeysAt(rpID, { passkeys }).length };
+    },
+
+    /** Forgets every passkey, a store that cannot be read included. */
+    clearAllPasskeys() {
+      let clearedCount = 0;
+      try {
+        clearedCount = load().passkeys.length;
+      } catch {
+        // Unknown how many there were.
+      }
+      startOver();
+      return { clearedCount };
+    },
+
+    async beginRegistration(req, { label } = {}) {
+      const expected = expectationsOf(req);
+      if (!expected.rpID) throw passkeyError(400, 'Unable to resolve a valid passkey host for this request');
+      const store = load();
+      const { generateRegistrationOptions } = await loadLibrary();
+      const optionsJSON = await generateRegistrationOptions({
+        rpName: 'PiChamber',
+        rpID: expected.rpID,
+        userID: Uint8Array.from(Buffer.from(store.userID, 'base64url')),
+        userName: 'pichamber-ui',
+        userDisplayName: 'PiChamber UI',
+        attestationType: 'none',
+        excludeCredentials: credentialIds(passkeysAt(expected.rpID, store)),
+        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+      });
+      const requestId = registrations.add({ ...expected, challenge: optionsJSON.challenge, label: labelOf(label, 'This device') });
+      return { requestId, optionsJSON };
+    },
+
+    async finishRegistration({ requestId, response } = {}) {
+      const { verifyRegistrationResponse } = await loadLibrary();
+      const expected = registrations.take(requestId, 'Passkey setup has expired. Please try again.');
+      const { verified, registrationInfo } = await verifyRegistrationResponse(verificationOf(expected, response));
+      if (!verified) throw passkeyError(400, 'Passkey registration could not be verified');
+
+      const { credential, credentialDeviceType, credentialBackedUp } = registrationInfo;
+      const store = load();
+      const passkeys = [...store.passkeys.filter((passkey) => passkey.id !== credential.id), {
+        id: credential.id,
+        publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+        counter: credential.counter,
+        transports: credential.transports ?? [],
+        deviceType: credentialDeviceType,
+        backedUp: credentialBackedUp,
+        createdAt: Date.now(),
+        lastUsedAt: null,
+        label: expected.label,
+        rpID: expected.rpID,
+      }];
+      save({ ...store, passkeys });
+      return { verified: true, passkeyCount: passkeysAt(expected.rpID, { passkeys }).length };
+    },
+
+    async beginAuthentication(req) {
+      const expected = expectationsOf(req);
+      const passkeys = passkeysAt(expected.rpID);
+      if (passkeys.length === 0) throw passkeyError(404, 'No passkeys are registered for this host yet');
+      const { generateAuthenticationOptions } = await loadLibrary();
+      const optionsJSON = await generateAuthenticationOptions({
+        rpID: expected.rpID,
+        userVerification: 'required',
+        allowCredentials: credentialIds(passkeys),
+      });
+      return { requestId: authentications.add({ ...expected, challenge: optionsJSON.challenge }), optionsJSON };
+    },
+
+    async finishAuthentication({ requestId, response } = {}) {
+      const { verifyAuthenticationResponse } = await loadLibrary();
+      const passkey = load().passkeys.find(({ id }) => id === response?.id);
+      if (!passkey) throw passkeyError(404, 'That passkey is not registered for this PiChamber instance');
+      const expected = authentications.take(requestId, 'Passkey sign-in has expired. Please try again.');
+      const { verified, authenticationInfo } = await verifyAuthenticationResponse({
+        ...verificationOf(expected, response),
+        credential: {
+          id: passkey.id,
+          publicKey: Buffer.from(passkey.publicKey, 'base64url'),
+          counter: passkey.counter,
+          transports: passkey.transports,
+        },
+      });
+      if (!verified) throw passkeyError(400, 'Passkey sign-in could not be verified');
+
+      // Read again: verifying took time, and a passkey may have been added or
+      // removed meanwhile.
+      const store = load();
+      const used = { counter: authenticationInfo.newCounter, lastUsedAt: Date.now() };
+      save({ ...store, passkeys: store.passkeys.map((entry) => (entry.id === passkey.id ? { ...entry, ...used } : entry)) });
+      return { verified: true };
+    },
+
+    /** Forgets the open challenges. */
+    dispose() {
+      registrations.clear();
+      authentications.clear();
+    },
   };
 };

@@ -10,7 +10,7 @@ const notificationPayload = (event, kind, title) => ({
   },
 });
 
-export const createPiNotificationTracker = ({ emit }) => {
+const createPiNotificationTracker = ({ emit }) => {
   const activeSessions = new Set();
   const titleBySession = new Map();
 
@@ -124,16 +124,12 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent }) => {
 };
 
 /**
- * Watches every live session daemon in `daemonPool` (or the single
- * `supervisor`) and follows daemons as they are registered and removed.
+ * Watches every live session daemon in `daemonPool` and follows daemons as
+ * they are registered and removed.
  * One daemon failing only retries that daemon.
  */
 export const createPiNotificationWatcher = ({
-  supervisor,
-  daemonPool = {
-    live: () => (supervisor ? [{ key: 'main', runtime: supervisor }] : []),
-    onChange: () => () => {},
-  },
+  daemonPool,
   uiSettingsStore,
   notify,
   retryMs = 1_000,

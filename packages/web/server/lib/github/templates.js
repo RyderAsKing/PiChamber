@@ -1,153 +1,76 @@
 /** Issue-template listing (markdown only; YAML forms skipped). See DOCUMENTATION.md. */
 
-import { createTtlCache, readWithStaleFallback, repoCachePrefix, repoInvalidatePredicate } from './cache.js';
+import { createRepoCache } from './repo-cache.js';
+import { mapInBatches } from './repo-items.js';
 
-export const TEMPLATES_TTL_MS = 5 * 60_000;
+const TEMPLATES_TTL_MS = 5 * 60_000;
 const MAX_TEMPLATES = 20;
 const READ_CONCURRENCY = 4;
 const MAX_TEMPLATE_CHARS = 20_000;
 const TEMPLATE_DIR = '.github/ISSUE_TEMPLATE';
 const LEGACY_TEMPLATE_FILES = ['.github/ISSUE_TEMPLATE.md', '.github/issue_template.md'];
 
-const isMarkdownTemplate = (name) => typeof name === 'string' && name.toLowerCase().endsWith('.md');
-
-/** Strip a leading YAML front-matter block (`---` … `---`) so template
- * metadata never lands in a new issue body. Returns the body unchanged when
- * no front matter is present. */
-export const stripTemplateFrontMatter = (text) => {
-  if (typeof text !== 'string') return '';
-  if (!text.startsWith('---')) return text;
-  const end = text.indexOf('\n---', 3);
-  if (end < 0) return text;
-  const after = text.slice(end + 4);
-  return after.replace(/^\r?\n/, '');
+/**
+ * Splits the leading YAML front matter (`---` … `---`) off, so template
+ * metadata never lands in a new issue body.
+ */
+const splitFrontMatter = (text) => {
+  const [whole = '', meta = ''] = /^---([\s\S]*?)\n---(?:\r?\n)?/.exec(text) ?? [];
+  return { meta, body: text.slice(whole.length) };
 };
 
-/** Template display name: front-matter `name:` when present, else the
- * filename without `.md` (dashes/underscores become spaces). */
-export const templateDisplayName = (filename, body) => {
-  const base = String(filename || 'template').replace(/\.md$/i, '');
-  const match = typeof body === 'string' && body.startsWith('---')
-    ? body.slice(0, 2000).match(/^name\s*:\s*(.+?)\s*$/m)
-    : null;
-  const frontName = match ? String(match[1]).replace(/^['"]|['"]$/g, '').trim() : '';
-  if (frontName) return frontName;
-  return base.replace(/[-_]+/g, ' ').trim() || base;
+/** The front matter's `name:`, else the file name in words. */
+const displayName = (filename, meta) => {
+  const named = /^name\s*:\s*(.+?)\s*$/m.exec(meta)?.[1].replace(/^['"]|['"]$/g, '').trim();
+  const base = filename.replace(/\.md$/i, '');
+  return named || base.replace(/[-_]+/g, ' ').trim() || base;
 };
 
-const decodeBase64Content = (entry) => {
-  if (typeof entry?.content !== 'string' || entry.encoding !== 'base64') return null;
-  try {
-    return Buffer.from(entry.content.replace(/\s+/g, ''), 'base64').toString('utf8');
-  } catch {
-    return null;
-  }
-};
-
-const truncateBody = (body) => {
-  if (body.length <= MAX_TEMPLATE_CHARS) return { body, truncated: false };
+const toTemplate = (filename, file) => {
+  const text = file?.encoding === 'base64' ? Buffer.from(String(file.content), 'base64').toString('utf8') : '';
+  const { meta, body } = splitFrontMatter(text);
+  const omitted = body.length - MAX_TEMPLATE_CHARS;
   return {
-    body: `${body.slice(0, MAX_TEMPLATE_CHARS)}…[truncated ${body.length - MAX_TEMPLATE_CHARS} chars]`,
-    truncated: true,
+    filename,
+    name: displayName(filename, meta),
+    body: omitted > 0 ? `${body.slice(0, MAX_TEMPLATE_CHARS)}…[truncated ${omitted} chars]` : body,
+    truncated: omitted > 0,
   };
 };
 
-const isNoAccess = (error) => error?.kind === 'unavailable' && error?.reason === 'no-access';
+export const createTemplatesService = ({ client }) => {
+  const cache = createRepoCache({ ttlMs: TEMPLATES_TTL_MS, maxEntries: 200 });
 
-export const createTemplatesService = ({ client, now = Date.now } = {}) => {
-  if (!client || typeof client.request !== 'function') {
-    throw new Error('createTemplatesService requires client');
-  }
-  const cache = createTtlCache({ ttlMs: TEMPLATES_TTL_MS, maxEntries: 200, now });
-
-  const repoKey = (credential, repo) => repoCachePrefix(credential, repo);
-
-  const readContents = (credential, repo, path) => client.request({
-    credential,
-    host: repo.host,
-    method: 'GET',
-    path: `/repos/${repo.owner}/${repo.repo}/contents/${path}`,
-    operation: 'issue templates',
+  const read = (credential, repo, path) => client.repoRequest(credential, repo, path, 'issue templates');
+  /** What is at `path`, or null when GitHub shows nothing there. */
+  const readContents = (credential, repo, path) => read(credential, repo, `/contents/${path}`).catch((error) => {
+    if (error?.reason === 'no-access') return null;
+    throw error;
   });
 
-  const listIssueTemplates = async (credential, repo) => {
-    const key = `${repoKey(credential, repo)}:templates`;
-    const load = async () => {
-      let dirEntries = null;
-      try {
-        const response = await readContents(credential, repo, TEMPLATE_DIR);
-        if (Array.isArray(response.body)) dirEntries = response.body;
-      } catch (error) {
-        if (!isNoAccess(error)) throw error;
-        // Missing directory or unreadable repo — distinguish below.
-        dirEntries = null;
-      }
-
-      let candidates = [];
-      if (dirEntries) {
-        candidates = dirEntries
-          .filter((entry) => entry?.type === 'file' && isMarkdownTemplate(entry.name) && typeof entry.path === 'string')
-          .map((entry) => ({ filename: entry.name, path: entry.path }));
-      } else {
-        // Template directory absent: probe the legacy single files. A real
-        // access failure surfaces here as no-access instead of empty.
-        for (const legacy of LEGACY_TEMPLATE_FILES) {
-          try {
-            const response = await readContents(credential, repo, legacy);
-            if (response.body?.type === 'file') {
-              candidates.push({ filename: legacy.split('/').pop(), path: legacy });
-              break;
-            }
-          } catch (error) {
-            if (!isNoAccess(error)) throw error;
-          }
-        }
-        if (candidates.length === 0) {
-          // Contents reads report no-access for both "missing" and "forbidden".
-          // One repo lookup tells them apart: readable repo → no templates.
-          await client.request({
-            credential,
-            host: repo.host,
-            method: 'GET',
-            path: `/repos/${repo.owner}/${repo.repo}`,
-            operation: 'issue templates',
-          });
-          return { templates: [] };
-        }
-      }
-
-      const bounded = candidates.slice(0, MAX_TEMPLATES);
-      // Candidate file reads run with a small concurrency cap; results keep
-      // candidate priority order via indexed writes. One unreadable template
-      // must not erase the readable ones.
-      const slots = new Array(bounded.length).fill(null);
-      const readCandidate = async (candidate, index) => {
-        try {
-          const response = await readContents(credential, repo, candidate.path);
-          const raw = decodeBase64Content(response.body) ?? '';
-          const { body, truncated } = truncateBody(stripTemplateFrontMatter(raw));
-          slots[index] = {
-            filename: candidate.filename,
-            name: templateDisplayName(candidate.filename, raw),
-            body,
-            truncated,
-          };
-        } catch {
-          slots[index] = null;
-        }
-      };
-      for (let start = 0; start < bounded.length; start += READ_CONCURRENCY) {
-        await Promise.all(bounded.slice(start, start + READ_CONCURRENCY).map((candidate, offset) => readCandidate(candidate, start + offset)));
-      }
-      return { templates: slots.filter((slot) => slot !== null), ...(candidates.length > bounded.length ? { truncated: true } : {}) };
-    };
-    const { value, fetchedAt, stale } = await readWithStaleFallback(cache, key, load);
-    return { repo: { ...repo }, ...value, fetchedAt, ...(stale ? { stale: true } : {}) };
+  const findTemplateFiles = async (credential, repo) => {
+    const entries = await readContents(credential, repo, TEMPLATE_DIR);
+    if (Array.isArray(entries)) {
+      return entries.filter((entry) => entry?.type === 'file' && /\.md$/i.test(entry.name) && typeof entry.path === 'string');
+    }
+    for (const path of LEGACY_TEMPLATE_FILES) {
+      if ((await readContents(credential, repo, path))?.type === 'file') return [{ name: path.split('/').pop(), path }];
+    }
+    // GitHub answers the same for "missing" and "forbidden". One repository
+    // lookup tells them apart: readable means it just has no templates.
+    await read(credential, repo, '');
+    return [];
   };
 
-  const invalidate = (credential = null, repo = null) => {
-    cache.invalidate(repoInvalidatePredicate({ fingerprint: credential?.fingerprint || '', repo }));
+  return {
+    listIssueTemplates: (credential, repo) => cache.read(credential, repo, 'templates', async () => {
+      const files = await findTemplateFiles(credential, repo);
+      // One unreadable template must not erase the readable ones.
+      const templates = await mapInBatches(files.slice(0, MAX_TEMPLATES), READ_CONCURRENCY, ({ name, path }) => (
+        read(credential, repo, `/contents/${path}`).then((file) => toTemplate(name, file), () => null)
+      ));
+      return { templates: templates.filter(Boolean), truncated: files.length > MAX_TEMPLATES || undefined };
+    }),
+    invalidate: cache.invalidate,
   };
-
-  return { listIssueTemplates, invalidate };
 };

@@ -1,59 +1,19 @@
 /**
- * Page-side idle instrumentation.
+ * Page-side instrumentation, installed with
+ * `Page.addScriptToEvaluateOnNewDocument` so it wraps the scheduling APIs
+ * before any application module runs. It attributes time to the call site that
+ * scheduled the work, which names a loop that keeps running while the app is idle.
  *
- * `buildIdleProbeSource()` returns a self-contained script installed with
- * `Page.addScriptToEvaluateOnNewDocument`, so it wraps the scheduling APIs
- * before any application module runs. The probe attributes wall time to the
- * call site that scheduled the work, which is what identifies a background
- * loop that keeps running while the user is idle.
- *
- * Design constraints:
- * - The probe must not change observable behaviour: every wrapper forwards
- *   arguments and return values unchanged, and preserves handle identity so
- *   `clearInterval`/`cancelAnimationFrame` keep working.
- * - Stack capture happens at schedule time, not at fire time, and stops after
- *   a bounded number of captures so instrumentation cannot become the
- *   bottleneck it is measuring.
+ * - The probe must not change what the page does: every wrapper forwards
+ *   arguments and return values, so `clearInterval` and friends keep working.
+ * - Stacks are read when work is scheduled, not when it runs, and only a
+ *   bounded number of times, so the probe cannot become the cost it measures.
  */
 
 export const IDLE_PROBE_GLOBAL = "__pichamberIdleProbe"
 
 const probeFactory = function installPiChamberIdleProbe(globalName, stackCaptureBudget) {
   if (globalThis[globalName]) return
-
-  const now = () => performance.now()
-  const sites = new Map()
-  let stackCaptures = 0
-  let recording = false
-
-  const siteFromStack = (kind) => {
-    if (stackCaptures >= stackCaptureBudget) return `${kind} <stack budget exhausted>`
-    stackCaptures += 1
-    const stack = new Error().stack ?? ""
-    const lines = stack.split("\n")
-    for (const line of lines) {
-      // Skip the Error line and every frame belonging to the probe itself.
-      if (!line.includes("http")) continue
-      if (line.includes("installPiChamberIdleProbe")) continue
-      const match = line.match(/\(?((?:https?:)\/\/[^\s)]+)\)?$/)
-      const location = match ? match[1] : line.trim()
-      const name = line.trim().replace(/^at\s+/, "").split(" (")[0]
-      return `${kind} ${name} @ ${location}`
-    }
-    return `${kind} <unknown>`
-  }
-
-  const record = (site, elapsedMs) => {
-    if (!recording) return
-    let entry = sites.get(site)
-    if (!entry) {
-      entry = { site, calls: 0, totalMs: 0, maxMs: 0 }
-      sites.set(site, entry)
-    }
-    entry.calls += 1
-    entry.totalMs += elapsedMs
-    if (elapsedMs > entry.maxMs) entry.maxMs = elapsedMs
-  }
 
   const counters = {
     setTimeoutScheduled: 0,
@@ -68,117 +28,91 @@ const probeFactory = function installPiChamberIdleProbe(globalName, stackCapture
     fetches: 0,
     postMessages: 0,
   }
+  const sites = new Map()
   const listenerTypes = new Map()
-  const bump = (map, key, amount) => map.set(key, (map.get(key) ?? 0) + amount)
+  let stackCaptures = 0
+  let recording = false
 
-  const wrapCallback = (callback, site) => {
-    if (typeof callback !== "function") return callback
+  const siteFromStack = (kind) => {
+    if (stackCaptures >= stackCaptureBudget) return `${kind} <stack budget exhausted>`
+    stackCaptures += 1
+    // The probe's own frames carry no URL, so the first one with a URL is the page's.
+    const line = new Error().stack.split("\n").find((entry) => entry.includes("http"))
+    if (!line) return `${kind} <unknown>`
+    const location = line.match(/\(?(https?:\/\/[^\s)]+)\)?$/)?.[1] ?? line.trim()
+    return `${kind} ${line.trim().replace(/^at\s+/, "").split(" (")[0]} @ ${location}`
+  }
+
+  /** The callback, timed against the call site that scheduled it. */
+  const timed = (kind, callback) => {
+    const site = siteFromStack(kind)
     return function instrumentedIdleProbeCallback(...args) {
-      const started = now()
+      const started = performance.now()
       try {
         return callback.apply(this, args)
       } finally {
-        record(site, now() - started)
+        if (recording) {
+          const elapsedMs = performance.now() - started
+          const entry = sites.get(site) ?? { site, calls: 0, totalMs: 0, maxMs: 0 }
+          entry.calls += 1
+          entry.totalMs += elapsedMs
+          entry.maxMs = Math.max(entry.maxMs, elapsedMs)
+          sites.set(site, entry)
+        }
       }
     }
   }
 
-  const nativeSetTimeout = globalThis.setTimeout
-  const nativeSetInterval = globalThis.setInterval
-  const nativeRaf = globalThis.requestAnimationFrame
-  const nativeIdle = globalThis.requestIdleCallback
-
-  globalThis.setTimeout = function setTimeout(handler, timeout, ...rest) {
-    counters.setTimeoutScheduled += 1
-    if (typeof handler !== "function") return nativeSetTimeout.call(this, handler, timeout, ...rest)
-    const site = siteFromStack(`setTimeout(${Number(timeout) || 0})`)
-    return nativeSetTimeout.call(this, wrapCallback(handler, site), timeout, ...rest)
+  const replace = (owner, name, build) => {
+    if (typeof owner[name] === "function") owner[name] = build(owner[name])
   }
 
-  globalThis.setInterval = function setInterval(handler, timeout, ...rest) {
-    counters.setIntervalScheduled += 1
-    if (typeof handler !== "function") return nativeSetInterval.call(this, handler, timeout, ...rest)
-    const site = siteFromStack(`setInterval(${Number(timeout) || 0})`)
-    return nativeSetInterval.call(this, wrapCallback(handler, site), timeout, ...rest)
+  for (const [name, counter, hasDelay] of [
+    ["setTimeout", "setTimeoutScheduled", true],
+    ["setInterval", "setIntervalScheduled", true],
+    ["requestAnimationFrame", "rafScheduled"],
+    ["requestIdleCallback", "idleCallbackScheduled"],
+  ]) {
+    replace(globalThis, name, (native) => function schedule(callback, ...rest) {
+      counters[counter] += 1
+      if (typeof callback !== "function") return native.call(this, callback, ...rest)
+      return native.call(this, timed(hasDelay ? `${name}(${Number(rest[0]) || 0})` : name, callback), ...rest)
+    })
   }
 
-  if (typeof nativeRaf === "function") {
-    globalThis.requestAnimationFrame = function requestAnimationFrame(callback) {
-      counters.rafScheduled += 1
-      if (typeof callback !== "function") return nativeRaf.call(this, callback)
-      const site = siteFromStack("requestAnimationFrame")
-      return nativeRaf.call(this, wrapCallback(callback, site))
-    }
+  for (const [name, counter] of [["fetch", "fetches"], ["postMessage", "postMessages"]]) {
+    replace(globalThis, name, (native) => function count(...args) {
+      counters[counter] += 1
+      return native.apply(this, args)
+    })
   }
 
-  if (typeof nativeIdle === "function") {
-    globalThis.requestIdleCallback = function requestIdleCallback(callback, options) {
-      counters.idleCallbackScheduled += 1
-      if (typeof callback !== "function") return nativeIdle.call(this, callback, options)
-      const site = siteFromStack("requestIdleCallback")
-      return nativeIdle.call(this, wrapCallback(callback, site), options)
-    }
+  // Listener accounting explains a growing "JS event listeners" curve.
+  for (const [name, counter, step] of [["addEventListener", "listenersAdded", 1], ["removeEventListener", "listenersRemoved", -1]]) {
+    replace(EventTarget.prototype, name, (native) => function countListener(type, ...rest) {
+      counters[counter] += 1
+      listenerTypes.set(String(type), (listenerTypes.get(String(type)) ?? 0) + step)
+      return native.call(this, type, ...rest)
+    })
   }
 
-  // Listener accounting explains the growing "JS event listeners" curve.
-  const nativeAdd = EventTarget.prototype.addEventListener
-  const nativeRemove = EventTarget.prototype.removeEventListener
-  EventTarget.prototype.addEventListener = function addEventListener(type, listener, options) {
-    counters.listenersAdded += 1
-    bump(listenerTypes, String(type), 1)
-    return nativeAdd.call(this, type, listener, options)
-  }
-  EventTarget.prototype.removeEventListener = function removeEventListener(type, listener, options) {
-    counters.listenersRemoved += 1
-    bump(listenerTypes, String(type), -1)
-    return nativeRemove.call(this, type, listener, options)
-  }
-
-  const wrapObserver = (Original, kind, countEntries) => {
-    if (typeof Original !== "function") return Original
-    const Wrapped = function ObserverWrapper(callback, ...rest) {
-      const site = siteFromStack(kind)
-      const instrumented = typeof callback === "function"
-        ? function instrumentedObserverCallback(entries, observer) {
-          countEntries(entries)
-          const started = now()
-          try {
-            return callback.call(this, entries, observer)
-          } finally {
-            record(site, now() - started)
-          }
-        }
-        : callback
-      return new Original(instrumented, ...rest)
-    }
-    Wrapped.prototype = Original.prototype
-    return Wrapped
-  }
-
-  globalThis.MutationObserver = wrapObserver(globalThis.MutationObserver, "MutationObserver", (entries) => {
-    counters.mutationRecords += entries?.length ?? 0
-  })
-  globalThis.ResizeObserver = wrapObserver(globalThis.ResizeObserver, "ResizeObserver", (entries) => {
-    counters.resizeEntries += entries?.length ?? 0
-  })
-  globalThis.IntersectionObserver = wrapObserver(globalThis.IntersectionObserver, "IntersectionObserver", (entries) => {
-    counters.intersectionEntries += entries?.length ?? 0
-  })
-
-  const nativeFetch = globalThis.fetch
-  if (typeof nativeFetch === "function") {
-    globalThis.fetch = function fetch(...args) {
-      counters.fetches += 1
-      return nativeFetch.apply(this, args)
-    }
-  }
-
-  const nativePostMessage = globalThis.postMessage
-  if (typeof nativePostMessage === "function") {
-    globalThis.postMessage = function postMessage(...args) {
-      counters.postMessages += 1
-      return nativePostMessage.apply(this, args)
-    }
+  for (const [name, counter] of [
+    ["MutationObserver", "mutationRecords"],
+    ["ResizeObserver", "resizeEntries"],
+    ["IntersectionObserver", "intersectionEntries"],
+  ]) {
+    replace(globalThis, name, (Native) => {
+      const Observer = function (callback, ...rest) {
+        if (typeof callback !== "function") return new Native(callback, ...rest)
+        const run = timed(name, callback)
+        return new Native(function (entries, observer) {
+          counters[counter] += entries.length
+          return run.call(this, entries, observer)
+        }, ...rest)
+      }
+      Observer.prototype = Native.prototype
+      return Observer
+    })
   }
 
   globalThis[globalName] = {
@@ -195,7 +129,7 @@ const probeFactory = function installPiChamberIdleProbe(globalName, stackCapture
         stackCaptures,
         stackBudgetExhausted: stackCaptures >= stackCaptureBudget,
         counters: { ...counters },
-        listenerTypes: [...listenerTypes.entries()]
+        listenerTypes: [...listenerTypes]
           .map(([type, net]) => ({ type, net }))
           .filter((entry) => entry.net !== 0)
           .sort((left, right) => right.net - left.net)
@@ -204,8 +138,7 @@ const probeFactory = function installPiChamberIdleProbe(globalName, stackCapture
           .sort((left, right) => right.totalMs - left.totalMs)
           .slice(0, 40)
           .map((entry) => ({
-            site: entry.site,
-            calls: entry.calls,
+            ...entry,
             totalMs: Number(entry.totalMs.toFixed(2)),
             maxMs: Number(entry.maxMs.toFixed(2)),
           })),
@@ -215,4 +148,4 @@ const probeFactory = function installPiChamberIdleProbe(globalName, stackCapture
 }
 
 export const buildIdleProbeSource = (stackCaptureBudget = 200_000) =>
-  `(${probeFactory.toString()})(${JSON.stringify(IDLE_PROBE_GLOBAL)}, ${stackCaptureBudget});`
+  `(${probeFactory})(${JSON.stringify(IDLE_PROBE_GLOBAL)}, ${stackCaptureBudget});`

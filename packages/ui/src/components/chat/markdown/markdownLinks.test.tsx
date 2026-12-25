@@ -1,0 +1,64 @@
+import { mount, setGlobal, settle } from '@/test-kit/page';
+import { beforeEach, expect, mock, test } from 'bun:test';
+import React from 'react';
+
+let said: string[];
+const toast = Object.fromEntries(['error', 'info'].map((kind) => [kind, (title: string, options?: { description?: string }) => said.push(`${title}: ${options?.description}`)]));
+mock.module('@/components/ui', () => ({ toast }));
+let opened: string[];
+mock.module('../openRequestActions', () => ({ openChatLink: (url: string) => opened.push(url) }));
+
+const { useMarkdownLinks } = await import('./markdownLinks');
+const { useUIStore } = await import('@/stores/useUIStore');
+
+/** What the server says about each path; anything else is missing. */
+let files: Record<string, number>;
+let asked: string[];
+beforeEach(() => {
+  [said, opened, asked, files] = [[], [], [], { '/repo/src/a.ts': 200, '/repo/broken.ts': 500 }];
+  setGlobal('fetch', async (input: string | URL | Request) => {
+    const path = new URL(String(input instanceof Request ? input.url : input), 'http://localhost').searchParams.get('path')!;
+    asked.push(path);
+    return Response.json({ exists: path in files }, { status: files[path] ?? 200 });
+  });
+  useUIStore.setState({
+    openContextFile: (directory, path) => opened.push(`${directory} ${path}`),
+    openContextFileAtLine: (directory, path, line, column) => opened.push(`${directory} ${path}:${line}:${column}`),
+  });
+});
+
+const Message = ({ children }: React.PropsWithChildren) => {
+  const ref = React.useRef<HTMLDivElement>(null);
+  useMarkdownLinks(ref, '/repo');
+  return <div ref={ref}>{children}</div>;
+};
+const code = (text: string) => <code data-markdown="inline-code">{text}</code>;
+
+test.each<[string, React.ReactNode, opened: string[], said: string[]]>([
+  ['a file in the project', <a data-pichamber-local-path="/repo/src/a.ts">a</a>, ['/repo /repo/src/a.ts'], []],
+  ['at its line', <a data-pichamber-local-path="src/a.ts" data-pichamber-local-line="4">a</a>, ['/repo /repo/src/a.ts:4:1'], []],
+  ['that is gone', <a data-pichamber-local-path="src/b.ts">b</a>, [], ['File not found: /repo/src/b.ts']],
+  ['the server cannot check', <a data-pichamber-local-path="broken.ts">b</a>, [], ['Couldn\'t open the file: /repo/broken.ts']],
+  ['outside the project', <a href="file:///etc/hosts">hosts</a>, [], ['This file is outside the project: /etc/hosts']],
+  ['on the web', <a href="https://example.com/x">x</a>, ['https://example.com/x'], []],
+  ['within the page', <a href="#intro">intro</a>, [], []],
+  ['spelled in code', code('src/a.ts:3'), ['/repo /repo/src/a.ts:3:1'], []],
+  ['spelled in code that only looks like a file', code('React.memo'), [], []],
+])('a click on a link to something %s', async (_name, link, wentTo, told) => {
+  const page = await mount(<Message>{link}</Message>);
+  await page.click(page.select('a, code')[0]!);
+  await settle(5);
+  expect([opened, said]).toEqual([wentTo, told]);
+});
+
+test('code becomes a link once the pointer rests on it, if the file is there', async () => {
+  const page = await mount(<Message>{code('src/a.ts')}{code('src/b.ts')}{code('npm test')}</Message>);
+  const looks = async (index: number) => {
+    const element = page.select('code')[index]!;
+    await page.fire(element, 'pointerover');
+    await settle(100);
+    return element.hasAttribute('data-pichamber-file-link');
+  };
+  expect([await looks(0), await looks(1), await looks(2)]).toEqual([true, false, false]);
+  expect(asked).toEqual(['/repo/src/a.ts', '/repo/src/b.ts']);
+});

@@ -1,8 +1,9 @@
 import React from 'react';
+import { shallow } from 'zustand/shallow';
 import { toast } from '@/components/ui';
 import { piClient } from '@/lib/pi/client';
 import { usePiProviderSelectionStore } from '@/lib/pi/provider-selection';
-import type { PiProviderLoginState } from '@/lib/pi/protocol';
+import type { PiProviderLoginInput, PiProviderLoginState } from '@/lib/pi/protocol';
 import type { PiProvider, PiThinkingLevel } from '@/lib/pi/types';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -38,7 +39,6 @@ export function useProvidersPageState() {
   const [busy, setBusy] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
-  const [refreshingCatalog, setRefreshingCatalog] = React.useState(false);
   const [catalogRefreshFeedback, setCatalogRefreshFeedback] = React.useState<'success' | 'error' | null>(null);
   const [thinkingBusyKeys, setThinkingBusyKeys] = React.useState<Set<string>>(new Set());
   const [providerQuery, setProviderQuery] = React.useState('');
@@ -48,53 +48,45 @@ export function useProvidersPageState() {
     modelId: string;
   } | null>(null);
 
-  const refresh = React.useCallback(async () => {
-    const { providers: result } = await piClient.listProviders(providerScope());
-    setProviders(result);
+  const showProviders = React.useCallback((list: readonly PiProvider[]) => {
+    setProviders(list);
     setFailed(false);
-    void useConfigStore.getState().loadProviders({ source: 'providersPage:refresh' });
   }, []);
 
-  const refreshProviders = React.useCallback(async () => {
-    if (refreshing) return;
-    setRefreshing(true);
+  const refresh = React.useCallback(async () => {
     try {
-      const { providers: result } = await piClient.refreshProviders(providerScope());
-      setProviders(result);
-      setFailed(false);
-      const configStore = useConfigStore.getState();
-      configStore.invalidateProviderCache();
-      void configStore.loadProviders({ source: 'providersPage:refreshCatalog' });
-      window.dispatchEvent(new CustomEvent('pichamber:providers-refreshed', { detail: result }));
+      showProviders((await piClient.listProviders(providerScope())).providers);
     } catch {
       setFailed(true);
+      return;
+    }
+    void useConfigStore.getState().loadProviders();
+  }, [showProviders]);
+
+  /** Asks Pi to read its model catalogs again. `announce` says how it went. */
+  const refreshProviders = async ({ announce = false } = {}) => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setCatalogRefreshFeedback(null);
+    try {
+      showProviders((await piClient.refreshProviders(providerScope())).providers);
+      const configStore = useConfigStore.getState();
+      configStore.invalidateProviderCache();
+      void configStore.loadProviders();
+      if (announce) {
+        setCatalogRefreshFeedback('success');
+        toast.success('Model catalog refreshed');
+      }
+    } catch {
+      setFailed(true);
+      if (announce) {
+        setCatalogRefreshFeedback('error');
+        toast.error('Could not refresh model catalog');
+      }
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing]);
-
-  const refreshCatalog = React.useCallback(async () => {
-    if (refreshingCatalog) return;
-    setRefreshingCatalog(true);
-    setCatalogRefreshFeedback(null);
-    try {
-      const { providers: result } = await piClient.refreshProviders(providerScope());
-      setProviders(result);
-      setFailed(false);
-      setCatalogRefreshFeedback('success');
-      const configStore = useConfigStore.getState();
-      configStore.invalidateProviderCache();
-      void configStore.loadProviders({ source: 'providersPage:refreshCatalog' });
-      window.dispatchEvent(new CustomEvent('pichamber:providers-refreshed', { detail: result }));
-      toast.success('Model catalog refreshed');
-    } catch {
-      setFailed(true);
-      setCatalogRefreshFeedback('error');
-      toast.error('Could not refresh model catalog');
-    } finally {
-      setRefreshingCatalog(false);
-    }
-  }, [refreshingCatalog]);
+  };
 
   const refreshAfterModelAdd = React.useCallback(async (
     deferred: boolean,
@@ -111,19 +103,17 @@ export function useProvidersPageState() {
     try {
       const { providers: result } = await piClient.listProviders(scope);
       if (scope.runtimeKey !== getRuntimeKey()) return;
-      setProviders(result);
-      setFailed(false);
+      showProviders(result);
       const configStore = useConfigStore.getState();
       configStore.invalidateProviderCache();
-      void configStore.loadProviders({ source: 'providersPage:addModel' });
-      window.dispatchEvent(new CustomEvent('pichamber:providers-refreshed', { detail: result }));
+      void configStore.loadProviders();
     } catch {
       if (scope.runtimeKey !== getRuntimeKey()) return;
       // Preserve the prior authoritative list; a post-save refresh failure is
       // toast-only and never becomes a page-level provider failure.
       toast.error('Model added, but providers could not be refreshed');
     }
-  }, []);
+  }, [showProviders]);
 
   React.useEffect(() => {
     if (!deferredModelTarget) return;
@@ -137,13 +127,7 @@ export function useProvidersPageState() {
   }, [configProviders, deferredModelTarget, refreshAfterModelAdd]);
 
   React.useEffect(() => {
-    let active = true;
-    void refresh().catch(() => {
-      if (active) setFailed(true);
-    });
-    return () => {
-      active = false;
-    };
+    void refresh();
   }, [refresh]);
 
   React.useEffect(() => {
@@ -156,16 +140,9 @@ export function useProvidersPageState() {
         if (scope.runtimeKey !== getRuntimeKey()) return;
         const map = snapshot.pichamber.defaultThinkingByModel ?? {};
         const thinking = snapshot.pichamber.defaultThinking;
-        const currentMap = useConfigStore.getState().settingsDefaultThinkingByModel;
-        const mapsEqual = (() => {
-          const aKeys = Object.keys(currentMap);
-          const bKeys = Object.keys(map);
-          if (aKeys.length !== bKeys.length) return false;
-          for (const k of aKeys) if (currentMap[k] !== (map as Record<string, string>)[k]) return false;
-          return true;
-        })();
-        if (!mapsEqual) setSettingsDefaultThinkingByModel(map as Record<string, string>);
-        if (thinking !== useConfigStore.getState().settingsDefaultThinking) setSettingsDefaultThinking(thinking);
+        const current = useConfigStore.getState();
+        if (!shallow(current.settingsDefaultThinkingByModel, map)) setSettingsDefaultThinkingByModel(map);
+        if (thinking !== current.settingsDefaultThinking) setSettingsDefaultThinking(thinking);
       })
       .catch(() => {
         // Preserve existing map on fetch failure — empty is not authoritative.
@@ -184,7 +161,7 @@ export function useProvidersPageState() {
         .then((result) => {
           if (!active) return;
           setLogin(result.login);
-          if (result.login.state === 'complete') void refresh().catch(() => setFailed(true));
+          if (result.login.state === 'complete') void refresh();
         })
         .catch(() => {
           if (active)
@@ -205,17 +182,6 @@ export function useProvidersPageState() {
     if (authed) setLogin(null);
   }, [login, providers]);
 
-  React.useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail as readonly PiProvider[] | undefined;
-      if (!Array.isArray(detail)) return;
-      setProviders(detail);
-      setFailed(false);
-    };
-    window.addEventListener('pichamber:providers-refreshed', handler as EventListener);
-    return () => window.removeEventListener('pichamber:providers-refreshed', handler as EventListener);
-  }, []);
-
   const provider = providers?.find((item) => item.id === selectedProviderId) ?? null;
   const providerId = provider?.id;
 
@@ -231,14 +197,15 @@ export function useProvidersPageState() {
         if (active) setProviderConfig(result.config);
       })
       .catch(() => {
-        if (active) setProviderConfig(null);
+        if (active) setProviderConfig((current) => (current?.providerId === providerId ? current : null));
       });
     return () => {
       active = false;
     };
-  }, [providerId]);
+    // Read again with each new list: an edit or an added model changed what is saved.
+  }, [providerId, providers]);
 
-  const persistThinkingForModel = React.useCallback(
+  const handleThinkingChange = React.useCallback(
     async (pId: string, mId: string, level: PiThinkingLevel | null) => {
       const key = thinkingModelKey({ providerId: pId, modelId: mId });
       if (!key) return;
@@ -274,64 +241,36 @@ export function useProvidersPageState() {
     [setSettingsDefaultThinking, setSettingsDefaultThinkingByModel],
   );
 
-  const handleThinkingChange = React.useCallback(
-    (pId: string, mId: string, level: PiThinkingLevel | null) => {
-      void persistThinkingForModel(pId, mId, level);
-    },
-    [persistThinkingForModel],
-  );
-
-  const handleToggleHidden = React.useCallback(
-    (pId: string, mId: string) => {
-      toggleHiddenModel(pId, mId);
-    },
-    [toggleHiddenModel],
-  );
-
   React.useEffect(() => {
     setVisibleCap(80);
+    setApiKey('');
   }, [providerId]);
 
-  const displayModels = React.useMemo(() => {
-    if (!provider) return [];
-    return provider.models.slice(0, visibleCap);
-  }, [provider, visibleCap]);
+  const displayModels = provider?.models.slice(0, visibleCap) ?? [];
   const hasMore = provider ? provider.models.length > displayModels.length : false;
 
-  const sortedProviders = React.useMemo(() => {
-    if (!providers) return [];
-    return sortProviders(providers);
-  }, [providers]);
-
   const filteredProviders = React.useMemo(() => {
-    const q = providerQuery.trim().toLowerCase();
-    if (!q) return sortedProviders;
-    return sortedProviders.filter((p) => {
-      const label = p.label.toLowerCase();
-      const id = p.id.toLowerCase();
-      return label.includes(q) || id.includes(q);
-    });
-  }, [sortedProviders, providerQuery]);
+    const query = providerQuery.trim().toLowerCase();
+    return sortProviders(providers ?? [])
+      .filter((item) => [item.label, item.id].some((text) => text.toLowerCase().includes(query)));
+  }, [providers, providerQuery]);
+
+  const signIn = async (input: PiProviderLoginInput) => {
+    try {
+      const result = await piClient.loginProvider(input, providerScope());
+      setApiKey('');
+      setPromptValue('');
+      setLogin(result.login);
+      if (result.login.state === 'complete') await refresh();
+    } catch {
+      setLogin({ id: '', providerId: input.providerId, state: 'failed', error: { code: 'PROVIDER_AUTH_REQUIRED' } });
+    }
+  };
 
   const saveCustomProvider = async (plan: CustomProviderPersistPlan) => {
     setBusy(true);
     try {
-      const result = await piClient.setProviderModels(
-        {
-          providerId: plan.providerID,
-          label: plan.name,
-          baseUrl: plan.config.options.baseURL,
-          api: plan.config.api,
-          models: Object.values(plan.config.models).map((model) => ({
-            ...model,
-            providerId: plan.providerID,
-            ...(model.name ? { label: model.name } : {}),
-          })),
-          ...(plan.config.options.headers ? { headers: plan.config.options.headers } : {}),
-          ...(plan.config.env?.[0] ? { apiKeyReference: `{env:${plan.config.env[0]}}` } : {}),
-        },
-        providerScope(),
-      );
+      const result = await piClient.setProviderModels(plan.provider, providerScope());
       if (isDeferredPiMutation(result)) {
         // Do not submit an API key to a runtime that cannot see the newly
         // saved provider yet. The form stays open so the user can connect it
@@ -339,23 +278,15 @@ export function useProvidersPageState() {
         toast.info('Provider configuration saved. Connect it after active sessions are idle.');
         return;
       }
-      if (plan.apiKey)
-        setLogin(
-          (
-            await piClient.loginProvider(
-              { providerId: plan.providerID, type: 'api_key', apiKey: plan.apiKey },
-              providerScope(),
-            )
-          ).login,
-        );
-      setSelectedProviderId(plan.providerID);
-      setCustomEditing(false);
       await refresh();
+      setSelectedProviderId(plan.provider.providerId);
+      setCustomEditing(false);
+      if (plan.apiKey) await signIn({ providerId: plan.provider.providerId, type: 'api_key', apiKey: plan.apiKey });
     } catch (error) {
       if (isSessionBusyError(error)) {
         toast.info(busySettingsMessage('Provider configuration'));
       } else {
-        setFailed(true);
+        toast.error('Could not save the provider. Check its details and try again.');
       }
     } finally {
       setBusy(false);
@@ -365,20 +296,8 @@ export function useProvidersPageState() {
   const startLogin = async (type: 'api_key' | 'oauth') => {
     if (!provider || busy || (type === 'api_key' && apiKey.trim().length === 0)) return;
     setBusy(true);
-    try {
-      const result = await piClient.loginProvider(
-        { providerId: provider.id, type, ...(type === 'api_key' ? { apiKey: apiKey.trim() } : {}) },
-        providerScope(),
-      );
-      setApiKey('');
-      setPromptValue('');
-      setLogin(result.login);
-      if (result.login.state === 'complete') await refresh();
-    } catch {
-      setLogin({ id: '', providerId: provider.id, state: 'failed', error: { code: 'PROVIDER_AUTH_REQUIRED' } });
-    } finally {
-      setBusy(false);
-    }
+    await signIn({ providerId: provider.id, type, ...(type === 'api_key' ? { apiKey: apiKey.trim() } : {}) });
+    setBusy(false);
   };
 
   const submitPrompt = async () => {
@@ -407,7 +326,7 @@ export function useProvidersPageState() {
     if (!provider || busy) return;
     setBusy(true);
     try {
-      await piClient.logoutProvider({ providerId: provider.id }, providerScope());
+      await piClient.logoutProvider(provider.id, providerScope());
       setLogin(null);
       await refresh();
     } catch {
@@ -425,43 +344,26 @@ export function useProvidersPageState() {
     hideAllModels,
     showAllModels,
     settingsDefaultThinkingByModel,
-    setSettingsDefaultThinkingByModel,
-    setSettingsDefaultThinking,
     providers,
-    setProviders,
     apiKey,
     setApiKey,
     promptValue,
     setPromptValue,
     login,
-    setLogin,
     customEditing,
     setCustomEditing,
     providerConfig,
-    setProviderConfig,
     busy,
-    setBusy,
     failed,
-    setFailed,
     refreshing,
-    setRefreshing,
-    refreshingCatalog,
-    setRefreshingCatalog,
     catalogRefreshFeedback,
-    setCatalogRefreshFeedback,
     thinkingBusyKeys,
-    setThinkingBusyKeys,
     providerQuery,
     setProviderQuery,
-    visibleCap,
     setVisibleCap,
-    refresh,
     refreshProviders,
-    refreshCatalog,
     refreshAfterModelAdd,
     provider,
-    providerId,
-    sortedProviders,
     filteredProviders,
     displayModels,
     hasMore,
@@ -470,6 +372,5 @@ export function useProvidersPageState() {
     submitPrompt,
     logout,
     handleThinkingChange,
-    handleToggleHidden,
   };
 }

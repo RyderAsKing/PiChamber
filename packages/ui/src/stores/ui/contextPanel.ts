@@ -2,14 +2,26 @@ import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
 
 import { createBrowserPages, sanitizeBrowserPages, type BrowserPages } from './browserPages';
 
-export type MainTab = 'chat' | 'git' | 'diff' | 'terminal' | 'files' | 'context' | 'diagram';
 export type PendingDiffScope = 'all' | 'working' | 'staged' | 'turn' | 'branch';
 // `extension-panel` tabs show one rail panel (an extension's, or a native
 // plugin's); their `targetPath` is the rail id (`ext:<id>`, `plugin:<id>/<id>`).
-export type ContextPanelMode = 'diff' | 'file' | 'context' | 'preview' | 'browser' | 'git' | 'terminal' | 'pull-requests' | 'issues' | 'extensions' | 'extension-panel';
+const CONTEXT_PANEL_MODES = [
+  'git',
+  'file',
+  'context',
+  'terminal',
+  'browser',
+  'preview',
+  'pull-requests',
+  'issues',
+  'extensions',
+  'extension-panel',
+] as const;
+export type ContextPanelMode = (typeof CONTEXT_PANEL_MODES)[number];
 
 /** Where the Sub-agents plugin's Agents panel lived before panels were generic. */
 export const LEGACY_AGENTS_MODE = 'agents';
+const LEGACY_DIFF_MODE = 'diff';
 export const AGENTS_PANEL_RAIL_ID = 'plugin:subagents/agents';
 // Where a PiChamber browser page runs: in the server's Chrome, streamed to
 // the device, or on the device itself (a webview or iframe).
@@ -21,10 +33,6 @@ export interface ContextPanelTab {
   targetPath: string | null;
   dedupeKey: string;
   label: string | null;
-  sessionTitleFallback: string | null;
-  readOnly: boolean;
-  stagedDiff: boolean;
-  diffScope: PendingDiffScope | null;
   // Browser tabs only: the pages in the browser's tab strip. Browser tabs
   // keep `targetPath` null; each page has its own address and route.
   browser: BrowserPages | null;
@@ -36,10 +44,6 @@ export interface ContextPanelTabDescriptor {
   targetPath?: string | null;
   dedupeKey?: string | null;
   label?: string | null;
-  sessionTitleFallback?: string | null;
-  readOnly?: boolean;
-  stagedDiff?: boolean;
-  diffScope?: PendingDiffScope | null;
   // Browser tabs only: the first page's route; `targetPath` is its address.
   browserRoute?: BrowserRoute | null;
 }
@@ -55,89 +59,40 @@ export interface ContextPanelDirectoryState {
   touchedAt: number;
 }
 
-export const CONTEXT_PANEL_DEFAULT_WIDTH = 380;
-export const CONTEXT_PANEL_MIN_WIDTH = 380;
-export const CONTEXT_PANEL_MAX_WIDTH = 1400;
-export const CONTEXT_PANEL_MAX_TABS = 12;
-export const CONTEXT_PANEL_MAX_LABEL_LENGTH = 120;
-
-export const CONTEXT_PANEL_SHARED_WIDTH_FALLBACK_MODES: ContextPanelMode[] = [
-  'git',
-  'file',
-  'diff',
-  'context',
-  'terminal',
-  'browser',
-  'preview',
-  'pull-requests',
-  'issues',
-  'extensions',
-  'extension-panel',
-];
+const CONTEXT_PANEL_MIN_WIDTH = 380;
+const CONTEXT_PANEL_MAX_WIDTH = 1400;
+const CONTEXT_PANEL_MAX_TABS = 12;
+const CONTEXT_PANEL_MAX_ROOTS = 20;
+const CONTEXT_PANEL_MAX_LABEL_LENGTH = 120;
 
 // Shared with rail/panel consumers so contextPanelByDirectory lookups agree on keys.
 export const normalizeContextPanelDirectoryKey = normalizeDirectoryPathKey;
 
-export const clampContextPanelWidth = (width: number): number => {
-  if (!Number.isFinite(width)) {
-    return CONTEXT_PANEL_DEFAULT_WIDTH;
-  }
+const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object';
 
-  return Math.min(CONTEXT_PANEL_MAX_WIDTH, Math.max(CONTEXT_PANEL_MIN_WIDTH, Math.round(width)));
-};
+export const clampContextPanelWidth = (width: number): number => (Number.isFinite(width)
+  ? Math.min(CONTEXT_PANEL_MAX_WIDTH, Math.max(CONTEXT_PANEL_MIN_WIDTH, Math.round(width)))
+  : CONTEXT_PANEL_MIN_WIDTH);
 
+/** Widths saved per surface (`widthByMode`) collapse to the first one found. */
 export const resolveSharedContextPanelWidth = (candidate: {
   width?: unknown;
   widthByMode?: unknown;
 }): number | undefined => {
-  if (typeof candidate.width === 'number' && Number.isFinite(candidate.width)) {
-    return clampContextPanelWidth(candidate.width);
-  }
-  if (!candidate.widthByMode || typeof candidate.widthByMode !== 'object') {
-    return undefined;
-  }
-  const byMode = candidate.widthByMode as Record<string, unknown>;
-  for (const mode of CONTEXT_PANEL_SHARED_WIDTH_FALLBACK_MODES) {
-    const value = byMode[mode];
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return clampContextPanelWidth(value);
-    }
-  }
-  for (const value of Object.values(byMode)) {
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return clampContextPanelWidth(value);
-    }
-  }
-  return undefined;
+  const byMode = isRecord(candidate.widthByMode) ? candidate.widthByMode : {};
+  const width = [candidate.width, ...CONTEXT_PANEL_MODES.map((mode) => byMode[mode]), ...Object.values(byMode)].find(isNumber);
+  return width === undefined ? undefined : clampContextPanelWidth(width);
 };
 
-export const normalizeContextTargetPath = (value: string | null | undefined): string | null => {
-  if (typeof value !== 'string') {
-    return null;
-  }
+const trimmed = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
+/** A space at either end of a file's name is part of it. */
+export const normalizeContextTargetPath = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() ? value.replace(/\\/g, '/') : null;
 
-  return trimmed.replace(/\\/g, '/');
-};
-
-export const normalizeContextTabLabel = (value: string | null | undefined): string | null => {
-  if (typeof value !== 'string') {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  return trimmed.length > CONTEXT_PANEL_MAX_LABEL_LENGTH
-    ? trimmed.slice(0, CONTEXT_PANEL_MAX_LABEL_LENGTH)
-    : trimmed;
-};
+export const normalizeContextTabLabel = (value: unknown): string | null =>
+  trimmed(value).slice(0, CONTEXT_PANEL_MAX_LABEL_LENGTH) || null;
 
 export const normalizeBrowserRoute = (value: unknown): BrowserRoute | null => {
   return value === 'server' || value === 'device' ? value : null;
@@ -149,47 +104,11 @@ export const normalizePendingDiffScope = (value: unknown): PendingDiffScope | nu
     : null;
 };
 
-export const buildDefaultContextPanelTabDedupeKey = (
-  mode: ContextPanelMode,
-  targetPath: string | null,
-): string => {
-  if (mode === 'file') {
-    return targetPath || mode;
-  }
-
-  if (mode === 'preview') {
-    return targetPath || mode;
-  }
-
-  if (mode === 'extension-panel') {
-    return targetPath || mode;
-  }
-
-  return mode;
-};
-
-export const normalizeContextPanelTabDedupeKey = (
-  mode: ContextPanelMode,
-  targetPath: string | null,
-  dedupeKey: string | null | undefined,
-): string => {
-  if (mode === 'diff') {
-    return mode;
-  }
-
+const resolveDedupeKey = (mode: ContextPanelMode, targetPath: string | null, dedupeKey: unknown): string => {
   // One Browser tab per project, however it was opened (the rail or a link).
-  if (mode === 'browser') {
-    return BROWSER_TAB_DEDUPE_KEY;
-  }
-
-  if (typeof dedupeKey === 'string') {
-    const trimmed = dedupeKey.trim();
-    if (trimmed) {
-      return trimmed;
-    }
-  }
-
-  return buildDefaultContextPanelTabDedupeKey(mode, targetPath);
+  if (mode === 'browser') return BROWSER_TAB_DEDUPE_KEY;
+  const hasTabPerTarget = mode === 'file' || mode === 'preview' || mode === 'extension-panel';
+  return trimmed(dedupeKey) || (hasTabPerTarget && targetPath) || mode;
 };
 
 export const buildContextPanelTabID = (mode: ContextPanelMode, dedupeKey: string): string => {
@@ -198,7 +117,7 @@ export const buildContextPanelTabID = (mode: ContextPanelMode, dedupeKey: string
 
 // The PiChamber browser is one panel tab per project; its pages are tabs
 // inside it.
-export const BROWSER_TAB_DEDUPE_KEY = 'desktop-browser';
+const BROWSER_TAB_DEDUPE_KEY = 'desktop-browser';
 export const BROWSER_TAB_ID = `browser:${BROWSER_TAB_DEDUPE_KEY}`;
 
 /** Applies `update` to the Browser tab's pages; unchanged when there is none. */
@@ -218,191 +137,78 @@ export const updateBrowserTabPages = (
 };
 
 export const createContextPanelTab = (descriptor: ContextPanelTabDescriptor): ContextPanelTab => {
-  const normalizedTargetPath = normalizeContextTargetPath(descriptor.targetPath);
-  const dedupeKey = normalizeContextPanelTabDedupeKey(
-    descriptor.mode,
-    normalizedTargetPath,
-    descriptor.dedupeKey,
-  );
-  const id = buildContextPanelTabID(descriptor.mode, dedupeKey);
-  const isBrowser = descriptor.mode === 'browser';
+  const { mode } = descriptor;
+  const targetPath = normalizeContextTargetPath(descriptor.targetPath);
+  const dedupeKey = resolveDedupeKey(mode, targetPath, descriptor.dedupeKey);
+  const isBrowser = mode === 'browser';
   return {
-    id,
-    mode: descriptor.mode,
-    targetPath: isBrowser ? null : normalizedTargetPath,
+    id: buildContextPanelTabID(mode, dedupeKey),
+    mode,
+    targetPath: isBrowser ? null : targetPath,
     dedupeKey,
     label: normalizeContextTabLabel(descriptor.label),
-    sessionTitleFallback: normalizeContextTabLabel(descriptor.sessionTitleFallback),
-    readOnly: descriptor.readOnly === true,
-    stagedDiff: descriptor.stagedDiff === true,
-    diffScope: normalizePendingDiffScope(descriptor.diffScope) ?? (descriptor.stagedDiff === true ? 'staged' : 'working'),
     browser: isBrowser
-      ? createBrowserPages({ url: normalizedTargetPath, route: normalizeBrowserRoute(descriptor.browserRoute) })
+      ? createBrowserPages({ url: targetPath, route: normalizeBrowserRoute(descriptor.browserRoute) })
       : null,
     touchedAt: Date.now(),
   };
 };
 
-export const clampContextPanelTabs = (
-  tabs: ContextPanelTab[],
-  maxTabs: number,
-  activeTabId: string | null,
-): ContextPanelTab[] => {
-  if (tabs.length <= maxTabs) {
-    return tabs;
-  }
-
-  const tabsByTouch = [...tabs].sort((a, b) => a.touchedAt - b.touchedAt);
-  const removable = tabsByTouch.filter((tab) => tab.id !== activeTabId);
-  const removeCount = tabs.length - maxTabs;
-  if (removeCount <= 0 || removable.length === 0) {
-    return tabs.slice(-maxTabs);
-  }
-
-  const removeSet = new Set(removable.slice(0, removeCount).map((tab) => tab.id));
-  return tabs.filter((tab) => !removeSet.has(tab.id));
+const clampContextPanelTabs = (tabs: ContextPanelTab[], activeTabId: string | null): ContextPanelTab[] => {
+  const removable = tabs.filter((tab) => tab.id !== activeTabId).sort((a, b) => a.touchedAt - b.touchedAt);
+  const removed = new Set(removable.slice(0, Math.max(0, tabs.length - CONTEXT_PANEL_MAX_TABS)));
+  return tabs.filter((tab) => !removed.has(tab));
 };
 
 export const sanitizeContextPanelTabs = (tabs: unknown): ContextPanelTab[] => {
-  if (!Array.isArray(tabs)) {
-    return [];
-  }
-
-  const result: ContextPanelTab[] = [];
-  const seen = new Set<string>();
-
-  for (const entry of tabs) {
-    if (!entry || typeof entry !== 'object') {
-      continue;
-    }
-
-    const candidate = { ...entry } as {
-      mode?: unknown;
-      targetPath?: unknown;
-      dedupeKey?: unknown;
-      label?: unknown;
-      sessionTitleFallback?: unknown;
-      readOnly?: unknown;
-      stagedDiff?: unknown;
-      diffScope?: unknown;
-      browserRoute?: unknown;
-      browser?: unknown;
-      touchedAt?: unknown;
-    };
-
-    // Agents tabs saved before panels were generic open the same panel.
-    if (candidate.mode === LEGACY_AGENTS_MODE) {
-      candidate.mode = 'extension-panel';
-      candidate.targetPath = AGENTS_PANEL_RAIL_ID;
-      candidate.dedupeKey = null;
-    }
-
-    if (
-      candidate.mode !== 'diff' &&
-      candidate.mode !== 'file' &&
-      candidate.mode !== 'context' &&
-      candidate.mode !== 'preview' &&
-      candidate.mode !== 'browser' &&
-      candidate.mode !== 'git' &&
-      candidate.mode !== 'terminal' &&
-      candidate.mode !== 'pull-requests' &&
-      candidate.mode !== 'issues' &&
-      candidate.mode !== 'extensions' &&
-      candidate.mode !== 'extension-panel'
-    ) {
-      continue;
-    }
-
-    const targetPath = normalizeContextTargetPath(
-      typeof candidate.targetPath === 'string' ? candidate.targetPath : null,
-    );
+  const byId = new Map<string, ContextPanelTab>();
+  for (const entry of Array.isArray(tabs) ? tabs : []) {
+    if (!isRecord(entry)) continue;
+    // Tabs saved before panels were generic, or before the Git panel held the
+    // diffs, open the panel that shows the same thing now.
+    const candidate = entry.mode === LEGACY_AGENTS_MODE
+      ? { ...entry, mode: 'extension-panel', targetPath: AGENTS_PANEL_RAIL_ID, dedupeKey: null }
+      : entry.mode === LEGACY_DIFF_MODE
+        ? { ...entry, mode: 'git', targetPath: null, dedupeKey: null }
+        : entry;
+    const mode = CONTEXT_PANEL_MODES.find((known) => known === candidate.mode);
+    const targetPath = normalizeContextTargetPath(candidate.targetPath);
     // A panel tab without its rail id has nothing to show.
-    if (candidate.mode === 'extension-panel' && !targetPath) {
-      continue;
-    }
-    const dedupeKey = normalizeContextPanelTabDedupeKey(
-      candidate.mode,
-      targetPath,
-      typeof candidate.dedupeKey === 'string' ? candidate.dedupeKey : null,
-    );
-    const id = buildContextPanelTabID(candidate.mode, dedupeKey);
-    if (!id || seen.has(id)) {
-      continue;
-    }
+    if (!mode || (mode === 'extension-panel' && !targetPath)) continue;
 
-    seen.add(id);
-    const isBrowser = candidate.mode === 'browser';
-    // Browser tabs saved before there was only one kept their own id, which
-    // also keys their page on the server; the first page keeps it.
-    const savedBrowserKey = typeof candidate.dedupeKey === 'string' && candidate.dedupeKey.trim() ? candidate.dedupeKey.trim() : 'browser';
-    result.push({
-      id,
-      mode: candidate.mode,
-      targetPath: isBrowser ? null : targetPath,
-      dedupeKey,
-      label: normalizeContextTabLabel(typeof candidate.label === 'string' ? candidate.label : null),
-      sessionTitleFallback: normalizeContextTabLabel(
-        typeof candidate.sessionTitleFallback === 'string' ? candidate.sessionTitleFallback : null,
-      ),
-      readOnly: candidate.readOnly === true,
-      stagedDiff: candidate.stagedDiff === true,
-      diffScope:
-        normalizePendingDiffScope(candidate.diffScope) ??
-        (candidate.stagedDiff === true ? 'staged' : 'working'),
-      // A browser tab saved before pages existed kept its address and route
-      // on the tab itself; they become its first page.
-      browser: isBrowser
-        ? sanitizeBrowserPages(candidate.browser, {
-          tabId: buildContextPanelTabID('browser', savedBrowserKey),
-          url: targetPath,
-          route: normalizeBrowserRoute(candidate.browserRoute),
-        })
-        : null,
-      touchedAt:
-        typeof candidate.touchedAt === 'number' && Number.isFinite(candidate.touchedAt)
-          ? candidate.touchedAt
-          : Date.now(),
-    });
+    const tab = createContextPanelTab({ ...candidate, mode } as ContextPanelTabDescriptor);
+    if (byId.has(tab.id)) continue;
+    if (isNumber(candidate.touchedAt)) tab.touchedAt = candidate.touchedAt;
+    if (mode === 'browser') {
+      // A browser tab saved before pages existed kept its address and route on
+      // the tab itself; they become its first page. That page keeps the tab's
+      // own id of then, which also keys it on the server.
+      tab.browser = sanitizeBrowserPages(candidate.browser, {
+        tabId: buildContextPanelTabID('browser', trimmed(candidate.dedupeKey) || 'browser'),
+        url: targetPath,
+        route: normalizeBrowserRoute(candidate.browserRoute),
+      });
+    }
+    byId.set(tab.id, tab);
   }
-
-  return result;
+  return [...byId.values()];
 };
 
-export const resolveActiveContextPanelTabID = (
-  tabs: ContextPanelTab[],
-  activeTabId: string | null,
-): string | null => {
-  if (activeTabId && tabs.some((tab) => tab.id === activeTabId)) {
-    return activeTabId;
-  }
+const resolveActiveTabId = (tabs: ContextPanelTab[], activeTabId: string | null): string | null =>
+  (tabs.find((tab) => tab.id === activeTabId) ?? tabs.at(-1))?.id ?? null;
 
-  if (tabs.length === 0) {
-    return null;
-  }
+/** The tab used last; tabs opened in the same millisecond resolve to the later one. */
+export const mostRecentContextPanelTab = (tabs: ContextPanelTab[]): ContextPanelTab | undefined =>
+  tabs.length > 0 ? tabs.reduce((best, tab) => (tab.touchedAt >= best.touchedAt ? tab : best)) : undefined;
 
-  return tabs[tabs.length - 1].id;
-};
-
-export const touchContextPanelState = (
-  prev?: ContextPanelDirectoryState,
-): ContextPanelDirectoryState => {
-  if (prev) {
-    const tabs = sanitizeContextPanelTabs(prev.tabs);
-    const activeTabId = resolveActiveContextPanelTabID(tabs, prev.activeTabId);
-    return {
-      ...prev,
-      tabs,
-      activeTabId,
-      width: prev.width,
-      touchedAt: Date.now(),
-    };
-  }
-
+export const touchContextPanelState = (prev?: ContextPanelDirectoryState): ContextPanelDirectoryState => {
+  const tabs = sanitizeContextPanelTabs(prev?.tabs);
   return {
     isOpen: false,
     expanded: false,
-    tabs: [],
-    activeTabId: null,
+    ...prev,
+    tabs,
+    activeTabId: resolveActiveTabId(tabs, prev?.activeTabId ?? null),
     touchedAt: Date.now(),
   };
 };
@@ -418,38 +224,21 @@ export const upsertContextPanelTab = (
     nextTab.mode === 'file' && nextTab.targetPath
       ? current.tabs.filter((tab) => !(tab.mode === 'file' && !tab.targetPath))
       : current.tabs;
-  const existingIndex = baseTabs.findIndex((tab) => tab.id === nextTab.id);
-  const tabs =
-    existingIndex === -1
-      ? [...baseTabs, nextTab]
-      : baseTabs.map((tab, index) =>
-          index === existingIndex
-            ? {
-                ...tab,
-                mode: nextTab.mode,
-                targetPath: nextTab.targetPath || tab.targetPath,
-                dedupeKey: nextTab.dedupeKey,
-                label: nextTab.label,
-                sessionTitleFallback: nextTab.sessionTitleFallback || tab.sessionTitleFallback,
-                stagedDiff: nextTab.stagedDiff,
-                diffScope: nextTab.diffScope,
-                // Reopening the browser keeps its pages; callers change them
-                // through the page actions.
-                browser: tab.browser ?? nextTab.browser,
-                readOnly: nextTab.readOnly,
-                touchedAt: Date.now(),
-              }
-            : tab,
-        );
-
-  const activeTabId = nextTab.id;
-  const clampedTabs = clampContextPanelTabs(tabs, CONTEXT_PANEL_MAX_TABS, activeTabId);
+  const existing = baseTabs.find((tab) => tab.id === nextTab.id);
+  const merged = {
+    ...nextTab,
+    targetPath: nextTab.targetPath || (existing?.targetPath ?? null),
+    // Reopening the browser keeps its pages; callers change them through the
+    // page actions.
+    browser: existing?.browser ?? nextTab.browser,
+  };
+  const tabs = existing ? baseTabs.map((tab) => (tab === existing ? merged : tab)) : [...baseTabs, merged];
 
   return {
     ...current,
     isOpen: true,
-    tabs: clampedTabs,
-    activeTabId: resolveActiveContextPanelTabID(clampedTabs, activeTabId),
+    tabs: clampContextPanelTabs(tabs, nextTab.id),
+    activeTabId: nextTab.id,
     touchedAt: Date.now(),
   };
 };
@@ -458,33 +247,19 @@ export const closeContextPanelTab = (
   current: ContextPanelDirectoryState,
   tabID: string,
 ): ContextPanelDirectoryState => {
-  const closedTab = current.tabs.find((tab) => tab.id === tabID) ?? null;
-  const nextTabs = current.tabs.filter((tab) => tab.id !== tabID);
-
-  if (current.activeTabId !== tabID) {
-    return {
-      ...current,
-      tabs: nextTabs,
-      activeTabId: resolveActiveContextPanelTabID(nextTabs, current.activeTabId),
-      isOpen: nextTabs.length > 0 ? current.isOpen : false,
-      touchedAt: Date.now(),
-    };
-  }
-
+  const closedTab = current.tabs.find((tab) => tab.id === tabID);
+  const tabs = current.tabs.filter((tab) => tab.id !== tabID);
   // Closing the active tab stays inside the active surface: activate the most
   // recent remaining tab of the same mode, and when it was the last one just
   // close the panel instead of jumping to another surface.
-  const sameModeTabs = closedTab ? nextTabs.filter((tab) => tab.mode === closedTab.mode) : [];
-  const nextSameModeTab =
-    sameModeTabs.length > 0
-      ? sameModeTabs.reduce((best, tab) => (tab.touchedAt >= best.touchedAt ? tab : best))
-      : null;
-
+  const activeTabId = current.activeTabId === tabID
+    ? mostRecentContextPanelTab(tabs.filter((tab) => tab.mode === closedTab?.mode))?.id
+    : current.activeTabId;
   return {
     ...current,
-    tabs: nextTabs,
-    activeTabId: nextSameModeTab?.id ?? resolveActiveContextPanelTabID(nextTabs, null),
-    isOpen: nextSameModeTab ? current.isOpen : false,
+    tabs,
+    activeTabId: resolveActiveTabId(tabs, activeTabId ?? null),
+    isOpen: current.isOpen && tabs.length > 0 && activeTabId !== undefined,
     touchedAt: Date.now(),
   };
 };
@@ -494,145 +269,54 @@ export const reorderContextPanelTabs = (
   activeTabID: string,
   overTabID: string,
 ): ContextPanelDirectoryState => {
-  if (activeTabID === overTabID) {
-    return current;
-  }
-
-  const fromIndex = current.tabs.findIndex((tab) => tab.id === activeTabID);
+  const moved = current.tabs.find((tab) => tab.id === activeTabID);
   const toIndex = current.tabs.findIndex((tab) => tab.id === overTabID);
-  if (fromIndex === -1 || toIndex === -1) {
-    return current;
-  }
-
-  const tabs = [...current.tabs];
-  const [moved] = tabs.splice(fromIndex, 1);
-  if (!moved) {
-    return current;
-  }
-
+  if (!moved || toIndex === -1 || activeTabID === overTabID) return current;
+  const tabs = current.tabs.filter((tab) => tab !== moved);
   tabs.splice(toIndex, 0, moved);
-
-  return {
-    ...current,
-    tabs,
-    touchedAt: Date.now(),
-  };
+  return { ...current, tabs, touchedAt: Date.now() };
 };
 
-export const setContextPanelTabTargetPath = (
-  current: ContextPanelDirectoryState,
-  tabID: string,
-  targetPath: string,
-): ContextPanelDirectoryState => ({
-  ...current,
-  tabs: current.tabs.map((tab) => (tab.id === tabID ? { ...tab, targetPath } : tab)),
-});
-
-export const collapseDiffTabsToGit = (tabs: ContextPanelTab[]): ContextPanelTab[] => {
-  const next: ContextPanelTab[] = [];
-  let hasGit = false;
-  for (const tab of tabs) {
-    if (tab.mode !== 'diff' && tab.mode !== 'git') {
-      next.push(tab);
-      continue;
-    }
-    if (hasGit) {
-      continue;
-    }
-    hasGit = true;
-    next.push(tab.mode === 'git' ? tab : createContextPanelTab({ mode: 'git' }));
-  }
-  return next;
-};
-
-export const sanitizeContextPanelByDirectory = (
-  value: unknown,
-): Record<string, ContextPanelDirectoryState> => {
-  if (!value || typeof value !== 'object') {
-    return {};
-  }
-
-  const source = value as Record<string, unknown>;
+export const sanitizeContextPanelByDirectory = (value: unknown): Record<string, ContextPanelDirectoryState> => {
   const next: Record<string, ContextPanelDirectoryState> = {};
-
-  for (const [rawDirectory, rawState] of Object.entries(source)) {
+  for (const [rawDirectory, candidate] of Object.entries(isRecord(value) ? value : {})) {
     const directory = normalizeDirectoryPathKey(rawDirectory);
-    if (!directory || !rawState || typeof rawState !== 'object') {
-      continue;
-    }
+    if (!directory || !isRecord(candidate)) continue;
 
-    const candidate = rawState as {
-      isOpen?: unknown;
-      expanded?: unknown;
-      tabs?: unknown;
-      activeTabId?: unknown;
-      width?: unknown;
-      widthByMode?: unknown;
-      touchedAt?: unknown;
-      mode?: unknown;
-      targetPath?: unknown;
-      dedupeKey?: unknown;
-      label?: unknown;
-    };
+    // The panel held a single surface, saved on the panel itself, before it had tabs.
+    const { mode } = candidate;
+    const singleSurface = mode === LEGACY_DIFF_MODE || mode === 'file' || mode === 'context' ? [candidate] : [];
+    const saved = sanitizeContextPanelTabs(candidate.tabs);
+    const tabs = saved.length > 0 ? saved : sanitizeContextPanelTabs(singleSurface);
 
-    let tabs = collapseDiffTabsToGit(sanitizeContextPanelTabs(candidate.tabs));
     let activeTabId = typeof candidate.activeTabId === 'string' ? candidate.activeTabId : null;
     // An active Agents tab saved before panels were generic stays active
     // under the panel tab's id.
     if (activeTabId === LEGACY_AGENTS_MODE || activeTabId?.startsWith(`${LEGACY_AGENTS_MODE}:`)) {
       activeTabId = buildContextPanelTabID('extension-panel', AGENTS_PANEL_RAIL_ID);
     }
-
-    if (
-      tabs.length === 0 &&
-      (candidate.mode === 'diff' || candidate.mode === 'file' || candidate.mode === 'context')
-    ) {
-      tabs = [
-        createContextPanelTab({
-          mode: candidate.mode,
-          targetPath: typeof candidate.targetPath === 'string' ? candidate.targetPath : null,
-          dedupeKey: typeof candidate.dedupeKey === 'string' ? candidate.dedupeKey : null,
-          label: typeof candidate.label === 'string' ? candidate.label : null,
-        }),
-      ];
-      activeTabId = tabs[0]?.id ?? null;
-    }
-
-    const resolvedActiveTabId = resolveActiveContextPanelTabID(tabs, activeTabId);
-    const clampedTabs = clampContextPanelTabs(tabs, CONTEXT_PANEL_MAX_TABS, resolvedActiveTabId);
-
-    // Legacy per-surface `widthByMode` values collapse to one shared width.
+    if (activeTabId === LEGACY_DIFF_MODE) activeTabId = 'git';
+    activeTabId = resolveActiveTabId(tabs, activeTabId);
     const width = resolveSharedContextPanelWidth(candidate);
 
     next[directory] = {
       isOpen: candidate.isOpen === true,
       expanded: candidate.expanded === true,
-      tabs: clampedTabs,
-      activeTabId: resolveActiveContextPanelTabID(clampedTabs, resolvedActiveTabId),
+      tabs: clampContextPanelTabs(tabs, activeTabId),
+      activeTabId,
       ...(width !== undefined ? { width } : {}),
-      touchedAt:
-        typeof candidate.touchedAt === 'number' && Number.isFinite(candidate.touchedAt)
-          ? candidate.touchedAt
-          : Date.now(),
+      touchedAt: isNumber(candidate.touchedAt) ? candidate.touchedAt : Date.now(),
     };
   }
-
   return next;
 };
 
+/** Keeps the folders used last. */
 export const clampContextPanelRoots = (
   byDirectory: Record<string, ContextPanelDirectoryState>,
-  maxRoots: number,
+  maxRoots = CONTEXT_PANEL_MAX_ROOTS,
 ): Record<string, ContextPanelDirectoryState> => {
   const entries = Object.entries(byDirectory);
-  if (entries.length <= maxRoots) {
-    return byDirectory;
-  }
-
-  entries.sort((a, b) => (b[1]?.touchedAt ?? 0) - (a[1]?.touchedAt ?? 0));
-  const next: Record<string, ContextPanelDirectoryState> = {};
-  for (const [directory, state] of entries.slice(0, maxRoots)) {
-    next[directory] = state;
-  }
-  return next;
+  if (entries.length <= maxRoots) return byDirectory;
+  return Object.fromEntries(entries.sort(([, a], [, b]) => b.touchedAt - a.touchedAt).slice(0, maxRoots));
 };

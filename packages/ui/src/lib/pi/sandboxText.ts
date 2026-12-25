@@ -5,6 +5,7 @@
  * a newer server never renders an empty or raw-code message.
  */
 
+import { asRecord } from './extension-values';
 import type { PiSessionPendingSwitch } from './types';
 
 const REASON_TEXT: Record<string, string> = {
@@ -48,18 +49,15 @@ const LIMIT_TEXT: Record<string, { title: string; text: string }> = {
 /** What a sandbox cannot enforce on the server machine: a short title and a
  *  sentence explaining it. */
 export const sandboxLimitText = (limit: string): { title: string; text: string } => (
-  Object.prototype.hasOwnProperty.call(LIMIT_TEXT, limit)
+  Object.hasOwn(LIMIT_TEXT, limit)
     ? LIMIT_TEXT[limit]
     : { title: 'Part of the policy is not enforced', text: 'The sandbox on this server cannot enforce part of its policy.' }
 );
 
 /** One sentence explaining why a sandbox cannot run. */
-export const sandboxReasonText = (reason: string | undefined): string => {
-  if (reason && Object.prototype.hasOwnProperty.call(REASON_TEXT, reason)) {
-    return REASON_TEXT[reason];
-  }
-  return 'The sandbox is unavailable on the server machine.';
-};
+export const sandboxReasonText = (reason = ''): string => (
+  Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason] : 'The sandbox is unavailable on the server machine.'
+);
 
 interface SessionSandboxState {
   sandboxed: boolean;
@@ -80,22 +78,14 @@ export interface SessionSandboxLabel {
  * old way until its turn ends.
  */
 export const sessionSandboxLabel = (state: SessionSandboxState): SessionSandboxLabel | null => {
-  if (state.pendingSwitch?.to === 'nono') {
-    return { icon: 'lock-unlock', text: 'Moves into the sandbox after this turn' };
+  if (state.pendingSwitch) {
+    const direction = state.pendingSwitch.to === 'off' ? 'Leaves' : 'Moves into';
+    return { icon: 'lock-unlock', text: `${direction} the sandbox after this turn` };
   }
-  if (state.pendingSwitch?.to === 'off') {
-    return { icon: 'lock-unlock', text: 'Leaves the sandbox after this turn' };
-  }
-  if (state.sandboxed) {
-    return { icon: 'lock', text: 'Sandboxed' };
-  }
-  return null;
+  return state.sandboxed ? { icon: 'lock', text: 'Sandboxed' } : null;
 };
 
-interface ErrorWithCode {
-  code?: unknown;
-  reason?: unknown;
-}
+const codeAndReason = (error: unknown): { code?: unknown; reason?: unknown } => asRecord(error) ?? {};
 
 /**
  * Whether a refusal is the server holding a session back while it finishes
@@ -104,8 +94,7 @@ interface ErrorWithCode {
  * session has moved.
  */
 export const isSessionSwitchingError = (error: unknown): boolean => {
-  if (!error || typeof error !== 'object') return false;
-  const { code, reason } = error as ErrorWithCode;
+  const { code, reason } = codeAndReason(error);
   return code === 'SESSION_IN_USE' && reason === 'SESSION_SWITCHING';
 };
 
@@ -121,8 +110,7 @@ export const describeSandboxSendError = (
   error: unknown,
   session?: SessionSandboxState,
 ): string | null => {
-  if (!error || typeof error !== 'object') return null;
-  const { code, reason } = error as ErrorWithCode;
+  const { code, reason } = codeAndReason(error);
   if (code === 'SANDBOX_UNAVAILABLE') {
     return `This project is sandboxed, but its sandbox cannot start. ${sandboxReasonText(typeof reason === 'string' ? reason : undefined)}`;
   }

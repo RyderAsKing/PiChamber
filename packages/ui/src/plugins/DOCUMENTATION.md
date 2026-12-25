@@ -23,20 +23,22 @@ value, then global value, then the declared default).
 - `piClient.listPlugins(directory?)`, `setPluginEnabled(id, enabled)`, and
   `setPluginState(id, { key, value, directory? })` call `/api/pi/plugins`.
   Types are `PiPlugin*` in `lib/pi/protocol.ts`.
+- `serverCache.ts` holds the rules the four stores here share: one read per
+  key at a time; a read that started before a write does not replace what the
+  write put there; only a value's latest write may settle or roll back; a
+  failed read keeps the last value and sets `status: 'error'` (a failed first
+  read is an error, never an empty list); a runtime switch
+  (`apps/runtimeEndpointReset.ts`) clears everything and drops answers still
+  on their way.
 - `store.ts` (`usePluginsStore`) keeps one entry per directory (`''` is the
-  global view), keyed implicitly by the active runtime: a runtime switch
-  clears it (`apps/runtimeEndpointReset.ts`) and drops reads still in flight.
-- A failed read keeps the last list and sets `status: 'error'`; a failed
-  first read is `plugins: null` with an error, never an empty list.
-- Writes are optimistic. A failed write restores only the value it changed,
-  and only while nothing newer replaced it, then reads every loaded folder
-  again so the server decides. A read that started before a write
-  keeps the written plugin's local copy. A global state write reads the other
-  loaded directories again once it lands, so an open composer or page
-  updates.
+  global view). Writes are optimistic. A failed write restores only the value
+  it changed, then reads every loaded folder again so the server decides. A
+  global state write reads the other loaded directories again once it lands.
 - `usePlugins(directory)` loads on mount and when the window becomes visible
   or focused again (reads fresher than 5 s are reused). There is no push
   event yet; another device's change arrives on the next focus or mount.
+  `useHasComposerToggles` loads too: the composer mounts the toggles only
+  once it answers yes, so they cannot be what loads the list.
 - Composer switches are per session. `sessionStore.ts`
   (`usePluginSessionStore`) keeps each session's own values
   (`piClient.getPluginSessionState` / `setPluginSessionState`, see the server
@@ -49,11 +51,7 @@ value, then global value, then the declared default).
   retried on focus), the switches draw the defaults and take no clicks,
   because the defaults are then a guess. A flip stores a value only
   while it differs from the default and clears it otherwise, so every new
-  session starts from the default. Writes are optimistic and
-  tracked per key: a read that started before a key's write keeps the local
-  value for that key only, each write's answer (or rollback) touches only its
-  own key and only while it is that key's latest write. A failed read keeps
-  the last values; a runtime switch resets the store.
+  session starts from the default. Writes are optimistic and settle per key.
 - A new-session draft (`ComposerTarget` `draft`) keeps its switches in the
   store under the draft id; only the open draft's are kept.
   `session-ui-draft-helpers.ts` awaits `applyDraftSwitches(draftId,
@@ -77,13 +75,10 @@ only shows it and sends choices.
   view: `''` is the global view (Pi's settings with no project), a directory
   key is that project's view. A runtime switch clears it
   (`apps/runtimeEndpointReset.ts`).
-- A failed read keeps the last list and sets `status: 'error'`; a failed
-  first read is `config: null` with an error, never an empty list.
 - An extension write shows its value at once and then stores the list the
-  server answers with. One write per extension or package at a time. A read
-  that started before a write is dropped. A failed write puts the one item
-  back and reads the list again, because the server decides what was saved.
-  Every write ages the other views, so they are read again when next shown.
+  server answers with. One write per extension or package at a time. A failed
+  write puts the one item back and reads the list again. Every write ages the
+  other views, so they are read again when next shown.
 - Package writes (`removePackage`, `installPackage`, `updatePackage`) are
   not optimistic: the list changes when the server answers with the new
   one, and a failure reads it again. An install is pending under
@@ -195,21 +190,17 @@ before anything is sent.
   `starting`, `ready`, `failed` (retried after 30 seconds, when the window
   comes back, or on a click), or `expired` (idled out, a daemon restart, or
   dropped by the daemon; started again when the window comes back or on a
-  click). A draft session the daemon dropped unnoticed (a request answers
-  `INVALID_SESSION`, or a click does not run while the session shows another
-  value) is started again at once, once per 30 seconds; after that it counts
-  as failed. The old id is discarded as well, in case it is still there. A
-  model turn that starts in the draft session (a control's command sent a
-  message) ends the draft session differently: the daemon makes it an
-  ordinary session, listed and running, and its last marked event is a busy
-  `session.lifecycle` without `command`. The draft lets go of it without
-  discarding it, drops the clicks it had sent there, and starts no other
-  draft session (`turnStarted`): whatever started the turn would start one
-  in each. Its remaining clicks run on the session the send creates. A
-  server whose ready health check lacks the
-  `sessions.discardDraft` capability is never asked again until the server
-  or daemon changes, and its drafts work as before; a failed health check is
-  only a failure.
+  click). A draft session the daemon dropped unnoticed is discarded and
+  started again at once, once per 30 seconds; after that it counts as failed.
+- A model turn that starts in the draft session (a control's command sent a
+  message) makes the daemon turn it into an ordinary, listed session. The
+  draft lets go of it, drops the clicks it had sent there, and starts no
+  other draft session (`turnStarted`): whatever started the turn would start
+  one in each. Its remaining clicks run on the session the send creates.
+- A server whose ready health check lacks the `sessions.discardDraft`
+  capability is never asked again until the server or daemon changes, and its
+  drafts work as before; a failed health check is only a failure.
+- `draftRuntimeState.ts` holds the store those modules share.
 - `useDraftRuntime.ts`: `useDraftRuntime()` (mounted by `ChatInput`) starts
   it while a draft is open and no session is; a module-level watcher on the
   session UI store discards it when the draft closes, changes, or moves to
@@ -225,40 +216,29 @@ before anything is sent.
   per server and folder (40 folders, shape-checked on read). A draft
   session's set is authoritative, empty included; an open session's is kept
   only when it has controls.
-- Clicks before the draft session is ready are kept per draft and shown,
-  then sent when it is ready, one at a time (the daemon refuses a second
-  command while one runs); actions wait for it. A click equal to the value
-  the live draft session reported is a no-op; one equal to a remembered
-  value is kept. A sent click is shown until the extension reports it or 8
-  seconds pass (each timer clears only its own click). Separately, the last
-  value chosen for each control is kept for the whole draft. It follows what
-  the composer shows: a change the live draft session makes on its own
-  replaces it, a control the session removes is dropped, and a click that
-  failed or was never confirmed falls back to the session's value. A draft
-  session started again after it expired or failed is sent the chosen values
-  it lacks, and so is a control the session declares only after it started.
-  `materializeOpenDraftSession` waits up to 1.5 seconds for clicks still
-  running (`settleDraftPicks`), hands the ready draft session to the send
+- `draftPicks.ts` keeps one record per control the user clicked in the draft:
+  waiting, sent, then settled. Clicks made before the draft session is ready
+  wait, then go one at a time (the daemon refuses a second command while one
+  runs). A sent click shows until the extension reports it or 8 seconds pass.
+  A toggle's or cycle's record then stays as the value chosen for this draft,
+  so a draft session started again, or a control declared late, is sent what
+  it lacks. A change the session makes on its own replaces the record; a
+  failed click falls back to the session's value.
+- A send (`materializeOpenDraftSession`) waits up to 1.5 seconds for running
+  clicks (`settleDraftPicks`), hands over the ready draft session
   (`consumeDraftRuntime`, passed as `draftSessionId`; the daemon adopts it or
-  creates as usual), then awaits `applyDraftControlPicks`, one click at a
-  time, before the first prompt. When the created id is the draft session's,
-  only clicks that never reached it run; otherwise (none, or the daemon had
-  dropped it) every chosen value runs where the new session shows another.
-  A click that does not run while the session still shows another value is
+  creates as usual), then awaits `applyDraftControlPicks` before the first
+  prompt. In the adopted session only clicks that never reached it run; in
+  any other, every chosen value does. A click that does not take effect is
   reported as not applied.
-- Model and thinking stay in step both ways: a change in the draft's
-  composer reaches the draft session after 300 ms, and a change the draft
-  session reports on its own (an extension's command) moves the composer,
-  when the model is one the composer knows. Echoes of this tab's own changes
-  are not adopted: one pending echo per kind, replaced by the next push,
-  ignored after 5 seconds, and for thinking spent by the next report (a
-  clamped level is adopted). When an extension sets a model the composer does
-  not list, the composer's model and thinking are no longer pushed, and the
-  adopting create and the first prompt send the draft session's own model
-  and thinking (`MaterializedDraftSession.model`); a model picked in the
-  composer, or a listed model reported again, ends that. Later prompts send
-  the composer's model, as in any session whose extension set a model the
-  composer does not list.
+- `draftModel.ts` keeps model and thinking in step both ways: the composer's
+  change reaches the draft session after 300 ms, and a change the session
+  reports on its own (an extension's command) moves the composer. The echo of
+  this tab's own push is not adopted. When an extension sets a model the
+  composer does not list, the composer's model is no longer pushed, and the
+  create and first prompt send the draft session's own
+  (`MaterializedDraftSession.model`); picking a model in the composer, or a
+  listed model reported again, ends that.
 
 ## Slots
 
@@ -266,7 +246,7 @@ Native plugins add to slots; none replaces a built-in control.
 
 | Slot | Where | Defined by |
 |---|---|---|
-| `composer.toggles` | `components/chat/composer/ui/ComposerPluginToggles.tsx`. Desktop (stacked footer, not the mini-chat pill): a borderless pill per toggle after the model controls (a tinted fill when on, plain text when off, spaced like the model controls), icons only when the footer is narrow. Phones: one sliders button beside Send (the same whatever is on, plus a dot while the session differs from the defaults), opening a sheet with a switch per toggle that says it changes this session only; the model controls then shrink to fit (`useHasComposerToggles` turns off `keepLabels`) | Manifest `contributes.controls` (kind `toggle`), each bound to one boolean state value (`composerToggles.ts` lists them). Changes the open session (or draft) only; the tooltip and sheet name the default when it differs. Optional: a plugin whose tool belongs in every session (Visuals) declares none. Drawn by the host; shown only while the plugin is on. The same slot then draws the open session's Pi extension controls (`extensionControls.ts`; declared with `pichamber.control(ctx, ...)`, see the session daemon's `extension-controls.js`): a toggle pill like a plugin toggle, a cycle pill showing its option and moving to the next on click, an action pill. A menu, and a cycle with more than 3 options (`controlOpensList`), open a dropdown instead (the menu's items with separators and disabled ones; the cycle's options with the current one checked), and only those pills show a chevron. On phones, sheet rows (a switch, chips for every option, a Run button, a menu's items as rows with their descriptions). An action or menu has no value (`controlHasValue`): a menu click sends the item id. A click shows its value until the extension reports it (or 8 seconds pass) and runs the extension's command through `piClient.runExtensionControl`. A new-session draft gets its own (see Draft sessions below). Desktop pills draw an icon only for names `icons.ts` knows, never a fallback; sheet rows are text only, plugin rows included, so they line up |
+| `composer.toggles` | `components/chat/composer/ui/ComposerPluginToggles.tsx`. Desktop (stacked footer, not the mini-chat pill): a borderless pill per toggle after the model controls (a tinted fill when on, plain text when off, spaced like the model controls), icons only when the footer is narrow. Phones: one sliders button beside Send (the same whatever is on, plus a dot while the session differs from the defaults), opening a sheet with a switch per toggle that says it changes this session only; the model controls then shrink to fit (`useHasComposerToggles` turns off `keepLabels`) | Manifest `contributes.controls` (kind `toggle`), each bound to one boolean state value (`composerToggles.ts` lists them). Changes the open session (or draft) only; the tooltip and sheet name the default when it differs. Optional: a plugin whose tool belongs in every session (Visuals) declares none. Drawn by the host; shown only while the plugin is on. The same slot then draws the open session's Pi extension controls (`useComposerItems.ts` turns both into one item shape, a plugin switch being a `toggle`; `extensionControls.ts` has the value rules; declared with `pichamber.control(ctx, ...)`, see the session daemon's `extension-controls.js`): a toggle pill like a plugin toggle, a cycle pill showing its option and moving to the next on click, an action pill. A menu, and a cycle with more than 3 options (`controlOpensList`), open a dropdown instead (the menu's items with separators and disabled ones; the cycle's options with the current one checked), and only those pills show a chevron. On phones, sheet rows (a switch, chips for every option, a Run button, a menu's items as rows with their descriptions). An action or menu has no value (`controlHasValue`): a menu click sends the item id. A click shows its value until the extension reports it (or 8 seconds pass) and runs the extension's command through `piClient.runExtensionControl`. A new-session draft gets its own (see Draft sessions below). Desktop pills draw an icon only for names `icons.ts` knows, never a fallback; sheet rows are text only, plugin rows included, so they line up |
 | `turn.artifacts` | `components/chat/components/TurnPluginArtifacts.tsx`, between a turn's activity rail and its reply, so it stays visible when the rail collapses. In a turn with artifacts, the agent's text between tool calls is drawn there too, in order with them, and the rail lists only the calls (`useTurnArtifacts` decides) | `NativePluginUi.turnArtifacts` in `registry.ts`, keyed by tool name, loaded lazily. The same slot draws extension tool views (below) |
 | `rail.panel` | A rail item after the built-in surfaces, opening an `extension-panel` tab (`lib/surfaces/panels.ts`, see `lib/surfaces/DOCUMENTATION.md`) | `NativePluginUi.panels`: id, title, icon, description, `hasContent(session)`, a lazily loaded component; rail id `plugin:<plugin id>/<panel id>`. Extension panels (`pichamber.panel`) take the same path; desktop and hosted mobile |
 | `settings` | Settings → Extensions & Plugins, the Native plugins section (`components/sections/plugins/PluginsPage.tsx`): a list with a switch per plugin (All/On/Off filters), and a page per plugin with what it adds to the agent, what it adds to PiChamber, its options, and About | Manifest `stateSchema` and `contributes.settings` (field order); `NativePluginUi.features` for the "In PiChamber" lines |
@@ -425,10 +405,11 @@ names a manifest may use and falls back to `puzzle` for any other.
   so they never cover it. Expand opens a
   full-window dialog with the Page/Code switch, Copy, and Download; Code
   shows the HTML as written in the Files panel's code view (highlighted,
-  line numbers, long lines wrapped). While
+  line numbers, long lines wrapped) and every opening starts on Page. While
   the call streams, `PageDrawing` shows one muted line with the title and
-  the page's size. `render_choices` keeps its framed look and
-  `VisualDrawing` placeholder.
+  the page's size. `FittedPage` (the fitted frame and its full-window view)
+  and `ExpandDialog` are shared with `render_choices`, which keeps its framed
+  look and `ChoicesDrawing` placeholder.
 
 - `render_choices` calls draw one variant at a time at the chat's full width
   (`ChoicesArtifact.tsx`, parsing in `choices.ts`): a row of buttons, one per
@@ -459,14 +440,11 @@ names a manifest may use and falls back to `puzzle` for any other.
   plugin's (`isOwnSubagentCall`). Pi's `subagent` example and packages such
   as pi-subagents register a tool by the same name; their calls are not read
   here.
-- `runItem.ts` turns a run into an extension item, and `SubagentRuns.tsx`
-  draws it with the same card and row as an extension's items
-  (`components/extensions/ExtensionItems.tsx`), so the plugin's runs and an
-  extension's look alike: the provider's logo (no tile when the model is
-  unknown), step, agent, task, status (the working mark and a shimmering
-  word while running), and the current tool or usage. `SubagentRunRow` is a
-  finished run on one line with its time. `model.ts` turns the run's
-  `provider/model` into the configured display name.
+- `runItem.ts` turns a run into an extension item, drawn with the same
+  `ItemCard`, `ItemRow` and detail header as an extension's
+  (`components/extensions/ExtensionItems.tsx`), so they look alike.
+  `model.ts` turns the run's `provider/model` into the configured display
+  name.
 - `SubagentsArtifact.tsx` shows the call's cards in a grid, live from the
   tool's partial updates. A card opens that run on its own: on desktop it
   sets `selection.ts` (`{ callId, index }`) and opens the Agents panel

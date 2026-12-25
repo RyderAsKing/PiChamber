@@ -4,17 +4,21 @@ import { getDeviceInfo } from '@/lib/device';
 import {
   checkForDesktopUpdates,
   downloadDesktopUpdate,
-  restartToApplyUpdate,
+  restartDesktopApp,
   isDesktopLocalOriginActive,
-  isElectronShell,
-  isWebRuntime,
+  isDesktopShell,
 } from '@/lib/desktop';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { getClientPlatform, isCapacitorApp } from '@/lib/platform';
 import { getMobileUpdateChannel, type UpdateChannel } from '@/lib/updateChannel';
+import { errorMessage } from '@/lib/errorMessage';
 
 declare const __APP_VERSION__: string | undefined;
+
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
+
+type ClientRuntime = 'desktop' | 'web' | 'mobile';
 
 type UpdateState = {
   checking: boolean;
@@ -25,94 +29,63 @@ type UpdateState = {
   serverInfo: UpdateInfo | null;
   progress: UpdateProgress | null;
   error: string | null;
-  runtimeType: 'desktop' | 'web' | 'mobile' | null;
+  runtimeType: ClientRuntime | null;
   lastChecked: number | null;
-  nextCheckInSec: number | null;
 };
 
 interface UpdateStore extends UpdateState {
+  /** Resolves with the seconds the server suggests waiting before the next check. */
   checkForUpdates: () => Promise<number | null>;
   downloadUpdate: () => Promise<void>;
   restartToUpdate: () => Promise<void>;
-  dismiss: () => void;
   reset: () => void;
 }
 
-type ClientRuntime = 'desktop' | 'web' | 'mobile';
-
-function detectDeviceClass(): 'mobile' | 'tablet' | 'desktop' | 'unknown' {
-  if (typeof window === 'undefined') return 'unknown';
-  try {
-    const { deviceType } = getDeviceInfo();
-    return deviceType;
-  } catch {
-    return 'unknown';
-  }
-}
+const ARCHITECTURES: Array<['arm64' | 'x64', RegExp]> = [
+  ['arm64', /aarch64|arm64|armv|^arm$/],
+  ['x64', /x86_64|x64|amd64|win64|^x86$/],
+];
 
 function detectArch(): 'arm64' | 'x64' | 'unknown' {
-  const electronArch = typeof window !== 'undefined'
-    ? window.__PICHAMBER_ELECTRON__?.arch?.toLowerCase?.()
-    : undefined;
-  if (electronArch === 'arm64' || electronArch === 'aarch64') return 'arm64';
-  if (electronArch === 'x64' || electronArch === 'amd64' || electronArch === 'x86_64') return 'x64';
-
-  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { userAgentData?: { architecture?: string } }).userAgentData : undefined;
-  const fromUAData = nav?.architecture?.toLowerCase?.();
-  if (fromUAData === 'arm' || fromUAData === 'arm64' || fromUAData === 'aarch64') return 'arm64';
-  if (fromUAData === 'x86' || fromUAData === 'x64' || fromUAData === 'amd64') return 'x64';
-
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.toLowerCase() : '';
-  if (ua.includes('aarch64') || ua.includes('arm64') || ua.includes('armv')) return 'arm64';
-  if (ua.includes('x86_64') || ua.includes('x64') || ua.includes('amd64') || ua.includes('win64')) return 'x64';
+  const { userAgent, userAgentData } = navigator as Navigator & { userAgentData?: { architecture?: string } };
+  for (const reported of [window.__PICHAMBER_ELECTRON__?.arch, userAgentData?.architecture, userAgent]) {
+    const known = ARCHITECTURES.find(([, pattern]) => pattern.test(reported?.toLowerCase() ?? ''));
+    if (known) return known[0];
+  }
   return 'unknown';
 }
 
 function detectPlatform(): 'macos' | 'windows' | 'linux' | 'web' | 'android' | 'ios' {
   const clientPlatform = getClientPlatform();
   if (clientPlatform === 'android' || clientPlatform === 'ios') return clientPlatform;
-  if (typeof navigator === 'undefined') return 'web';
-  const platform = (navigator.platform || '').toLowerCase();
+  const platform = navigator.platform.toLowerCase();
   if (platform.includes('mac')) return 'macos';
   if (platform.includes('win')) return 'windows';
   if (platform.includes('linux')) return 'linux';
   return 'web';
 }
 
-function mapRuntimeParams(runtime: ClientRuntime): URLSearchParams {
-  const params = new URLSearchParams();
-  params.set('deviceClass', detectDeviceClass());
-  params.set('arch', detectArch());
-  params.set('platform', detectPlatform());
+const describeClient = (runtime: ClientRuntime): Record<string, string> => {
+  const device = { deviceClass: getDeviceInfo().deviceType, arch: detectArch(), platform: detectPlatform() };
   if (runtime === 'desktop') {
-    params.set('appType', 'desktop-electron');
-    params.set('instanceMode', isDesktopLocalOriginActive() ? 'local' : 'remote');
-    return params;
+    const instanceMode = isDesktopLocalOriginActive() ? 'local' : 'remote';
+    return { ...device, appType: 'desktop-electron', instanceMode };
   }
-
-  if (runtime === 'mobile') {
-    params.set('appType', 'mobile-capacitor');
-    params.set('instanceMode', 'remote');
-    return params;
-  }
-
-  params.set('appType', 'web');
-  params.set('instanceMode', 'unknown');
-  return params;
-}
+  if (runtime === 'mobile') return { ...device, appType: 'mobile-capacitor', instanceMode: 'remote' };
+  return { ...device, appType: 'web', instanceMode: 'unknown' };
+};
 
 async function checkForWebUpdates(
   runtime: ClientRuntime,
-  currentVersion?: string,
-  channel?: UpdateChannel,
+  // Only the mobile app sends a channel; the server reads its own for web checks.
+  client: { currentVersion?: string; channel?: UpdateChannel } = {},
 ): Promise<UpdateInfo | null> {
   try {
-    const params = mapRuntimeParams(runtime);
-    if (currentVersion) params.set('currentVersion', currentVersion);
-    // Only the mobile app sends a channel; the server reads its own for web checks.
-    if (channel) params.set('channel', channel);
-    const response = await runtimeFetch(`/api/pi/update-check?${params.toString()}`, {
-      method: 'GET',
+    const params = new URLSearchParams(describeClient(runtime));
+    for (const [name, value] of Object.entries(client)) {
+      if (value) params.set(name, value);
+    }
+    const response = await runtimeFetch(`/api/pi/update-check?${params}`, {
       headers: { Accept: 'application/json' },
       // Background check — keep sockets free for interactive traffic at startup.
       priority: 'low',
@@ -144,16 +117,35 @@ async function checkForWebUpdates(
   }
 }
 
-function detectRuntimeType(): 'desktop' | 'web' | 'mobile' | null {
-  if (isCapacitorApp()) {
-    return 'mobile';
-  }
-  if (isElectronShell()) {
-    return 'desktop';
-  }
-  if (isWebRuntime()) return 'web';
-  return null;
+function detectRuntimeType(): ClientRuntime {
+  if (isCapacitorApp()) return 'mobile';
+  return isDesktopShell() ? 'desktop' : 'web';
 }
+
+type UpdateCheck = { info: UpdateInfo | null; serverInfo: UpdateInfo | null; nextCheckInSec?: number };
+
+const checkRuntime = async (runtime: ClientRuntime): Promise<UpdateCheck> => {
+  if (runtime === 'web') {
+    const info = await checkForWebUpdates('web');
+    return { info, serverInfo: null, nextCheckInSec: info?.nextSuggestedCheckInSec };
+  }
+  if (runtime === 'mobile') {
+    // The native app bundle and the server it connects to are versioned
+    // and updated independently, so each gets its own result. `available`
+    // stays the app's: the app update toast keys off it.
+    const [info, serverInfo] = await Promise.all([
+      checkForWebUpdates('mobile', { currentVersion: appVersion, channel: getMobileUpdateChannel(appVersion) }),
+      checkForWebUpdates('web'),
+    ]);
+    return { info, serverInfo, nextCheckInSec: info?.nextSuggestedCheckInSec ?? serverInfo?.nextSuggestedCheckInSec };
+  }
+  const isLocal = isDesktopLocalOriginActive();
+  const [info, apiInfo] = await Promise.all([
+    checkForDesktopUpdates().catch(() => null),
+    isLocal ? checkForWebUpdates('desktop', { currentVersion: appVersion }) : checkForWebUpdates('web'),
+  ]);
+  return { info, serverInfo: isLocal ? null : apiInfo, nextCheckInSec: apiInfo?.nextSuggestedCheckInSec };
+};
 
 const initialState: UpdateState = {
   checking: false,
@@ -166,7 +158,6 @@ const initialState: UpdateState = {
   error: null,
   runtimeType: null,
   lastChecked: null,
-  nextCheckInSec: null,
 };
 
 // A channel change starts a new check while an older one may still be in
@@ -177,83 +168,14 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
   ...initialState,
 
   checkForUpdates: async () => {
-    const runtime = detectRuntimeType();
-    if (!runtime) return null;
-
+    const runtimeType = detectRuntimeType();
     const generation = ++checkGeneration;
-    const isCurrent = () => generation === checkGeneration;
-    set({ checking: true, error: null, runtimeType: runtime });
+    set({ checking: true, error: null, runtimeType });
 
-    try {
-      let info: UpdateInfo | null = null;
-      let suggestedSec: number | null = null;
-
-      if (runtime === 'desktop') {
-        const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
-        const isRemoteDesktop = !isDesktopLocalOriginActive();
-        const [desktopResult, apiResult] = await Promise.allSettled([
-          checkForDesktopUpdates(),
-          isRemoteDesktop
-            ? checkForWebUpdates('web')
-            : checkForWebUpdates('desktop', appVersion),
-        ]);
-        if (!isCurrent()) return null;
-        const desktopInfo = desktopResult.status === 'fulfilled' ? desktopResult.value : null;
-        const apiInfo = apiResult.status === 'fulfilled' ? apiResult.value : null;
-        suggestedSec = apiInfo?.nextSuggestedCheckInSec ?? null;
-        set({
-          checking: false,
-          available: desktopInfo?.available ?? false,
-          info: desktopInfo,
-          serverInfo: isRemoteDesktop ? apiInfo : null,
-          lastChecked: Date.now(),
-          nextCheckInSec: suggestedSec,
-        });
-
-        return suggestedSec;
-      } else if (runtime === 'web') {
-        info = await checkForWebUpdates('web');
-        suggestedSec = info?.nextSuggestedCheckInSec ?? null;
-      } else if (runtime === 'mobile') {
-        // The native app bundle and the server it connects to are versioned
-        // and updated independently, so each gets its own result. `available`
-        // stays the app's: the app update toast keys off it.
-        const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
-        const [clientInfo, serverInfo] = await Promise.all([
-          checkForWebUpdates('mobile', appVersion, getMobileUpdateChannel(appVersion)),
-          checkForWebUpdates('web'),
-        ]);
-        if (!isCurrent()) return null;
-        suggestedSec = clientInfo?.nextSuggestedCheckInSec ?? serverInfo?.nextSuggestedCheckInSec ?? null;
-        set({
-          checking: false,
-          available: clientInfo?.available ?? false,
-          info: clientInfo,
-          serverInfo,
-          lastChecked: Date.now(),
-          nextCheckInSec: suggestedSec,
-        });
-        return suggestedSec;
-      }
-
-      if (!isCurrent()) return null;
-      set({
-        checking: false,
-        available: info?.available ?? false,
-        info,
-        serverInfo: null,
-        lastChecked: Date.now(),
-        nextCheckInSec: suggestedSec,
-      });
-      return suggestedSec;
-    } catch (error) {
-      if (!isCurrent()) return null;
-      set({
-        checking: false,
-        error: error instanceof Error ? error.message : 'Failed to check for updates',
-      });
-      return null;
-    }
+    const { info, serverInfo, nextCheckInSec } = await checkRuntime(runtimeType);
+    if (generation !== checkGeneration) return null;
+    set({ checking: false, available: info?.available ?? false, info, serverInfo, lastChecked: Date.now() });
+    return nextCheckInSec ?? null;
   },
 
   downloadUpdate: async () => {
@@ -286,17 +208,14 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
           : desktopInfo,
       }));
 
-      const ok = await downloadDesktopUpdate((progress) => {
-        set({ progress });
-      });
-      if (!ok) {
+      if (!await downloadDesktopUpdate((progress) => set({ progress }))) {
         throw new Error('Desktop update only works on Local instance');
       }
       set({ downloading: false, downloaded: true });
     } catch (error) {
       set({
         downloading: false,
-        error: error instanceof Error ? error.message : 'Failed to download update',
+        error: errorMessage(error, 'Failed to download update'),
       });
     }
   },
@@ -308,20 +227,7 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
       return;
     }
 
-    try {
-      const ok = await restartToApplyUpdate();
-      if (!ok) {
-        throw new Error('Desktop restart only works on Local instance');
-      }
-    } catch (error) {
-      set({
-        error: error instanceof Error ? error.message : 'Failed to restart',
-      });
-    }
-  },
-
-  dismiss: () => {
-    set({ available: false, downloaded: false, info: null, serverInfo: null });
+    if (!await restartDesktopApp()) set({ error: 'Desktop restart only works on Local instance' });
   },
 
   reset: () => {
@@ -333,22 +239,15 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
 // Switching servers drops any check still in flight and the results that
 // described the old server. The desktop app's own result and any update it is
 // downloading belong to the app, so they stay.
-const clearServerUpdateResults = () => {
+subscribeRuntimeEndpointChanged((detail) => {
+  if (detail.runtimeKey === detail.previousRuntimeKey) return;
   checkGeneration += 1;
-  const { runtimeType } = useUpdateStore.getState();
-  // A browser's only result is its server's.
-  const clientResultIsServer = runtimeType === 'web';
+  const isServerResult = useUpdateStore.getState().runtimeType === 'web';
   useUpdateStore.setState({
     checking: false,
     serverInfo: null,
     lastChecked: null,
-    nextCheckInSec: null,
     error: null,
-    ...(clientResultIsServer ? { info: null, available: false } : {}),
+    ...(isServerResult ? { info: null, available: false } : {}),
   });
-};
-
-subscribeRuntimeEndpointChanged((detail) => {
-  if (detail.runtimeKey === detail.previousRuntimeKey) return;
-  clearServerUpdateResults();
 });

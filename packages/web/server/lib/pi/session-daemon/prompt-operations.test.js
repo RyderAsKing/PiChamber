@@ -1,682 +1,290 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { ProjectTrustStore } from '@earendil-works/pi-coding-agent';
 
+import { cleanUpPi, createPi, deferred } from './pi-test-kit.js';
+import { getSessionLivenessRegistry } from './session-liveness.js';
+
+// Permissions cannot make a removal fail for root, so one path can refuse.
+const disk = vi.hoisted(() => ({ cannotRemove: undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
-    rm: async (...args) => {
-      const target = String(args[0] ?? '');
-      const failPath = globalThis.__PROMPT_ROLLBACK_PATH__;
-      if (globalThis.__PROMPT_ROLLBACK_FAIL__ && failPath && target === String(failPath)) {
-        globalThis.__PROMPT_ROLLBACK_FAIL__ = false;
-        const error = new Error('remove failed');
-        error.code = 'EACCES';
-        throw error;
-      }
-      return actual.rm(...args);
+    rm: async (path, ...rest) => {
+      if (String(path) === disk.cannotRemove) throw Object.assign(new Error('remove failed'), { code: 'EACCES' });
+      return actual.rm(path, ...rest);
     },
   };
 });
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+afterEach(async () => {
+  vi.useRealTimers();
+  disk.cannotRemove = undefined;
+  await cleanUpPi();
+});
 
-import { createSessionDaemon as createSessionDaemonImpl } from './session-daemon.js';
-import { requestSessionDaemon } from './ipc-client.js';
+const PACKAGE_PROMPT = { name: 'pkg', description: 'Pkg', content: 'Body', filePath: '/pkg/prompts/pkg.md', sourceInfo: { origin: 'package', scope: 'user' } };
 
-const credential = 'test-prompt-credential';
-
-function createSessionDaemon(options) {
-  return createSessionDaemonImpl({ ...options, agentDir: options.agentDir ?? options.cwd });
-}
-
-class FakeSession {
-  constructor() {
-    this.sessionId = 'sess-1';
-    this.isStreaming = false;
-    this.isCompacting = false;
-    this.listeners = new Set();
-    this.reloadCount = 0;
-    this.reloadError = null;
-    this.promptImpl = async (text, options) => { options?.preflightResult?.('started'); };
-  }
-  subscribe(l) { this.listeners.add(l); return () => this.listeners.delete(l); }
-  emit(event) { for (const listener of this.listeners) listener(event); }
-  async reload() {
-    this.reloadCount += 1;
-    if (this.reloadError) throw this.reloadError;
-  }
-  prompt(...args) { return this.promptImpl(...args); }
-  async sendUserMessage() {}
-  async dispose() {}
-}
-
-function testDaemonEndpoint(root) {
-  if (process.platform === 'win32') return `\\\\.\\pipe\\pichamber-test-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  return join(root, 'daemon.sock');
-}
-
-const parseDescription = (raw) => {
-  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  if (!m) return undefined;
-  const line = m[1].split(/\r?\n/).find((l) => /^description\s*:/.test(l));
-  if (!line) return undefined;
-  const v = line.slice(line.indexOf(':') + 1).trim();
-  try { return JSON.parse(v); } catch { return v.replace(/^['\"]|['\"]$/g, ''); }
-};
-
-const makeLoader = (agentDir, getCwd) => ({
+/** Pi's loader: a package prompt, and what is on disk now. */
+const createLoader = (agentDir, cwd) => ({
   getSkills: () => ({ skills: [] }),
-  getPrompts: () => {
-    const cwd = getCwd();
-    const entries = [];
-    const scan = (dir, scope) => {
-      const promptDir = join(dir, 'prompts');
-      if (!existsSync(promptDir)) return;
-      for (const file of readdirSync(promptDir)) {
-        if (!file.endsWith('.md')) continue;
-        const filePath = join(promptDir, file);
-        const raw = readFileSync(filePath, 'utf8');
-        const name = file.slice(0, -3);
-        const desc = parseDescription(raw);
-        const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
-        entries.push({
-          name,
-          ...(desc !== undefined ? { description: desc } : {}),
-          content: body,
-          filePath,
-          sourceInfo: { origin: 'top-level', scope },
-        });
-      }
-    };
-    scan(agentDir, 'user');
-    if (cwd) scan(join(cwd, '.pi'), 'project');
-    return { prompts: entries };
-  },
   getAgentsFiles: () => ({ agentsFiles: [] }),
+  getPrompts: () => ({
+    prompts: [PACKAGE_PROMPT, ...[[agentDir, 'user'], [join(cwd, '.pi'), 'project']].flatMap(([root, scope]) => {
+      const folder = join(root, 'prompts');
+      if (!existsSync(folder)) return [];
+      return readdirSync(folder).filter((file) => file.endsWith('.md')).map((file) => {
+        const [, frontmatter, content] = readFileSync(join(folder, file), 'utf8').match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+        const description = JSON.parse(frontmatter.match(/^description: (.*)$/m)[1]);
+        return { name: file.slice(0, -3), description, content, filePath: join(folder, file), sourceInfo: { origin: 'top-level', scope } };
+      });
+    })],
+  }),
 });
 
-describe('prompt template daemon operations', () => {
-  const dirs = [];
-  let daemon = null;
-  afterEach(async () => {
-    if (daemon) { await daemon.stop().catch(() => {}); daemon = null; }
-    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+const start = async (options) => {
+  const pi = await createPi({
+    prepare: (session, runtime) => {
+      session.reloads = 0;
+      session.reload = async () => {
+        session.reloads += 1;
+        if (session.reloadError) throw session.reloadError;
+      };
+      runtime.services = { resourceLoader: createLoader(pi.agentDir, runtime.cwd) };
+    },
   });
-
-  const startDaemon = async ({ session, loader, idleTimeoutMs } = {}) => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-prompt-'));
-    dirs.push(root);
-    const endpoint = testDaemonEndpoint(root);
-    const agentDir = join(root, 'agent');
-    const cwd = join(root, 'project');
-    await mkdir(agentDir, { recursive: true });
-    await mkdir(cwd, { recursive: true });
-    const sess = session ?? new FakeSession();
-    const baseLoader = loader;
-    const runtimeState = { createCount: 0, disposeCount: 0 };
-    daemon = createSessionDaemon({
-      endpoint, credential, cwd, agentDir,
-      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
-      createRuntime: async (opts) => {
-        runtimeState.createCount += 1;
-        const dir = typeof opts?.cwd === "string" && opts.cwd.length > 0 ? opts.cwd : cwd;
-        const runtimeLoader = baseLoader ?? makeLoader(agentDir, () => dir);
-        return {
-          cwd: dir,
-          session: sess,
-          services: { resourceLoader: runtimeLoader },
-          async dispose() { runtimeState.disposeCount += 1; },
-        };
-      },
-    });
-    await daemon.start();
-    const request = (command, payload = {}) =>
-      requestSessionDaemon({ endpoint, credential, command, payload });
-    return { root, endpoint, agentDir, cwd, session: sess, runtimeState, request };
+  const daemon = await pi.start(options);
+  const request = (command, payload) => daemon.request(`resources.${command}`, { directory: pi.project, ...payload });
+  return {
+    pi,
+    daemon,
+    list: (directory = pi.project) => request('list', { directory }),
+    create: (name, payload) => request('prompts.create', { name, description: name, content: `Body of ${name}`, location: 'global', ...payload }),
+    update: (resourceId, payload) => request('prompts.update', { resourceId, ...payload }),
+    remove: (resourceId, payload) => request('prompts.delete', { resourceId, ...payload }),
+    editAgents: async (content) => {
+      const { agents } = await request('list');
+      return request('update', { resourceId: agents.find((agent) => agent.location === 'global').id, content });
+    },
+    trusted: async (name, trusted = true) => {
+      const folder = await pi.folder(name);
+      await mkdir(join(folder, '.pi', 'prompts'), { recursive: true });
+      new ProjectTrustStore(pi.agentDir).set(folder, trusted);
+      return folder;
+    },
+    readPrompt: (name) => readFile(join(pi.agentDir, 'prompts', `${name}.md`), 'utf8'),
   };
+};
+const names = ({ prompts }) => prompts.map((prompt) => prompt.name).filter((name) => name !== 'pkg').sort();
+const promptIn = ({ prompts }, name) => prompts.find((prompt) => prompt.name === name);
 
-  it('creates, reads, updates, renames, and deletes a global prompt', async () => {
-    const ctx = await startDaemon();
-    const created = await ctx.request('resources.prompts.create', {
-      name: 'review', description: 'Review', content: 'Do $1 $@', location: 'global', directory: ctx.cwd,
-    });
-    expect(created.prompts.some((p) => p.name === 'review')).toBe(true);
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const prompt = listed.prompts.find((p) => p.name === 'review');
-    expect(prompt).toMatchObject({ location: 'global', editable: true });
-    expect(prompt).not.toHaveProperty('filePath');
+describe('prompt templates', () => {
+  it.each(['global', 'project'])('are created, edited, renamed and deleted as %s files', async (location) => {
+    const { pi, create, list, update, remove, trusted } = await start();
+    const directory = await trusted('trusted');
+    const folder = join(location === 'global' ? pi.agentDir : join(directory, '.pi'), 'prompts');
+    expect(names(await create('review', { location, directory }))).toEqual(['review']);
+    const review = promptIn(await list(directory), 'review');
+    expect(review).toMatchObject({ location, editable: true, description: 'review' });
+    expect(review).not.toHaveProperty('filePath');
 
-    const updated = await ctx.request('resources.prompts.update', {
-      resourceId: prompt.id, directory: ctx.cwd, description: 'Updated', content: 'New $1',
-    });
-    expect(updated.prompts.find((p) => p.id === prompt.id)).toMatchObject({ description: 'Updated' });
+    // Settings the editor does not show stay in the file.
+    const file = join(folder, 'review.md');
+    await writeFile(file, (await readFile(file, 'utf8')).replace('---\n', '---\nargument-hint: "[file]"\n'));
+    expect(promptIn(await update(review.id, { directory, description: 'New', content: 'Do $@' }), 'review').description).toBe('New');
+    const edited = await readFile(file, 'utf8');
+    for (const kept of ['argument-hint: "[file]"', 'New', 'Do $@']) expect(edited).toContain(kept);
 
-    const renamed = await ctx.request('resources.prompts.update', {
-      resourceId: prompt.id, directory: ctx.cwd, name: 'review2',
-    });
-    expect(renamed.prompts.some((p) => p.name === 'review2')).toBe(true);
-    expect(renamed.prompts.some((p) => p.name === 'review')).toBe(false);
-
-    const renamedPrompt = renamed.prompts.find((p) => p.name === 'review2');
-    const deleted = await ctx.request('resources.prompts.delete', {
-      resourceId: renamedPrompt.id, directory: ctx.cwd,
-    });
-    expect(deleted.prompts.some((p) => p.name === 'review2')).toBe(false);
+    const renamed = await update(review.id, { directory, name: 'review2' });
+    expect(names(renamed)).toEqual(['review2']);
+    expect(await readFile(join(folder, 'review2.md'), 'utf8')).toContain('Do $@');
+    expect(names(await remove(promptIn(renamed, 'review2').id, { directory }))).toEqual([]);
+    expect(readdirSync(folder)).toEqual([]);
   });
 
-  it('preserves unknown frontmatter when editing', async () => {
-    const ctx = await startDaemon();
-    const filePath = join(ctx.agentDir, 'prompts', 'review.md');
-    await mkdir(join(ctx.agentDir, 'prompts'), { recursive: true });
-    await writeFile(filePath, '---\ndescription: \"Old\"\nargument-hint: \"[file]\"\n---\nBody $1\n', 'utf8');
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const prompt = listed.prompts.find((p) => p.name === 'review');
-    expect(prompt).toBeDefined();
-    await ctx.request('resources.prompts.update', {
-      resourceId: prompt.id, directory: ctx.cwd, description: 'New', content: 'Updated $@',
-    });
-    const raw = await readFile(filePath, 'utf8');
-    expect(raw).toContain('argument-hint');
-    expect(raw).toContain('Updated $@');
-    expect(raw).toContain('New');
+  it('never replace another prompt, also when two devices create one together', async () => {
+    const { create, list, update, readPrompt } = await start();
+    const created = await Promise.allSettled([create('shared', { content: 'One' }), create('shared', { content: 'Two' })]);
+    expect(created.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    const before = await readPrompt('shared');
+    expect(before).toContain(created[0].status === 'fulfilled' ? 'One' : 'Two');
+    await create('other');
+    await expect(update(promptIn(await list(), 'other').id, { name: 'shared' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(names(await list())).toEqual(['other', 'shared']);
+    expect(await readPrompt('shared')).toBe(before);
   });
 
-  it('serializes concurrent creates without overwriting the destination', async () => {
-    const ctx = await startDaemon();
-    const results = await Promise.allSettled([
-      ctx.request('resources.prompts.create', {
-        name: 'shared', description: 'First', content: 'One', location: 'global', directory: ctx.cwd,
-      }),
-      ctx.request('resources.prompts.create', {
-        name: 'shared', description: 'Second', content: 'Two', location: 'global', directory: ctx.cwd,
-      }),
-    ]);
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    expect(listed.prompts.filter((prompt) => prompt.name === 'shared')).toHaveLength(1);
-    const raw = await readFile(join(ctx.agentDir, 'prompts', 'shared.md'), 'utf8');
-    expect(['One', 'Two'].some((content) => raw.includes(content))).toBe(true);
+  it('are not written for an untrusted project, through another project, or in a package', async () => {
+    const { create, list, update, remove, trusted } = await start();
+    const [mine, other, untrusted] = [await trusted('mine'), await trusted('other'), await trusted('untrusted', false)];
+    await expect(create('local', { location: 'project', directory: untrusted })).rejects.toMatchObject({ code: 'PROJECT_UNTRUSTED' });
+    const { id } = promptIn(await create('private', { location: 'project', directory: mine }), 'private');
+    await expect(update(id, { directory: other, content: 'Changed' })).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+    const packaged = promptIn(await list(), 'pkg');
+    expect(packaged.editable).not.toBe(true);
+    await expect(update(packaged.id, { content: 'x' })).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+    await expect(remove(packaged.id)).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
   });
 
-  it('rejects duplicate destinations without overwriting', async () => {
-    const ctx = await startDaemon();
-    await ctx.request('resources.prompts.create', {
-      name: 'first', description: 'First', content: 'One', location: 'global', directory: ctx.cwd,
-    });
-    await ctx.request('resources.prompts.create', {
-      name: 'second', description: 'Second', content: 'Two', location: 'global', directory: ctx.cwd,
-    });
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const first = listed.prompts.find((p) => p.name === 'first');
-    await expect(ctx.request('resources.prompts.update', {
-      resourceId: first.id, directory: ctx.cwd, name: 'second',
-    })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    const after = await ctx.request('resources.list', { directory: ctx.cwd });
-    expect(after.prompts).toHaveLength(2);
+  it('keep their old name when the old file cannot be removed', async () => {
+    const { pi, create, list, update, readPrompt } = await start();
+    const { id } = promptIn(await create('old'), 'old');
+    disk.cannotRemove = join(pi.agentDir, 'prompts', 'old.md');
+    await expect(update(id, { name: 'renamed' })).rejects.toThrow();
+    expect(names(await list())).toEqual(['old']);
+    expect(await readPrompt('old')).toContain('Body of old');
   });
 
-  it('supports trusted-project create, update, rename, and delete', async () => {
-    const ctx = await startDaemon();
-    const dir = join(ctx.root, 'trusted');
-    await mkdir(join(dir, '.pi', 'prompts'), { recursive: true });
-    const { ProjectTrustStore } = await import('@earendil-works/pi-coding-agent');
-    new ProjectTrustStore(ctx.agentDir).set(dir, true);
-    const created = await ctx.request('resources.prompts.create', {
-      name: 'local', description: 'Local', content: 'Body $1', location: 'project', directory: dir,
-    });
-    expect(created.prompts.some((p) => p.name === 'local')).toBe(true);
-    const listed = await ctx.request('resources.list', { directory: dir });
-    const prompt = listed.prompts.find((p) => p.name === 'local');
-    expect(prompt).toMatchObject({ location: 'project', editable: true });
-    await ctx.request('resources.prompts.update', {
-      resourceId: prompt.id, directory: dir, description: 'Updated', content: 'New $@',
-    });
-    const renamed = await ctx.request('resources.prompts.update', {
-      resourceId: prompt.id, directory: dir, name: 'local2',
-    });
-    expect(renamed.prompts.some((p) => p.name === 'local2')).toBe(true);
-    const renamedPrompt = renamed.prompts.find((p) => p.name === 'local2');
-    const deleted = await ctx.request('resources.prompts.delete', {
-      resourceId: renamedPrompt.id, directory: dir,
-    });
-    expect(deleted.prompts.some((p) => p.name === 'local2')).toBe(false);
-  });
-
-  it('rejects project mutations without trust', async () => {
-    const ctx = await startDaemon();
-    const dir = join(ctx.root, 'untrusted');
-    await mkdir(join(dir, '.pi', 'prompts'), { recursive: true });
-    const { ProjectTrustStore } = await import('@earendil-works/pi-coding-agent');
-    new ProjectTrustStore(ctx.agentDir).set(dir, false);
-    await expect(ctx.request('resources.prompts.create', {
-      name: 'local', description: 'Local', content: 'Body', location: 'project', directory: dir,
-    })).rejects.toMatchObject({ code: 'PROJECT_UNTRUSTED' });
-  });
-
-  it('rejects cross-directory resource ids', async () => {
-    const ctx = await startDaemon();
-    const dirA = join(ctx.root, 'a');
-    const dirB = join(ctx.root, 'b');
-    await mkdir(join(dirA, '.pi', 'prompts'), { recursive: true });
-    await mkdir(join(dirB, '.pi', 'prompts'), { recursive: true });
-    await writeFile(join(dirA, '.pi', 'prompts', 'private.md'), '---\ndescription: \"P\"\n---\nBody\n', 'utf8');
-    const { ProjectTrustStore } = await import('@earendil-works/pi-coding-agent');
-    new ProjectTrustStore(ctx.agentDir).set(dirA, true);
-    new ProjectTrustStore(ctx.agentDir).set(dirB, true);
-    const listedA = await ctx.request('resources.list', { directory: dirA });
-    const prompt = listedA.prompts.find((p) => p.name === 'private');
-    expect(prompt).toBeDefined();
-    await expect(ctx.request('resources.prompts.update', {
-      resourceId: prompt.id, directory: dirB, content: 'Hacked',
-    })).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
-  });
-
-  it('rolls back the destination when source removal fails', async () => {
-    const ctx = await startDaemon();
-    await ctx.request('resources.prompts.create', {
-      name: 'old', description: 'Old', content: 'Body', location: 'global', directory: ctx.cwd,
-    });
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const prompt = listed.prompts.find((p) => p.name === 'old');
-    const sourcePath = join(ctx.agentDir, 'prompts', 'old.md');
-    const destPath = join(ctx.agentDir, 'prompts', 'renamed.md');
-    globalThis.__PROMPT_ROLLBACK_PATH__ = sourcePath;
-    globalThis.__PROMPT_ROLLBACK_FAIL__ = true;
-    try {
-      await expect(ctx.request('resources.prompts.update', {
-        resourceId: prompt.id, directory: ctx.cwd, name: 'renamed',
-      })).rejects.toBeDefined();
-    } finally {
-      globalThis.__PROMPT_ROLLBACK_FAIL__ = false;
-      globalThis.__PROMPT_ROLLBACK_PATH__ = undefined;
-    }
-    const fsPromises = await import('node:fs/promises');
-    await expect(readFile(sourcePath, 'utf8')).resolves.toContain('Body');
-    await expect(fsPromises.stat(destPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    const after = await ctx.request('resources.list', { directory: ctx.cwd });
-    expect(after.prompts.some((p) => p.name === 'old')).toBe(true);
-    expect(after.prompts.some((p) => p.name === 'renamed')).toBe(false);
-  });
-
-  it('persists mutations while streaming and reloads without disposing after settlement', async () => {
-    const session = new FakeSession();
-    const ctx = await startDaemon({ session });
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    session.isStreaming = true;
-    const created = await ctx.request('resources.prompts.create', {
-      name: 'during-run', description: 'During run', content: 'x', location: 'global', directory: ctx.cwd,
-    });
-    expect(created.prompts.some((prompt) => prompt.name === 'during-run')).toBe(true);
-    expect(created.deferred).toBe(true);
-    expect(session.reloadCount).toBe(0);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-
-    session.isStreaming = false;
-    session.emit({ type: 'agent_settled' });
-    await expect.poll(() => session.reloadCount).toBe(1);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-  });
-
-  it('defers a resource reload while extension background work is active', async () => {
-    const session = new FakeSession();
-    const ctx = await startDaemon({ session });
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    let working = true;
-    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
-      name: 'background-work-prompt-reload',
-      sessionId: session.sessionId,
-      isActive: () => working,
-    });
-    try {
-      const created = await ctx.request('resources.prompts.create', {
-        name: 'while-background', description: 'While background', content: 'x', location: 'global', directory: ctx.cwd,
-      });
-      expect(created.prompts.some((prompt) => prompt.name === 'while-background')).toBe(true);
-      expect(created.deferred).toBe(true);
-      expect(session.reloadCount).toBe(0);
-      expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-    } finally {
-      working = false;
-      release();
-    }
-    session.emit({ type: 'agent_settled' });
-    await expect.poll(() => session.reloadCount).toBe(1);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-  });
-
-  it('defers runtime recreation while extension background work is active', async () => {
-    const session = new FakeSession();
-    const ctx = await startDaemon({ session });
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const agents = listed.agents.find((agent) => agent.location === 'global');
-    expect(agents).toBeDefined();
-    let working = true;
-    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
-      name: 'background-work-runtime-recreate',
-      sessionId: session.sessionId,
-      isActive: () => working,
-    });
-    try {
-      const updated = await ctx.request('resources.update', {
-        resourceId: agents.id,
-        content: '# Updated with background work\\n',
-        directory: ctx.cwd,
-      });
-      expect(updated.agents.find((agent) => agent.id === agents.id)).toBeDefined();
-      expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-    } finally {
-      working = false;
-      release();
-    }
-    session.emit({ type: 'agent_settled' });
-    await expect.poll(() => ctx.runtimeState).toEqual({ createCount: 2, disposeCount: 1 });
-  });
-
-  it('releases a folder whose resource reload waits on extension background work', async () => {
-    const session = new FakeSession();
-    const ctx = await startDaemon({ session });
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
-      name: 'background-work-release', sessionId: session.sessionId, isActive: () => true,
-    });
-    try {
-      const created = await ctx.request('resources.prompts.create', {
-        name: 'during-release', description: 'x', content: 'x', location: 'global', directory: ctx.cwd,
-      });
-      expect(created.deferred).toBe(true);
-      const result = await ctx.request('sessions.release', { directories: [ctx.cwd] });
-      expect(result.pending).toEqual([]);
-      expect(ctx.runtimeState.disposeCount).toBe(1);
-    } finally {
-      release();
-    }
-  });
-
-  it('disposes an idle session whose queued reload outlived its background work', async () => {
-    const session = new FakeSession();
-    const ctx = await startDaemon({ session, idleTimeoutMs: 40 });
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    let working = true;
-    const release = globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')].register({
-      name: 'background-work-idle', sessionId: session.sessionId, isActive: () => working,
-    });
-    try {
-      await ctx.request('resources.prompts.create', {
-        name: 'during-idle', description: 'x', content: 'x', location: 'global', directory: ctx.cwd,
-      });
-      session.emit({ type: 'agent_settled' });
-      await new Promise((r) => setTimeout(r, 150));
-      expect(ctx.runtimeState.disposeCount).toBe(0);
-      working = false;
-      await expect.poll(() => ctx.runtimeState.disposeCount).toBe(1);
-    } finally {
-      release();
-    }
-  });
-
-  it('reloads idle prompt resources in place without replacing the runtime', async () => {
-    const ctx = await startDaemon();
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    await ctx.request('resources.prompts.create', {
-      name: 'stable', description: 'Stable', content: 'x', location: 'global', directory: ctx.cwd,
-    });
-    expect(ctx.session.reloadCount).toBe(1);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-  });
-
-  it('commits generic resource changes while streaming and refreshes after settlement', async () => {
-    const session = new FakeSession();
-    const ctx = await startDaemon({ session });
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const agents = listed.agents.find((agent) => agent.location === 'global');
-    expect(agents).toBeDefined();
-
-    session.isStreaming = true;
-    const updated = await ctx.request('resources.update', {
-      resourceId: agents.id,
-      content: '# Updated while running\\n',
-      directory: ctx.cwd,
-    });
-
-    expect(updated.deferred).toBe(true);
-    expect(updated.agents.find((agent) => agent.id === agents.id)).toMatchObject({
-      id: agents.id,
-      content: '# Updated while running\\n',
-    });
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-    await expect(readFile(join(ctx.agentDir, 'AGENTS.md'), 'utf8')).resolves.toBe('# Updated while running\\n');
-
-    session.isStreaming = false;
-    session.emit({ type: 'agent_settled' });
-    await expect.poll(() => ctx.runtimeState.disposeCount).toBe(1);
-    expect(ctx.runtimeState.createCount).toBe(2);
-  });
-
-  it('waits for an accepted prompt to finish before recreating the runtime', async () => {
-    const session = new FakeSession();
-    let finishPrompt;
-    session.promptImpl = (text, options) => {
-      options?.preflightResult?.('started');
-      return new Promise((resolve) => { finishPrompt = resolve; });
-    };
-    const ctx = await startDaemon({ session });
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    await expect(ctx.request('sessions.prompt', { sessionId: session.sessionId, text: '/hold', directory: ctx.cwd })).resolves.toMatchObject({ accepted: true });
-
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const agents = listed.agents.find((agent) => agent.location === 'global');
-    const updated = await ctx.request('resources.update', {
-      resourceId: agents.id,
-      content: '# Updated after prompt acceptance\\n',
-      directory: ctx.cwd,
-    });
-    expect(updated.deferred).toBe(true);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-
-    finishPrompt();
-    await expect.poll(() => ctx.runtimeState.disposeCount).toBe(1);
-  });
-
-  it('defers reload while a non-streaming slash command is still executing', async () => {
-    const session = new FakeSession();
-    let finishPrompt;
-    session.promptImpl = (text, options) => {
-      options?.preflightResult?.('started');
-      return new Promise((resolve) => { finishPrompt = resolve; });
-    };
-    const ctx = await startDaemon({ session });
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    await ctx.request('sessions.prompt', { sessionId: session.sessionId, text: '/hold', directory: ctx.cwd });
-
-    const created = await ctx.request('resources.prompts.create', {
-      name: 'after-command', description: 'After command', content: 'x', location: 'global', directory: ctx.cwd,
-    });
-    expect(created.prompts.some((prompt) => prompt.name === 'after-command')).toBe(true);
-    expect(session.reloadCount).toBe(0);
-
-    finishPrompt();
-    await expect.poll(() => session.reloadCount).toBe(1);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-  });
-
-  it('reports the committed prompt even when runtime reload fails', async () => {
-    const ctx = await startDaemon();
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    ctx.session.reloadError = new Error('reload failed');
-    const created = await ctx.request('resources.prompts.create', {
-      name: 'committed', description: 'Committed', content: 'x', location: 'global', directory: ctx.cwd,
-    });
-    expect(created.prompts.some((prompt) => prompt.name === 'committed')).toBe(true);
-    await expect(readFile(join(ctx.agentDir, 'prompts', 'committed.md'), 'utf8')).resolves.toContain('x');
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
-  });
-
-  it('keeps package prompts read-only', async () => {
-    const loader = {
-      getSkills: () => ({ skills: [] }),
-      getPrompts: () => ({
-        prompts: [{
-          name: 'pkg', description: 'Pkg', content: 'Body', filePath: '/pkg/prompts/pkg.md',
-          sourceInfo: { origin: 'package', scope: 'user' },
-        }],
-      }),
-      getAgentsFiles: () => ({ agentsFiles: [] }),
-    };
-    const ctx = await startDaemon({ loader });
-    const listed = await ctx.request('resources.list', { directory: ctx.cwd });
-    const pkg = listed.prompts.find((p) => p.name === 'pkg');
-    expect(pkg.editable).not.toBe(true);
-    await expect(ctx.request('resources.prompts.update', {
-      resourceId: pkg.id, directory: ctx.cwd, content: 'x',
-    })).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
-    await expect(ctx.request('resources.prompts.delete', {
-      resourceId: pkg.id, directory: ctx.cwd,
-    })).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
-  });
-});
-
-describe('transient prompt services (no servicesCache retention)', () => {
-  const dirs = [];
-  let daemon = null;
-  afterEach(async () => {
-    if (daemon) { await daemon.stop().catch(() => {}); daemon = null; }
-    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
-  });
-
-  const startDaemonWithCountingServices = async ({ liveLoader } = {}) => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-prompt-transient-'));
-    dirs.push(root);
-    const endpoint = testDaemonEndpoint(root);
-    const agentDir = join(root, 'agent');
-    const cwd = join(root, 'project');
-    await mkdir(agentDir, { recursive: true });
-    await mkdir(cwd, { recursive: true });
-    const sess = new FakeSession();
-    // Live runtime keeps its own loader and modelRuntime; provider refresh must
-    // touch only this live ModelRuntime, never transient mutation services.
-    const liveRefresh = { count: 0 };
-    sess.modelRuntime = {
+  // The open session still holds what it loaded, so an answer takes files from
+  // a fresh loader and everything else from the session. Fresh services must
+  // not pile up: a provider refresh would reach every one of them.
+  it('are answered fresh, without keeping the services that read them', async () => {
+    const refreshed = [];
+    const services = [];
+    const modelRuntime = (name) => ({
       getProviders: () => [{ id: 'test' }],
-      getProvider: (id) => (id === 'test' ? { name: 'Test provider' } : undefined),
+      getProvider: () => ({ name: 'Test provider' }),
       getModels: () => [{ provider: 'test', id: 'model', name: 'Test model' }],
       getProviderAuthStatus: () => ({ configured: true }),
-      setRuntimeApiKey: async () => {},
-      removeRuntimeApiKey: async () => {},
-      refresh: async () => { liveRefresh.count += 1; return { errors: new Map() }; },
-    };
-    const runtimeState = { createCount: 0, disposeCount: 0 };
-    const transientStats = { createCount: 0, refreshCounts: [] };
-    const baseLiveLoader = liveLoader;
-    daemon = createSessionDaemon({
-      endpoint, credential, cwd, agentDir,
-      createRuntime: async (opts) => {
-        runtimeState.createCount += 1;
-        const dir = typeof opts?.cwd === 'string' && opts.cwd.length > 0 ? opts.cwd : cwd;
-        const runtimeLoader = baseLiveLoader ?? makeLoader(agentDir, () => dir);
-        return {
-          cwd: dir,
-          session: sess,
-          services: { resourceLoader: runtimeLoader },
-          async dispose() { runtimeState.disposeCount += 1; },
-        };
-      },
-      // Transient fresh services per mutation: read editable prompts from disk
-      // like the real SDK loader, but with a counting ModelRuntime that must
-      // never be refreshed by providers.refresh (no retention).
-      createServices: async ({ cwd: servicesCwd }) => {
-        transientStats.createCount += 1;
-        const refreshState = { count: 0 };
-        transientStats.refreshCounts.push(refreshState);
-        return {
-          cwd: servicesCwd,
-          agentDir,
-          modelRuntime: {
-            getProviders: () => [],
-            getProviderAuthStatus: () => ({ configured: true }),
-            setRuntimeApiKey: async () => {},
-            removeRuntimeApiKey: async () => {},
-            refresh: async () => { refreshState.count += 1; return { errors: new Map() }; },
-          },
-          settingsManager: {},
-          resourceLoader: makeLoader(agentDir, () => servicesCwd),
-          diagnostics: [],
-        };
+      refresh: async () => {
+        refreshed.push(name);
+        return { errors: new Map() };
       },
     });
-    await daemon.start();
-    const request = (command, payload = {}) =>
-      requestSessionDaemon({ endpoint, credential, command, payload });
-    return { root, endpoint, agentDir, cwd, session: sess, runtimeState, transientStats, liveRefresh, request };
+    const { pi, daemon, create, list } = await start({
+      createServices: async ({ cwd, agentDir }) => {
+        services.push(cwd);
+        return { cwd, agentDir, modelRuntime: modelRuntime('transient'), settingsManager: {}, resourceLoader: createLoader(pi.agentDir, cwd), diagnostics: [] };
+      },
+    });
+    await list();
+    const [runtime] = pi.runtimes;
+    runtime.session.modelRuntime = modelRuntime('open session');
+    runtime.services.resourceLoader = { ...createLoader(pi.agentDir, pi.project), getPrompts: () => ({ prompts: [PACKAGE_PROMPT] }) };
+    await create('alpha');
+    const answer = await create('beta');
+    expect(answer.prompts.map((prompt) => [prompt.name, prompt.editable === true]).sort()).toEqual([['alpha', true], ['beta', true], ['pkg', false]]);
+    expect(services).toHaveLength(2);
+    expect((await daemon.request('providers.refresh', { directory: pi.project })).providers).toMatchObject([{ id: 'test' }]);
+    expect(new Set(refreshed)).toEqual(new Set(['open session']));
+  });
+});
+
+describe('the open session after a change', () => {
+  const trackWork = (session) => {
+    const work = { active: true };
+    work.release = getSessionLivenessRegistry().register({ name: 'background-work', sessionId: session.sessionId, isActive: () => work.active });
+    return work;
   };
 
-  it('creates fresh services per mutation without reuse or retention', async () => {
-    const ctx = await startDaemonWithCountingServices();
-    await ctx.request('resources.list', { directory: ctx.cwd });
-    expect(ctx.transientStats.createCount).toBe(0);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
+  /** Each keeps the session busy, and answers with how to end that. */
+  const BUSY = {
+    'its turn runs': async ({ session }) => {
+      session.isStreaming = true;
+      return () => {
+        session.isStreaming = false;
+        session.emit('agent_settled');
+      };
+    },
+    'an extension works in the background': async ({ session }) => {
+      const work = trackWork(session);
+      return () => {
+        work.release();
+        session.emit('agent_settled');
+      };
+    },
+    'a command runs': async ({ daemon, project, session }) => {
+      const command = deferred();
+      session.turn = () => command.promise;
+      await daemon.request('sessions.prompt', { sessionId: session.sessionId, text: '/hold', directory: project });
+      return command.resolve;
+    },
+  };
+  const NEW_AGENTS = '# Updated\n';
 
-    const first = await ctx.request('resources.prompts.create', {
-      name: 'alpha', description: 'Alpha', content: 'Body A', location: 'global', directory: ctx.cwd,
-    });
-    expect(first.prompts.some((p) => p.name === 'alpha')).toBe(true);
-    expect(ctx.transientStats.createCount).toBe(1);
-
-    const second = await ctx.request('resources.prompts.create', {
-      name: 'beta', description: 'Beta', content: 'Body B', location: 'global', directory: ctx.cwd,
-    });
-    // Freshness: the second response reflects both committed files even though
-    // the live runtime was never recreated.
-    expect(second.prompts.some((p) => p.name === 'alpha')).toBe(true);
-    expect(second.prompts.some((p) => p.name === 'beta')).toBe(true);
-    expect(ctx.transientStats.createCount).toBe(2);
-    expect(ctx.runtimeState).toEqual({ createCount: 1, disposeCount: 0 });
+  // Pi reloads prompts in place; other resources need a new runtime.
+  it.each(Object.keys(BUSY))('waits while %s', async (busy) => {
+    for (const change of ['prompt', 'agents']) {
+      const { pi, daemon, list, create, editAgents, readPrompt } = await start();
+      await list();
+      const [runtime] = pi.runtimes;
+      const finish = await BUSY[busy]({ daemon, project: pi.project, session: runtime.session });
+      const answer = change === 'prompt' ? await create('new') : await editAgents(NEW_AGENTS);
+      expect(answer.deferred).toBe(true);
+      if (change === 'prompt') {
+        expect(names(answer)).toEqual(['new']);
+        expect(await readPrompt('new')).toContain('Body of new');
+      } else {
+        expect(answer.agents.find((agent) => agent.location === 'global').content).toBe(NEW_AGENTS);
+        expect(await readFile(join(pi.agentDir, 'AGENTS.md'), 'utf8')).toBe(NEW_AGENTS);
+      }
+      const state = () => ({ reloads: runtime.session.reloads, runtimes: pi.runtimes.length, disposed: runtime.disposed });
+      expect(state()).toEqual({ reloads: 0, runtimes: 1, disposed: 0 });
+      finish();
+      await expect.poll(state).toEqual(change === 'prompt' ? { reloads: 1, runtimes: 1, disposed: 0 } : { reloads: 0, runtimes: 2, disposed: 1 });
+    }
   });
 
-  it('merges live non-editable resources with fresh editable prompts', async () => {
-    const liveLoader = {
-      getSkills: () => ({ skills: [] }),
-      getPrompts: () => ({
-        prompts: [{
-          name: 'pkg', description: 'Pkg', content: 'Body', filePath: '/pkg/prompts/pkg.md',
-          sourceInfo: { origin: 'package', scope: 'user' },
-        }],
-      }),
-      getAgentsFiles: () => ({ agentsFiles: [] }),
+  it.each([['', undefined], [', and keeps the change when that fails', new Error('reload failed')]])('reloads at once when idle%s', async (_name, reloadError) => {
+    const { pi, list, create, readPrompt } = await start();
+    await list();
+    pi.session.reloadError = reloadError;
+    expect(names(await create('new'))).toEqual(['new']);
+    expect(await readPrompt('new')).toContain('Body of new');
+    expect(pi.session.reloads).toBe(1);
+    expect(pi.runtimes).toHaveLength(1);
+    expect(pi.runtimes[0].disposed).toBe(0);
+  });
+
+  it('reloads again for a change that lands while it reloads', async () => {
+    const { pi, list, create } = await start();
+    await list();
+    const { session } = pi;
+    session.isStreaming = true;
+    await create('first');
+    const [reading, finish] = [deferred(), deferred()];
+    const { reload } = session;
+    session.reload = async () => {
+      await reload();
+      reading.resolve();
+      await finish.promise;
     };
-    const ctx = await startDaemonWithCountingServices({ liveLoader });
-    const created = await ctx.request('resources.prompts.create', {
-      name: 'local-edit', description: 'Local', content: 'Fresh body', location: 'global', directory: ctx.cwd,
-    });
-    // Active extension/package resources stay owned by the live session.
-    expect(created.prompts.some((p) => p.name === 'pkg')).toBe(true);
-    expect(created.prompts.find((p) => p.name === 'pkg').editable).not.toBe(true);
-    // Editable prompts reflect the committed file via transient services.
-    expect(created.prompts.find((p) => p.name === 'local-edit')).toMatchObject({
-      location: 'global',
-      editable: true,
-    });
-    expect(created.prompts.find((p) => p.name === 'local-edit').content).toContain('Fresh body');
+    session.isStreaming = false;
+    session.emit('agent_settled');
+    await reading.promise;
+    const second = create('second');
+    await expect.poll(() => readFile(join(pi.agentDir, 'prompts', 'second.md'), 'utf8').catch(() => '')).toContain('Body of second');
+    finish.resolve();
+    await second;
+    await expect.poll(() => session.reloads).toBe(2);
   });
 
-  it('refreshes providers from live runtimes only, not transient services', async () => {
-    const ctx = await startDaemonWithCountingServices();
-    await ctx.request('resources.prompts.create', {
-      name: 'alpha', description: 'A', content: 'Body A', location: 'global', directory: ctx.cwd,
-    });
-    await ctx.request('resources.prompts.create', {
-      name: 'beta', description: 'B', content: 'Body B', location: 'global', directory: ctx.cwd,
-    });
-    expect(ctx.transientStats.createCount).toBe(2);
+  it('is let go with its folder while its reload still waits', async () => {
+    const { pi, daemon, list, create } = await start();
+    await list();
+    const work = trackWork(pi.session);
+    expect((await create('new')).deferred).toBe(true);
+    expect((await daemon.request('sessions.release', { directories: [pi.project] })).pending).toEqual([]);
+    expect(pi.runtimes[0].disposed).toBe(1);
+    work.release();
+  });
 
-    const catalog = await ctx.request('providers.refresh', { directory: ctx.cwd });
-    expect(catalog.providers.some((p) => p.id === 'test')).toBe(true);
-    // Live runtime was refreshed exactly once; transient orphans were never
-    // retained and never refreshed (operation-count guard against retention).
-    expect(ctx.liveRefresh.count).toBe(1);
-    expect(ctx.transientStats.refreshCounts.map((s) => s.count)).toEqual([0, 0]);
+  it('is let go when idle, once the work its reload waited for ends', async () => {
+    const IDLE = 10_000;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { pi, list, create } = await start({ idleTimeoutMs: IDLE });
+    await list();
+    const work = trackWork(pi.session);
+    await create('new');
+    pi.session.emit('agent_settled');
+    await vi.advanceTimersByTimeAsync(IDLE * 3);
+    expect(pi.runtimes[0].disposed).toBe(0);
+    work.active = false;
+    await vi.advanceTimersByTimeAsync(IDLE * 2);
+    await vi.waitFor(() => expect(pi.runtimes[0].disposed).toBe(1));
+    work.release();
   });
 });

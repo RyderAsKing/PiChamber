@@ -2,272 +2,150 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { DEFAULT_PORT } from './cli-args.js';
 import { EXIT_CODE, TunnelCliError } from './cli-errors.js';
-import { getDataDir } from './cli-paths.js';
+import { inDataDir } from './cli-paths.js';
 import { assertAuthenticatedNetworkExposure, hasUiPasswordConfigured, resolveServeUiPassword } from './cli-network.js';
-import { assertCurrentRuntimeSupported as defaultAssertCurrentRuntimeSupported } from './server-runtime.js';
+import { assertCurrentRuntimeSupported } from '../../server/lib/server/runtime-requirements.js';
 
-const STARTUP_SERVICE_ID = 'dev.pichamber.web';
+const SERVICE_ID = 'dev.pichamber.web';
+const UNIT = 'pichamber.service';
+
+/** Settings of one shell or session, which the service must not inherit. */
+const VOLATILE_ENV = new Set([
+  '_',
+  'BASH_ENV',
+  'COLUMNS',
+  'CONDA_DEFAULT_ENV',
+  'CONDA_PREFIX',
+  'CONDA_PROMPT_MODIFIER',
+  'CONDA_SHLVL',
+  'ENV',
+  'HISTFILE',
+  'HISTFILESIZE',
+  'HISTSIZE',
+  'INVOCATION_ID',
+  'LINES',
+  'OLDPWD',
+  'PROMPT',
+  'PROMPT_COMMAND',
+  'PS1',
+  'PS2',
+  'PS3',
+  'PS4',
+  'PWD',
+  'PICHAMBER_SERVER_TERMINAL',
+  'PICHAMBER_SYSTEMD_UNIT',
+  'PYENV_VERSION',
+  'SHLVL',
+  'TERM',
+  'TERM_PROGRAM',
+  'TERM_PROGRAM_VERSION',
+  'TTY',
+  'VIRTUAL_ENV',
+  'VIRTUAL_ENV_PROMPT',
+]);
 
 const isRootUser = () => typeof process.getuid === 'function' && process.getuid() === 0;
 
 function getStartupServicePaths() {
-  if (process.platform === 'darwin') {
-    return {
-      platform: 'macos',
-      servicePath: path.join(os.homedir(), 'Library', 'LaunchAgents', `${STARTUP_SERVICE_ID}.plist`),
-    };
+  switch (process.platform) {
+    case 'darwin':
+      return { platform: 'macos', servicePath: path.join(os.homedir(), 'Library', 'LaunchAgents', `${SERVICE_ID}.plist`) };
+    case 'linux':
+      return isRootUser()
+        ? { platform: 'linux', servicePath: `/etc/systemd/system/${UNIT}`, scope: 'system' }
+        : { platform: 'linux', servicePath: path.join(os.homedir(), '.config', 'systemd', 'user', UNIT), scope: 'user' };
+    case 'win32':
+      return { platform: 'windows', servicePath: SERVICE_ID };
+    default:
+      return { platform: process.platform, servicePath: null };
   }
-  if (process.platform === 'linux') {
-    if (isRootUser()) {
-      return {
-        platform: 'linux',
-        servicePath: '/etc/systemd/system/pichamber.service',
-        scope: 'system',
-      };
-    }
-    return {
-      platform: 'linux',
-      servicePath: path.join(os.homedir(), '.config', 'systemd', 'user', 'pichamber.service'),
-      scope: 'user',
-    };
+}
+
+function getSupportedServicePaths() {
+  const paths = getStartupServicePaths();
+  if (!paths.servicePath) {
+    throw new TunnelCliError(`Startup integration is not supported on ${paths.platform}.`, EXIT_CODE.USAGE_ERROR);
   }
-  if (process.platform === 'win32') {
-    return { platform: 'windows', servicePath: STARTUP_SERVICE_ID };
-  }
-  return { platform: process.platform, servicePath: null };
+  return paths;
 }
 
-function escapeXml(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
+const XML_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+const escapeXml = (value) => value.replace(/[&<>"']/g, (character) => XML_ENTITIES[character]);
+const shellQuote = (value) => `'${value.replace(/'/g, `'\\''`)}'`;
+const powershellQuote = (value) => `'${value.replace(/'/g, "''")}'`;
+const systemdEscape = (value) => value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+const systemdUnitPath = (value) => value.replace(/\\/g, '\\\\').replace(/ /g, '\\x20');
+const systemdEnvQuote = (value) => `"${value.replace(/[\\"`$]/g, '\\$&')}"`;
 
-function systemdEscapeArg(value) {
-  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
-function startupShellQuote(value) {
-  return `'${String(value).replace(/'/g, `'\\''`)}'`;
-}
-
-function systemdUnitPath(value) {
-  return String(value).replace(/\\/g, '\\\\').replace(/ /g, '\\x20');
-}
-
-function powershellQuote(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
-}
-
-function startupEnvFileQuote(value) {
-  return `'${String(value).replace(/'/g, `'\\''`)}'`;
-}
-
-function systemdEnvFileQuote(value) {
-  return `"${String(value)
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/`/g, '\\`')
-    .replace(/\$/g, '\\$')}"`;
-}
-
-function getStartupEnvFilePath() {
-  return path.join(getDataDir(), 'startup.env');
-}
-
-function getMacosStartupWrapperPath() {
-  return path.join(getDataDir(), 'bin', 'PiChamber');
-}
-
-function collectStartupEnv(options = {}) {
-  const env = options.envSnapshot === false ? {} : Object.fromEntries(
-    Object.entries(process.env)
-      .filter(([key, value]) => shouldPersistStartupEnv(key, value))
-      .map(([key, value]) => [key, String(value)])
-  );
-
-  const uiPassword = hasUiPasswordConfigured(options.uiPassword) ? options.uiPassword : undefined;
-  if (uiPassword) {
-    env.PICHAMBER_UI_PASSWORD = uiPassword;
-    env.PICHAMBER_UI_PASSWORD = uiPassword;
-  }
-  if (options.apiOnly === true) {
-    env.PICHAMBER_API_ONLY = 'true';
-    env.PICHAMBER_API_ONLY = 'true';
-  }
-  const configuredDataDir = typeof process.env.PICHAMBER_DATA_DIR === 'string' && process.env.PICHAMBER_DATA_DIR.trim().length > 0
-    ? process.env.PICHAMBER_DATA_DIR.trim()
-    : (typeof process.env.PICHAMBER_DATA_DIR === 'string' && process.env.PICHAMBER_DATA_DIR.trim().length > 0
-      ? process.env.PICHAMBER_DATA_DIR.trim()
-      : '');
-  if (configuredDataDir.length > 0) {
-    env.PICHAMBER_DATA_DIR = path.resolve(configuredDataDir);
-    env.PICHAMBER_DATA_DIR = path.resolve(configuredDataDir);
-  }
+/** The environment the service starts with: this shell's, unless told not to, and PiChamber's own settings. */
+function collectStartupEnv(options) {
+  const env = options.envSnapshot === false ? {} : Object.fromEntries(Object.entries(process.env).filter(([key, value]) => (
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !/[\r\n]/.test(value) && !VOLATILE_ENV.has(key)
+  )));
+  if (hasUiPasswordConfigured(options.uiPassword)) env.PICHAMBER_UI_PASSWORD = options.uiPassword;
+  if (options.apiOnly) env.PICHAMBER_API_ONLY = 'true';
+  const dataDir = process.env.PICHAMBER_DATA_DIR?.trim();
+  if (dataDir) env.PICHAMBER_DATA_DIR = path.resolve(dataDir);
   return env;
 }
 
-function shouldPersistStartupEnv(key, value) {
-  if (typeof key !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return false;
-  if (typeof value !== 'string') return false;
-  if (/[\r\n]/.test(value)) return false;
+/** Holds the password in plain text, which the service needs to start. */
+const getEnvFilePath = () => inDataDir('startup.env');
 
-  // These are shell/session implementation details, not app configuration.
-  const volatileKeys = new Set([
-    '_',
-    'BASH_ENV',
-    'COLUMNS',
-    'CONDA_DEFAULT_ENV',
-    'CONDA_PREFIX',
-    'CONDA_PROMPT_MODIFIER',
-    'CONDA_SHLVL',
-    'ENV',
-    'HISTFILE',
-    'HISTFILESIZE',
-    'HISTSIZE',
-    'INVOCATION_ID',
-    'LINES',
-    'OLDPWD',
-    'PROMPT',
-    'PROMPT_COMMAND',
-    'PS1',
-    'PS2',
-    'PS3',
-    'PS4',
-    'PWD',
-    'PICHAMBER_SERVER_TERMINAL',
-    'PICHAMBER_SYSTEMD_UNIT',
-    'PYENV_VERSION',
-    'SHLVL',
-    'TERM',
-    'TERM_PROGRAM',
-    'TERM_PROGRAM_VERSION',
-    'TTY',
-    'VIRTUAL_ENV',
-    'VIRTUAL_ENV_PROMPT',
-  ]);
-  return !volatileKeys.has(key);
-}
-
-function writeStartupEnvFile(options = {}, fileOptions = {}) {
-  const envFilePath = getStartupEnvFilePath();
-  const lines = [];
-  const env = collectStartupEnv(options);
-  const quoteValue = typeof fileOptions.quoteValue === 'function' ? fileOptions.quoteValue : startupEnvFileQuote;
-  for (const [key, value] of Object.entries(env)) {
-    lines.push(`${key}=${quoteValue(value)}`);
-  }
+function writeEnvFile(options, quote) {
+  const envFilePath = getEnvFilePath();
+  const lines = Object.entries(collectStartupEnv(options)).map(([key, value]) => `${key}=${quote(value)}\n`);
   fs.mkdirSync(path.dirname(envFilePath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(envFilePath, lines.length > 0 ? `${lines.join('\n')}\n` : '', { mode: 0o600 });
+  fs.writeFileSync(envFilePath, lines.join(''), { mode: 0o600 });
   return envFilePath;
 }
 
-function removeStartupEnvFile() {
-  try { fs.unlinkSync(getStartupEnvFilePath()); } catch {}
+/** The serve flags every way to start the service has in common. */
+const serveFlags = ({ port, apiOnly, publicUrl }, hostFlags) => [
+  'serve', '--foreground', '--port', String(port),
+  ...hostFlags,
+  ...(apiOnly ? ['--api-only'] : []),
+  ...(publicUrl ? ['--public-url', publicUrl] : []),
+];
+
+// Runs the CLI by the path it was called with, not its real one. npm and pnpm
+// link a stable path to a versioned folder that `pichamber update` removes.
+const buildStartupArgs = (options) => [
+  path.resolve(process.argv[1]),
+  ...serveFlags(options, options.host ? ['--host', options.host] : []),
+];
+
+/** The command the service amounts to, to show. Never holds the password. */
+function formatStartupServeCommand(options) {
+  const { lan, host } = options;
+  const hostFlags = lan && (!host || host === '0.0.0.0') ? ['--lan'] : (host ? ['--host', host] : []);
+  const hasPassword = options.explicitUiPassword || hasUiPasswordConfigured(options.uiPassword);
+  return ['pichamber', ...serveFlags(options, hostFlags), ...(hasPassword ? ['--ui-password'] : [])].join(' ');
 }
 
-function resolveCliEntrypoint() {
-  const entry = typeof process.argv[1] === 'string' && process.argv[1].trim().length > 0
-    ? process.argv[1]
-    : path.join(__dirname, 'cli.js');
-  // Keep the invoked path, not realpath(). pnpm/npm shims point at a stable
-  // node_modules entry; resolving through the store pins a versioned folder
-  // that breaks after `pichamber update`.
-  return path.resolve(entry);
-}
-
-function isUserStartupServiceActive() {
-  if (process.platform !== 'linux') return false;
-  if (isRootUser()) {
-    const result = runStartupCommand('systemctl', ['is-active', 'pichamber.service'], { allowFailure: true });
-    return (result.stdout || '').trim() === 'active';
-  }
-  const result = runStartupCommand('systemctl', ['--user', 'is-active', 'pichamber.service'], { allowFailure: true });
-  return (result.stdout || '').trim() === 'active';
-}
-
-function restartUserStartupService() {
-  if (process.platform !== 'linux') {
-    throw new Error('Startup service restart is only supported on Linux systemd units.');
-  }
-  if (isRootUser()) {
-    runStartupCommand('systemctl', ['daemon-reload']);
-    runStartupCommand('systemctl', ['restart', 'pichamber.service']);
-    return;
-  }
-  runStartupCommand('systemctl', ['--user', 'daemon-reload']);
-  runStartupCommand('systemctl', ['--user', 'restart', 'pichamber.service']);
-}
-
-function buildStartupArgs(options = {}) {
-  const args = [resolveCliEntrypoint(), 'serve', '--foreground', '--port', String(options.port || DEFAULT_PORT)];
-  if (typeof options.host === 'string' && options.host.length > 0) {
-    args.push('--host', options.host);
-  }
-  if (options.apiOnly === true) {
-    args.push('--api-only');
-  }
-  if (typeof options.publicUrl === 'string' && options.publicUrl.length > 0) {
-    args.push('--public-url', options.publicUrl);
-  }
-  return args;
-}
-
-function formatStartupServeCommand(options = {}) {
-  const parts = ['pichamber', 'serve', '--foreground', '--port', String(options.port || DEFAULT_PORT)];
-  if (options.lan === true && (typeof options.host !== 'string' || options.host === '0.0.0.0')) {
-    parts.push('--lan');
-  } else if (typeof options.host === 'string' && options.host.length > 0) {
-    parts.push('--host', options.host);
-  }
-  if (options.apiOnly === true) {
-    parts.push('--api-only');
-  }
-  if (typeof options.publicUrl === 'string' && options.publicUrl.length > 0) {
-    parts.push('--public-url', options.publicUrl);
-  }
-  if (options.explicitUiPassword === true || hasUiPasswordConfigured(options.uiPassword)) {
-    parts.push('--ui-password');
-  }
-  return parts.join(' ');
-}
-
-function writeMacosStartupWrapper(options = {}) {
-  const wrapperPath = getMacosStartupWrapperPath();
-  const args = buildStartupArgs(options).map(startupShellQuote).join(' ');
-  const content = `#!/bin/sh
-exec ${startupShellQuote(process.execPath)} ${args}
-`;
+/** macOS names a login item after its program, so the agent runs a script called PiChamber. */
+function writeMacosWrapper(options) {
+  const wrapperPath = inDataDir('bin', 'PiChamber');
   fs.mkdirSync(path.dirname(wrapperPath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(wrapperPath, content, { mode: 0o700 });
+  fs.writeFileSync(wrapperPath, `#!/bin/sh\nexec ${[process.execPath, ...buildStartupArgs(options)].map(shellQuote).join(' ')}\n`, { mode: 0o700 });
   return wrapperPath;
 }
 
-function buildMacosLaunchAgent(options = {}) {
-  const wrapperPath = writeMacosStartupWrapper(options);
-  const args = [wrapperPath];
-  const env = collectStartupEnv(options);
-  const logDir = path.join(os.homedir(), 'Library', 'Logs', 'PiChamber');
-  const argXml = args.map((arg) => `    <string>${escapeXml(arg)}</string>`).join('\n');
-  const envXml = Object.entries(env).length > 0
-    ? `  <key>EnvironmentVariables</key>\n  <dict>\n${Object.entries(env).map(([key, value]) => `    <key>${escapeXml(key)}</key>\n    <string>${escapeXml(value)}</string>`).join('\n')}\n  </dict>\n`
-    : '';
+function buildMacosLaunchAgent(options, logDir) {
+  const env = Object.entries(collectStartupEnv(options))
+    .map(([key, value]) => `    <key>${escapeXml(key)}</key>\n    <string>${escapeXml(value)}</string>\n`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${STARTUP_SERVICE_ID}</string>
+  <string>${SERVICE_ID}</string>
   <key>ProgramArguments</key>
   <array>
-${argXml}
+    <string>${escapeXml(writeMacosWrapper(options))}</string>
   </array>
-${envXml}  <key>ProcessType</key>
+${env && `  <key>EnvironmentVariables</key>\n  <dict>\n${env}  </dict>\n`}  <key>ProcessType</key>
   <string>Background</string>
   <key>RunAtLoad</key>
   <true/>
@@ -284,197 +162,131 @@ ${envXml}  <key>ProcessType</key>
 `;
 }
 
-function buildSystemdUserService(options = {}) {
-  const args = buildStartupArgs(options).map((arg) => `"${systemdEscapeArg(arg)}"`).join(' ');
-  const envFilePath = getStartupEnvFilePath();
-  const isRoot = isRootUser();
-  const wantedBy = isRoot ? 'multi-user.target' : 'default.target';
-  const workingDir = isRoot ? systemdUnitPath('/root') : systemdUnitPath(os.homedir());
+function buildSystemdUnit(options, envFilePath) {
+  const command = [process.execPath, ...buildStartupArgs(options)].map((arg) => `"${systemdEscape(arg)}"`).join(' ');
   return `[Unit]
 Description=PiChamber web server
 After=network-online.target
 
 [Service]
 Type=simple
-Environment=PICHAMBER_SYSTEMD_UNIT=pichamber.service
-EnvironmentFile=-${systemdEscapeArg(envFilePath)}
-ExecStart="${systemdEscapeArg(process.execPath)}" ${args}
-WorkingDirectory=${workingDir}
+Environment=PICHAMBER_SYSTEMD_UNIT=${UNIT}
+EnvironmentFile=-${systemdEscape(envFilePath)}
+ExecStart=${command}
+WorkingDirectory=${systemdUnitPath(isRootUser() ? '/root' : os.homedir())}
 Restart=always
 RestartSec=5
 
 [Install]
-WantedBy=${wantedBy}
+WantedBy=${isRootUser() ? 'multi-user.target' : 'default.target'}
 `;
 }
 
-function buildSystemdService(options = {}) {
-  return buildSystemdUserService(options);
+function buildWindowsTask(options, envFilePath) {
+  const script = [
+    `$envFile=${powershellQuote(envFilePath)}`,
+    `if (Test-Path $envFile) { Get-Content $envFile | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { $v=$matches[2]; if ($v.StartsWith("'") -and $v.EndsWith("'")) { $v=$v.Substring(1,$v.Length-2).Replace("'\\''","'") }; [Environment]::SetEnvironmentVariable($matches[1], $v, 'Process') } } }`,
+    `& ${powershellQuote(process.execPath)} ${buildStartupArgs(options).map(powershellQuote).join(', ')}`,
+  ].join('; ');
+  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "${script.replace(/"/g, '\\"')}"`;
 }
 
-function runStartupCommand(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    encoding: 'utf8',
-    stdio: options.stdio || 'pipe',
-    windowsHide: true,
-  });
+function run(command, args, { allowFailure = false } = {}) {
+  const result = spawnSync(command, args, { encoding: 'utf8', windowsHide: true });
   if (result.error) {
+    // As on a Linux without systemd: nothing is installed or active there.
+    if (allowFailure) return { status: null, stdout: '' };
     throw result.error;
   }
-  if (result.status !== 0 && options.allowFailure !== true) {
-    const detail = (result.stderr || result.stdout || '').trim();
+  if (result.status !== 0 && !allowFailure) {
+    const detail = (result.stderr || result.stdout).trim();
     throw new Error(`${command} ${args.join(' ')} failed${detail ? `: ${detail}` : ''}`);
   }
   return result;
 }
 
-function activateSystemdStartupService(isRoot, run = runStartupCommand) {
-  const userArgs = isRoot ? [] : ['--user'];
-  run('systemctl', [...userArgs, 'daemon-reload']);
-  run('systemctl', [...userArgs, 'enable', 'pichamber.service']);
-  // restart also starts an inactive unit and guarantees rewritten settings take effect.
-  run('systemctl', [...userArgs, 'restart', 'pichamber.service']);
+const MAY_FAIL = { allowFailure: true };
+const systemctl = (args, options) => run('systemctl', [...(isRootUser() ? [] : ['--user']), ...args], options);
+const launchctl = (args, options) => run('/bin/launchctl', args, options);
+const schtasks = (args, options) => run('schtasks.exe', args, options);
+const launchDomain = () => `gui/${process.getuid()}`;
+
+const getServiceState = () => systemctl(['is-active', UNIT], MAY_FAIL).stdout.trim() || 'inactive';
+
+const isUserStartupServiceActive = () => process.platform === 'linux' && getServiceState() === 'active';
+
+function restartUserStartupService() {
+  systemctl(['daemon-reload']);
+  systemctl(['restart', UNIT]);
 }
 
 function getStartupStatus() {
-  const paths = getStartupServicePaths();
-  if (!paths.servicePath) {
-    return { supported: false, platform: paths.platform, enabled: false, servicePath: null };
-  }
-  if (paths.platform === 'windows') {
-    const result = runStartupCommand('schtasks.exe', ['/Query', '/TN', STARTUP_SERVICE_ID], { allowFailure: true });
-    return { supported: true, platform: paths.platform, enabled: result.status === 0, active: null, servicePath: paths.servicePath };
-  }
-  if (paths.platform === 'linux') {
-    const isRoot = isRootUser();
-    const enabledArgs = isRoot ? ['is-enabled', 'pichamber.service'] : ['--user', 'is-enabled', 'pichamber.service'];
-    const activeArgs = isRoot ? ['is-active', 'pichamber.service'] : ['--user', 'is-active', 'pichamber.service'];
-    const enabledResult = runStartupCommand('systemctl', enabledArgs, { allowFailure: true });
-    const activeResult = runStartupCommand('systemctl', activeArgs, { allowFailure: true });
-    const activeState = (activeResult.stdout || '').trim() || 'inactive';
-    return {
-      supported: true,
-      platform: paths.platform,
-      enabled: enabledResult.status === 0 || fs.existsSync(paths.servicePath),
-      active: activeState === 'active',
-      activeState,
-      servicePath: paths.servicePath,
-      scope: isRoot ? 'system' : 'user',
-    };
-  }
-  return {
-    supported: true,
-    platform: paths.platform,
-    enabled: fs.existsSync(paths.servicePath),
-    active: null,
-    servicePath: paths.servicePath,
-  };
+  const { platform, servicePath, scope } = getStartupServicePaths();
+  if (!servicePath) return { supported: false, platform, enabled: false, servicePath };
+  const status = { supported: true, platform, enabled: fs.existsSync(servicePath), active: null, servicePath };
+  if (platform === 'windows') return { ...status, enabled: schtasks(['/Query', '/TN', SERVICE_ID], MAY_FAIL).status === 0 };
+  if (platform !== 'linux') return status;
+  const enabled = systemctl(['is-enabled', UNIT], MAY_FAIL).status === 0 || status.enabled;
+  const activeState = getServiceState();
+  return { ...status, enabled, active: activeState === 'active', activeState, scope };
 }
 
-function enableStartupService(options = {}, deps = {}) {
-  const assertCurrentRuntime = typeof deps.assertCurrentRuntime === 'function'
-    ? deps.assertCurrentRuntime
-    : defaultAssertCurrentRuntimeSupported;
-  // Startup services reuse the current executable (`process.execPath`) inline
-  // under the service manager. Validate the current runtime before
-  // persisting any service files so an unsupported runtime never enables.
+/** Each installs and starts the service for the given serve options. */
+const INSTALLERS = {
+  macos(options, servicePath) {
+    const logDir = path.join(os.homedir(), 'Library', 'Logs', 'PiChamber');
+    fs.rmSync(getEnvFilePath(), { force: true });
+    fs.mkdirSync(path.dirname(servicePath), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(servicePath, buildMacosLaunchAgent(options, logDir), { mode: 0o600 });
+    launchctl(['bootout', launchDomain(), servicePath], MAY_FAIL);
+    launchctl(['bootstrap', launchDomain(), servicePath]);
+    launchctl(['kickstart', '-k', `${launchDomain()}/${SERVICE_ID}`], MAY_FAIL);
+  },
+  linux(options, servicePath) {
+    const envFilePath = writeEnvFile(options, systemdEnvQuote);
+    fs.mkdirSync(path.dirname(servicePath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(servicePath, buildSystemdUnit(options, envFilePath), { mode: 0o600 });
+    systemctl(['daemon-reload']);
+    systemctl(['enable', UNIT]);
+    // Also starts a stopped unit, and makes a running one take new settings.
+    systemctl(['restart', UNIT]);
+  },
+  windows(options) {
+    const task = buildWindowsTask(options, writeEnvFile(options, shellQuote));
+    schtasks(['/Create', '/TN', SERVICE_ID, '/SC', 'ONLOGON', '/RL', 'LIMITED', '/F', '/TR', task]);
+    schtasks(['/Run', '/TN', SERVICE_ID], MAY_FAIL);
+  },
+};
+
+/** The service runs on this process's own runtime, so that is checked before anything is written. */
+function enableStartupService(options, { assertCurrentRuntime = assertCurrentRuntimeSupported } = {}) {
   assertCurrentRuntime();
-  const paths = getStartupServicePaths();
-  if (!paths.servicePath) {
-    throw new TunnelCliError(`Startup integration is not supported on ${paths.platform}.`, EXIT_CODE.USAGE_ERROR);
-  }
-
-  const resolvedUiPassword = resolveServeUiPassword(options);
-  const serveOptions = {
-    ...options,
-    ...(resolvedUiPassword.password ? { uiPassword: resolvedUiPassword.password } : {}),
-  };
-  assertAuthenticatedNetworkExposure({
-    host: serveOptions.host,
-    uiPassword: serveOptions.uiPassword,
-    publicUrl: serveOptions.publicUrl,
-  });
-  const finish = (status) => (
-    resolvedUiPassword.generated === true
-      ? { ...status, generatedUiPassword: resolvedUiPassword.password }
-      : status
-  );
-
-  if (paths.platform === 'macos') {
-    removeStartupEnvFile();
-    fs.mkdirSync(path.dirname(paths.servicePath), { recursive: true, mode: 0o700 });
-    fs.mkdirSync(path.join(os.homedir(), 'Library', 'Logs', 'PiChamber'), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(paths.servicePath, buildMacosLaunchAgent(serveOptions), { mode: 0o600 });
-    runStartupCommand('/bin/launchctl', ['bootout', `gui/${process.getuid()}`, paths.servicePath], { allowFailure: true });
-    runStartupCommand('/bin/launchctl', ['bootstrap', `gui/${process.getuid()}`, paths.servicePath]);
-    runStartupCommand('/bin/launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${STARTUP_SERVICE_ID}`], { allowFailure: true });
-    return finish(getStartupStatus());
-  }
-
-  if (paths.platform === 'linux') {
-    const isRoot = isRootUser();
-    writeStartupEnvFile(serveOptions, { quoteValue: systemdEnvFileQuote });
-    fs.mkdirSync(path.dirname(paths.servicePath), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(paths.servicePath, buildSystemdUserService(serveOptions), { mode: 0o600 });
-    activateSystemdStartupService(isRoot);
-    return finish(getStartupStatus());
-  }
-
-  const envFilePath = writeStartupEnvFile(serveOptions);
-  const startupArgs = buildStartupArgs(serveOptions).map(powershellQuote).join(', ');
-  const powerShellCommand = [
-    `$envFile=${powershellQuote(envFilePath)}`,
-    `if (Test-Path $envFile) { Get-Content $envFile | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { $v=$matches[2]; if ($v.StartsWith("'") -and $v.EndsWith("'")) { $v=$v.Substring(1,$v.Length-2).Replace("'\\''","'") }; [Environment]::SetEnvironmentVariable($matches[1], $v, 'Process') } } }`,
-    `& ${powershellQuote(process.execPath)} ${startupArgs}`,
-  ].join('; ');
-  const taskArgs = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "${powerShellCommand.replace(/"/g, '\\"')}"`;
-  runStartupCommand('schtasks.exe', [
-    '/Create',
-    '/TN', STARTUP_SERVICE_ID,
-    '/SC', 'ONLOGON',
-    '/RL', 'LIMITED',
-    '/F',
-    '/TR', taskArgs,
-  ]);
-  runStartupCommand('schtasks.exe', ['/Run', '/TN', STARTUP_SERVICE_ID], { allowFailure: true });
-  return finish(getStartupStatus());
+  const { platform, servicePath } = getSupportedServicePaths();
+  const { password, generated } = resolveServeUiPassword(options);
+  const serveOptions = { ...options, uiPassword: password };
+  assertAuthenticatedNetworkExposure(serveOptions);
+  INSTALLERS[platform](serveOptions, servicePath);
+  return { ...getStartupStatus(), ...(generated ? { generatedUiPassword: password } : {}) };
 }
 
 function disableStartupService() {
-  const paths = getStartupServicePaths();
-  if (!paths.servicePath) {
-    throw new TunnelCliError(`Startup integration is not supported on ${paths.platform}.`, EXIT_CODE.USAGE_ERROR);
-  }
-
-  if (paths.platform === 'macos') {
-    runStartupCommand('/bin/launchctl', ['bootout', `gui/${process.getuid()}`, paths.servicePath], { allowFailure: true });
-    try { fs.unlinkSync(paths.servicePath); } catch {}
+  const { platform, servicePath } = getSupportedServicePaths();
+  fs.rmSync(getEnvFilePath(), { force: true });
+  if (platform === 'windows') {
+    schtasks(['/End', '/TN', SERVICE_ID], MAY_FAIL);
+    schtasks(['/Delete', '/TN', SERVICE_ID, '/F'], MAY_FAIL);
     return getStartupStatus();
   }
-
-  if (paths.platform === 'linux') {
-    const isRoot = isRootUser();
-    if (isRoot) {
-      runStartupCommand('systemctl', ['disable', '--now', 'pichamber.service'], { allowFailure: true });
-      try { fs.unlinkSync(paths.servicePath); } catch {}
-      runStartupCommand('systemctl', ['daemon-reload'], { allowFailure: true });
-    } else {
-      runStartupCommand('systemctl', ['--user', 'disable', '--now', 'pichamber.service'], { allowFailure: true });
-      try { fs.unlinkSync(paths.servicePath); } catch {}
-      runStartupCommand('systemctl', ['--user', 'daemon-reload'], { allowFailure: true });
-    }
-    return getStartupStatus();
-  }
-
-  runStartupCommand('schtasks.exe', ['/End', '/TN', STARTUP_SERVICE_ID], { allowFailure: true });
-  runStartupCommand('schtasks.exe', ['/Delete', '/TN', STARTUP_SERVICE_ID, '/F'], { allowFailure: true });
+  if (platform === 'macos') launchctl(['bootout', launchDomain(), servicePath], MAY_FAIL);
+  else systemctl(['disable', '--now', UNIT], MAY_FAIL);
+  fs.rmSync(servicePath, { force: true });
+  if (platform === 'linux') systemctl(['daemon-reload'], MAY_FAIL);
   return getStartupStatus();
 }
 
-
 export {
   getStartupServicePaths,
-  activateSystemdStartupService,
   getStartupStatus,
   enableStartupService,
   disableStartupService,

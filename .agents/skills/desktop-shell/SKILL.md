@@ -20,7 +20,7 @@ Read `packages/electron/README.md` and nearby `packages/electron` code before ed
 ## IPC And Security
 
 1. Add a preload bridge shape only when renderer-facing capability changes.
-2. Handle the native operation in `main.mjs`.
+2. Add the command to `ipc.mjs` and handle the native operation in its owning module (see Main process modules in `packages/electron/README.md`).
 3. Gate privileged commands in the main process; renderer checks are not security boundaries.
 4. Expose the narrowest payload and never expose filesystem, shell, tokens, or host secrets to remote pages.
 5. Do not import Electron from shared UI code.

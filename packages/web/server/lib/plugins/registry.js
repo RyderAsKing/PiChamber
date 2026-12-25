@@ -1,7 +1,8 @@
 import { readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isPathInside } from '../path-inside.js';
 import { parsePluginPackage } from './manifest.js';
 
 /** Bundled plugins ship inside the web package, a read root of the nono sandbox. */
@@ -14,10 +15,7 @@ class PluginRegistryError extends Error {
   }
 }
 
-const isInside = (root, target) => {
-  const fromRoot = relative(root, target);
-  return fromRoot.length > 0 && !fromRoot.startsWith('..') && !isAbsolute(fromRoot);
-};
+const isInside = (root, target) => target !== root && isPathInside(root, target);
 
 /**
  * Load `registry.json` and every plugin it lists. An invalid plugin is

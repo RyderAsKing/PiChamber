@@ -1,73 +1,34 @@
-import { describe, expect, it } from 'vitest';
+import path from 'node:path';
 
-import { createTerminalShellResolver, getTerminalShellLoginArgs } from './shells.js';
+import { expect, it } from 'vitest';
 
-const createResolver = ({ platform = 'linux', env = {}, augmentedPath = '/augmented/bin', executables = [] } = {}) => {
-  const available = new Set(executables);
-  const path = {
-    delimiter: platform === 'win32' ? ';' : ':',
-    extname: (value) => /\.[^./\\]+$/.exec(value)?.[0] ?? '',
-    join: (...parts) => parts.join(platform === 'win32' ? '\\' : '/'),
-  };
-  const searches = [];
-  return {
-    searches,
-    resolver: createTerminalShellResolver({
-      fs: { promises: { readFile: async () => '' } },
-      path,
-      platform,
-      env,
-      buildAugmentedPath: () => augmentedPath,
-      searchPathFor: (name, searchPath) => {
-        searches.push([name, searchPath]);
-        const suffixes = platform === 'win32' ? ['', '.exe'] : [''];
-        for (const suffix of suffixes) {
-          const match = [...available].find((candidate) => candidate.toLowerCase().endsWith(`${platform === 'win32' ? '\\' : '/'}${name}${suffix}`.toLowerCase()));
-          if (match) return match;
-        }
-        return null;
-      },
-      isExecutable: (candidate) => available.has(candidate),
-    }),
-  };
-};
+import { createTerminalShellResolver, getPromptMarkSetup } from './shells.js';
 
-describe('terminal shell resolver', () => {
-  it('discovers shells from the augmented PTY PATH', async () => {
-    const { resolver, searches } = createResolver({ executables: ['/augmented/bin/fish'] });
-
-    await expect(resolver.list()).resolves.toContainEqual({ id: 'fish', name: 'fish', executable: '/augmented/bin/fish', supportsLogin: true });
-    expect(searches).toContainEqual(['fish', '/augmented/bin']);
+// What the terminal routes cannot show on this machine; runtime.test.js has the rest.
+it('finds shells on Windows, where PowerShell has no login mode', async () => {
+  const installed = ['C:\\Tools\\bash.exe', 'C:\\Tools\\pwsh.exe', 'C:\\Windows\\System32\\cmd.exe'];
+  const resolver = createTerminalShellResolver({
+    path: path.win32,
+    platform: 'win32',
+    env: { ComSpec: installed[2] },
+    findExecutable: (name) => installed.find((file) => [`C:\\Tools\\${name}`, `C:\\Tools\\${name}.exe`].includes(file)) ?? null,
+    isExecutable: (file) => installed.includes(file),
   });
+  expect(await resolver.list()).toEqual([
+    { id: 'auto', name: 'Auto', executable: installed[2], supportsLogin: false },
+    { id: 'cmd', name: 'Command Prompt', executable: installed[2], supportsLogin: false },
+    { id: 'pwsh', name: 'PowerShell', executable: installed[1], supportsLogin: false },
+    { id: 'bash', name: 'bash', executable: installed[0], supportsLogin: true },
+  ]);
+  expect(await resolver.resolve('auto')).toEqual({ id: 'auto', executables: [installed[2], installed[1]] });
+});
 
-  it('discovers supported PATH-installed shells on Windows', async () => {
-    const { resolver } = createResolver({
-      platform: 'win32',
-      augmentedPath: 'C:\\Tools',
-      executables: ['C:\\Tools\\bash.exe', 'C:\\Tools\\nu.exe'],
-    });
-
-    await expect(resolver.list()).resolves.toEqual(expect.arrayContaining([
-      { id: 'bash', name: 'bash', executable: 'C:\\Tools\\bash.exe', supportsLogin: true },
-      { id: 'nu', name: 'nu', executable: 'C:\\Tools\\nu.exe', supportsLogin: true },
-    ]));
-  });
-
-  it('uses environment overrides before platform defaults for auto', async () => {
-    const { resolver } = createResolver({
-      env: { PICHAMBER_TERMINAL_SHELL: '/custom/zsh', SHELL: '/bin/bash' },
-      executables: ['/custom/zsh', '/bin/bash'],
-    });
-
-    await expect(resolver.resolve('auto')).resolves.toEqual({ id: 'auto', executables: ['/custom/zsh', '/bin/bash'] });
-  });
-
-  it('uses only known platform-safe login arguments', () => {
-    expect(getTerminalShellLoginArgs('/bin/bash', 'linux')).toEqual(['-l']);
-    expect(getTerminalShellLoginArgs('/opt/homebrew/bin/fish', 'darwin')).toEqual(['--login']);
-    expect(getTerminalShellLoginArgs('/usr/bin/nu', 'linux')).toEqual(['--login']);
-    expect(getTerminalShellLoginArgs('/usr/bin/pwsh', 'linux')).toEqual(['-Login']);
-    expect(getTerminalShellLoginArgs('C:\\Program Files\\PowerShell\\7\\pwsh.exe', 'win32')).toBeNull();
-    expect(getTerminalShellLoginArgs('/bin/dash', 'linux')).toBeNull();
-  });
+it('has Command Prompt mark its prompt once, after the one it had', () => {
+  const cmd = (env) => getPromptMarkSetup('C:\\Windows\\System32\\cmd.exe', env).env;
+  expect(cmd({})).toEqual({ PROMPT: '$P$G$e]7373;prompt$e\\' });
+  // Windows does not mind the case, but two of them would.
+  const marked = cmd({ Prompt: '$T$G' });
+  expect(marked).toEqual({ Prompt: '$T$G$e]7373;prompt$e\\' });
+  // As in a server started from one of its own terminals.
+  expect(cmd(marked)).toEqual(marked);
 });

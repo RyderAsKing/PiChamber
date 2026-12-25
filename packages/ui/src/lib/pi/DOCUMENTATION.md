@@ -5,14 +5,13 @@
 This directory owns the Pi-native runtime boundary. It defines:
 
 - The Pi session / message / part data shapes (`types.ts`).
-- The public `/api/pi/` IPC envelope (`protocol.ts`), including the `extension.*` events that project pi extension UI (blocking dialogs and their authoritative dismissals, notifications, statuses, widgets, custom entries/messages, runtime errors) onto the public stream.
-- The PiChamber extension GUI parser (`extension-ui.ts`). It validates card descriptors (`pichamber.card`, and `pichamber.ui` as 1.0.6 saved them; every `pichamber.*` label reads as a card) from extension custom entries/messages into render-ready components (markdown, kv, list, table, progress, badges, code, steps: a run's tool and text steps, the latest 200) plus action buttons; a card's `id` is kept, and the daemon draws a card saved again under its id in the first one's place; unknown content degrades to a generic card instead of being dropped. Action commands follow the shared extension command rule in `extension-command.ts`, a copy of the server's `extension-commands.js`; a click calls `piClient.runExtensionCommand` (`POST /api/pi/extensions/command`), which the daemon runs only for a command the session's extensions register, at once and without a transcript row, like a composer control.
-- The browser-side transport for `/api/pi/events` (`transport.ts`), using authenticated SSE by default and one active connection per stream generation. Explicit WebSocket mode remains only for runtimes that provide a matching upgrade endpoint; fetch-based SSE comment heartbeats count as liveness. The transport owns the full connection lifecycle: every replay subscribe carries the `events.streamEpoch` capability marker plus the `streamEpoch` the cursor was established under. A pre-bootstrap recovery subscribe with no established epoch omits the cursor and accepts the daemon's snapshot baseline. The daemon rejects a marker-less cursor as `DAEMON_PROTOCOL_MISMATCH` and refuses to replay a cursor from a retired epoch even when its own sequence numerically overtook it. SSE connects run under a setup deadline that disposes a late attempt through the generation guard; URL-token minting is bounded; a pending backoff is woken once by `online`, visibility, and resume signals; the consecutive-failure count resets only after a connection stays healthy for a sustained window, so flapping links keep their exponential backoff. A known 401/403 stops the retry loop and reports `onAuthRequired`; the owning store enters the existing auth flow and preserves local work. A bounded health probe classifies status-less native EventSource errors, so a transient 503 or unreachable probe never becomes a logout. Stream-epoch transitions observed on the wire are adopted only after an authoritative health probe confirms them; a frame from a retired epoch is dropped without downgrade, and an unverifiable foreign epoch re-establishes the stream instead of being adopted. Because a restarted daemon sends no frame for a subscribed session it no longer holds, every resubscribe after the first ready connection also runs one bounded health probe: a different live epoch is retired and reported through `onEpochChange` exactly like a verified frame (cursor dropped), while an unchanged or unverifiable result changes nothing. The restarted daemon's resync snapshot usually lands while that probe runs; the first foreign-epoch frame is held rather than dropped, then delivered when the probe adopted its epoch or sent through the normal foreign-frame verification otherwise, so an unverifiable probe cannot lose the only new-lifetime frame. A resubscribe that becomes ready while another probe is still in flight (for example one for an older, now stale connection) is probed once that probe ends rather than skipped. Both the first-attach stream (`bootstrap.ts`) and reconnect streams (`reconnect.ts`) forward `onEpochChange` to the owning store, which resets old-lifetime transcripts and cursors and queues recovery. `reducers/reducerHelpers.ts` caches the ordered message list per `messages` map and reuses it only while every cached entry is still the map's current value, so a same-key replacement (hydration marking the in-flight assistant streaming) cannot project a running turn as completed.
+- The public `/api/pi/` contract (`protocol.ts`, which re-exports one file per subject in `protocol/`: events, extensions, plugins, runtime, sandbox, sessions, settings), including the `extension.*` events that project pi extension UI (blocking dialogs and their authoritative dismissals, notifications, statuses, widgets, custom entries/messages, runtime errors) onto the public stream.
+- The PiChamber extension GUI parser (`extension-ui.ts`, over the block parser in `extension-blocks.ts`; both read untrusted values through `extension-values.ts`, and `message-render.ts` reads a custom message's own look). It validates card descriptors (`pichamber.card`, and `pichamber.ui` as 1.0.6 saved them; every `pichamber.*` label reads as a card) from extension custom entries/messages into render-ready components (markdown, kv, list, table, progress, badges, code, steps: a run's tool and text steps, the latest 200) plus action buttons; a card's `id` is kept, and the daemon draws a card saved again under its id in the first one's place; unknown content degrades to a generic card instead of being dropped. Action commands follow the shared extension command rule in `extension-command.ts`, a copy of the server's `extension-commands.js`; a click calls `piClient.runExtensionCommand` (`POST /api/pi/extensions/command`), which the daemon runs only for a command the session's extensions register, at once and without a transcript row, like a composer control.
+- The browser-side transport for `/api/pi/events` (`transport.ts`), using authenticated SSE and one active connection per stream generation; fetch-based SSE comment heartbeats count as liveness. The transport owns the full connection lifecycle: every replay subscribe carries the `events.streamEpoch` capability marker plus the `streamEpoch` the cursor was established under. A pre-bootstrap recovery subscribe with no established epoch omits the cursor and accepts the daemon's snapshot baseline. The daemon rejects a marker-less cursor as `DAEMON_PROTOCOL_MISMATCH` and refuses to replay a cursor from a retired epoch even when its own sequence numerically overtook it. SSE connects run under a setup deadline that disposes a late attempt through the generation guard; URL-token minting is bounded; a pending backoff is woken once by `online`, visibility, and resume signals; the consecutive-failure count resets only after a connection stays healthy for a sustained window, so flapping links keep their exponential backoff. A known 401/403 stops the retry loop and reports `onAuthRequired`; the owning store enters the existing auth flow and preserves local work. A bounded health probe classifies status-less native EventSource errors, so a transient 503 or unreachable probe never becomes a logout. Stream-epoch transitions observed on the wire are adopted only after an authoritative health probe confirms them; a frame from a retired epoch is dropped without downgrade, and an unverifiable foreign epoch re-establishes the stream instead of being adopted. Because a restarted daemon sends no frame for a subscribed session it no longer holds, every resubscribe after the first ready connection also runs one bounded health probe at its first sign of life (the server opens the stream before its daemon runs, so an earlier probe would find it starting): a different live epoch is retired and reported through `onEpochChange` exactly like a verified frame (cursor dropped), while an unchanged or unverifiable result changes nothing. The restarted daemon's resync snapshot usually lands while that probe runs; the first foreign-epoch frame is held rather than dropped, then delivered when the probe adopted its epoch or sent through the normal foreign-frame verification otherwise, so an unverifiable probe cannot lose the only new-lifetime frame. A resubscribe that comes alive while another probe is still in flight (for example one for an older, now stale connection) is probed once that probe ends rather than skipped. Both the first-attach stream (`bootstrap.ts`) and reconnect streams (`reconnect.ts`) forward `onEpochChange` to the owning store, which resets old-lifetime transcripts and cursors and queues recovery. `reducers/reducerHelpers.ts` caches the ordered message list per `messages` map and reuses it only while every cached entry is still the map's current value, so a same-key replacement (hydration marking the in-flight assistant streaming) cannot project a running turn as completed.
 - The runtime health memo (`transport.ts` `fetchPiRuntimeHealth`). `fetchPiRuntimeHealth` always enforces a bounded 10 s deadline (`PI_RUNTIME_HEALTH_TIMEOUT_MS`) combining caller-supplied signals and bounding both the request and response body read, mapping timeouts and aborts to `DAEMON_TIMEOUT`. Cold start probes `GET /api/pi/runtime` from several owners at once (config connection check, first-attach open, project-less connect). Genuinely concurrent probes already merge in `runtime-fetch` read coalescing (`runtime` is in `COALESCE_READ_PATH`); sequential boot probes additionally share a 3 s settled memo of `ready` results only, keyed by runtime identity and cleared by `resetPiRuntimeHealthCache()` through the central runtime-endpoint reset. `unavailable`/error results never memoize, so retry loops always observe the live daemon. Recovery probing bypasses with `{ fresh: true }`: the reconnect owner path, the stream-epoch verification probes, and the EventSource auth-classifier probe all pass it, because a stale `ready` would mask a restarted or unreachable daemon. Boot callers use the default memoized path. Companion boot-read memos follow the same contract elsewhere: the server home read (`lib/fsApi.ts` `getFilesystemHomeState`, shared by the directory store and the project config readers so startup issues one `GET /api/fs/home` per runtime; failures and null homes never memoize; the directory explorer's explicit fresh resolver bypasses) and the dictation status read (`lib/dictation/stt-status.ts` `fetchSttStatus`, shared by the composer hook and Dictation settings with a 30 s TTL; failures never memoize; post-action refreshes and the download-progress poll bypass).
 - Stream cadence (`stream-cadence.ts`): adjacent same-part token deltas fold, then flush on `requestAnimationFrame` together with live `session.tool.update` frames; boundary events flush pending stream frames first.
-- The service facade that wraps every `/api/pi/*` call (`client.ts`). Session detail responses contain a bounded tail page; `getSessionMessages` requests older pages with the response's opaque before-cursor. Native Pi commands are discovered through `/api/pi/commands?directory=...` and execute through Pi's `session.prompt()` resolver, which remains authoritative for extension execution, skill expansion, and prompt-template expansion; PiChamber never implements `$1`/`$@` expansion and never expands skill files itself. Invocation is distinct by kind: `/name` invokes a Pi prompt template or extension command per Pi resolution (extension wins on collision), `/skill:name` invokes a Pi skill (bare `/name` never invokes a skill), and `#name` expands a PiChamber snippet literally. Supported PiChamber system commands (`undo`, `redo`, `timeline`, `compact`) intercept before Pi; TUI-only names (`reload`, `model`, `settings`, `init`) are never advertised. The shared `commandCatalog.ts` owns executable identity (`invocationName`), with `/review` vs `/skill:review` as different commands, prompt/extension `/review` colliding with the extension winning, and identical `/review` rows never rendered twice. Catalogs are scoped by runtime, effective directory, and revision; runtime switches clear, directory switches never show another directory's rows, failures preserve the same scope's last known catalog, and prompt create/update/rename/delete, extension reload, and skill reload invalidate. `GET /api/pi/resources` is additionally memoized inside `client.ts`: one shared in-flight request plus a 5 s settled result per runtime + directory scope, so the sequential prompt-store and skill-store loads on startup cost one GET. Failures never populate the memo, every successful resource mutation (`updateResource`, prompt create/update/delete) clears the memo for its runtime and orphans older in-flight completions so stale data cannot overwrite fresh post-mutation results, every return is an independent `structuredClone` so callers never share mutable state, and explicit reload paths pass `scope.reload` (or call `invalidateResourcesCache`) to bypass the settled memo. `GET /api/pi/commands` is fetched once per scope no matter how many `useCommandCatalog` mounts exist: concurrent mounts share one in-flight request, and a fresh (30 s) entry whose recorded prompt/skill signatures still validate skips the fetch entirely, so a remount within the window costs zero requests. An entry recorded before the prompt/skill stores finished their first load carries empty signatures and is adopted on empty → loaded without refetching — the commands response already reflects those resources server-side, so the boot transition never causes a second fetch (the first fetch is never deferred, so commands appear as fast as before). A real signature change (loaded → different) still refetches, as does any invalidation-revision bump; a real store change that lands mid-flight chains exactly one follow-up fetch so the edit is not stuck behind the shared result; failures never write the entry, preserving last-known data without marking it fresh. Pi-owned prompt templates are mutated only through `resources.prompts.create/update/delete` with an explicit effective directory and opaque resource IDs — never delete-followed-by-create from the browser. Prompt update accepts name, description, and content, preserves unknown frontmatter (for example `argument-hint`), validates the destination name and scope, rejects collisions, writes atomically, removes the source only after the destination succeeds, rolls back the destination when source removal fails, enforces project trust, preserves existing files on failure, refreshes affected idle Pi sessions in place, defers busy-session activation until a safe lifecycle edge, and returns sanitized projections without filesystem paths. Prompt mutations never dispose session runtimes. Pi trust changes, provider model catalogs, and non-prompt resource edits commit to disk without interrupting an active turn. Their mutation responses carry `deferred: true` when resident runtime recreation waits for an idle edge, and new sessions use the saved values immediately. Pi default model and thinking settings already target new sessions. PiChamber-owned snippets use `/api/pi/snippets`, remain scoped by runtime and effective directory, support rename and global/project moves by opaque ID, and perform literal `#name` expansion without Pi prompt-template arguments. All runtimes (web, Electron, hosted-mobile, Capacitor) use the connected server's storage via `runtimeFetch`/`piClient`; caches are keyed by runtime and effective directory, cleared on runtime switch, and failed fetches preserve the prior same-directory snapshot instead of masquerading as empty success.
-- The snapshot reducer helpers (`snapshot.ts`).
-- The event reducer helpers (`event-reducer.ts`). `projectSession` is incremental: pass the previous session and projection so unchanged historical messages and parts keep their object identity, and a no-op live-tail remap returns the previous projection object. Ordered message lists are cached on the reducer `messages` Map; projected parts are cached on reducer part identity. `parts` is a copy-on-write map (`CowMap`): token/tool deltas `fork()` a snapshot-private overlay instead of cloning every historical part, and flatten after a bounded depth. Each applied event records `lastMutatedMessageId` / `lastMutationKind` so live-tail freeze can skip an O(session) part walk. `session.deleted` is an authoritative tombstone: it deletes the resident row while advancing the per-session cursor so stale live events cannot resurrect it and duplicates stay idempotent. Extension events append extension-role transcript items, maintain live status/widget maps, the composer controls map (`extensionControls`, keyed by id; `extension.control` sets or removes one, and a snapshot or detail list replaces the set while a missing field keeps it), the extension panels map (`extensionPanels`, keyed by id, the same rules with `extension.panel` and `extensionPanels`; each panel's blocks are parsed once on arrival by `extension-blocks.ts`, which also reads tool views from `details.pichamber`; an event with `keepBody: true` carries the header only and keeps the blocks, or page and data, the client has, same reference, so readers of the body do not re-render; an event with `keepHtml: true` carries new `data` only and keeps the page, and is dropped when this client has no page for it, until the next snapshot; a panel or tool view with `html` draws that page instead of blocks), and the blocking-dialog queue, and keep bounded notice/error feeds. The selected session's footer statuses render as a single horizontal, touch-scrollable strip rather than wrapping into stacked rows. Standard Pi RPC editor updates replace only the owning visible session's composer; background-session events stay resident until that session is selected. Session-scoped extension titles flow through the shared window-title owner on web, desktop, mini-chat, hosted mobile, and Capacitor. Extension catalog invalidations refresh provider/resource data without clearing the previous authoritative snapshot on failure, while command autocomplete keys its refetch to a low-frequency per-session revision. `extension.dialog.dismiss` removes answered, timed-out, aborted, or disposed requests on every client; authoritative `getSession` hydration and stream snapshots restore extension statuses, composer controls, widgets, dialogs, panels, apps, and titles through the same sequence watermark instead of preserving requests the daemon omitted or skipping one-time startup state. `dismissExtensionDialog` removes a successfully answered request locally without touching sequence bookkeeping. Extension notifications (`extension.notify`) are live-only inline chat rows (`{ id, message, level, createdAt }`, bounded to the newest 50 per session): each live notice renders as its own transcript row where it arrived (see the notice overlay in `components/chat/lib/turns/applyExtensionNoticeOverlay.ts`), so multi-line command output stays readable. Newer daemons attach a stable server `id` (unique per daemon lifetime) and a daemon-clock `createdAt`; a replay after resync dedupes on that id instead of duplicating, while older servers omit both and clients fall back to local identity and the client clock. Every notice renders; none coalesce. `projectTurnRecords` attaches a notice created while its turn is still running to that turn (`turn.notices`). `components/chat/lib/turns/placeTurnNotices.ts` then places each one by time among the turn's open activity rail rows and response messages, so later output pushes it up; it compares daemon-clock times only (the notice's `createdAt` and the owning assistant message's created time), so placement is per tool round, and a closed rail hands its notices to the response so none hide; notices before the first turn or created after their turn completed stay ungrouped. Snapshots and session details carry no notice list, so hydration never replaces or replays the feed. Open requests (`session.openUrl`, `{ id, url, attributed, createdAt, serverNow }`) change no reducer state beyond the session's sequence cursor, and never create a session row; since the row's own sequence then trails the cursor, loading older messages leaves the cursor alone so a replayed request never opens twice: the session store hands them to `subscribeOpenRequests` listeners, and `components/chat/OpenRequestAlerts.tsx` shows a notice on every device. Nothing opens by itself, so a page nobody expected never loads unseen: a device that can open the request asks first with a notice that stays until answered (Open or Dismiss). `open-request.ts` decides, on the server's clock only, whether the request is fresh enough to show (10 minutes), where it opens, and what the notice says: server-local pages open in the PiChamber browser; other URLs open in the device's own browser. A phone layout has no PiChamber browser, so for server-local pages it shows an informational notice that closes after 15 seconds. Extension notice rows offer the same Open action for URLs in their text. Events marked `draft: true` belong to a draft session (a runtime started for a new-session draft) and never reach this reducer: the session store hands them to `subscribeDraftEvents` (see `plugins/DOCUMENTATION.md`). The client starts one with `createSession({ cwd, draft: true })`, adopts it with `createSession({ ..., draftSessionId })`, and stops it with `discardDraftSession(sessionId)`, which answers `false` for anything that is not a draft.
+- The service facade that wraps every `/api/pi/*` call (`client.ts`). `client-request.ts` sends one request (scope, deadline, one retry for reads, runtime guard), `send-outcome.ts` decides whether a send without an answer arrived, and `resources-cache.ts` is the resource memo. Session detail responses contain a bounded tail page; `getSessionMessages` requests older pages with the response's opaque before-cursor. Native Pi commands are discovered through `/api/pi/commands?directory=...` and execute through Pi's `session.prompt()` resolver, which remains authoritative for extension execution, skill expansion, and prompt-template expansion; PiChamber never implements `$1`/`$@` expansion and never expands skill files itself. Invocation is distinct by kind: `/name` invokes a Pi prompt template or extension command per Pi resolution (extension wins on collision), `/skill:name` invokes a Pi skill (bare `/name` never invokes a skill), and `#name` expands a PiChamber snippet literally. Supported PiChamber system commands (`undo`, `redo`, `timeline`, `compact`) intercept before Pi; TUI-only names (`reload`, `model`, `settings`, `init`) are never advertised. `stores/useCommandCatalogStore.ts` owns executable identity (`invocationName`), with `/review` vs `/skill:review` as different commands, prompt/extension `/review` colliding with the extension winning, and identical `/review` rows never rendered twice. Catalogs are scoped by runtime, effective directory, and revision; runtime switches clear, directory switches never show another directory's rows, failures preserve the same scope's last known catalog, and prompt create/update/rename/delete, extension reload, and skill reload invalidate. `GET /api/pi/resources` is additionally memoized in `resources-cache.ts`: one shared in-flight request plus a 5 s settled result per runtime + directory scope, so the sequential prompt-store and skill-store loads on startup cost one GET. Failures never populate the memo, every successful resource mutation (`updateResource`, prompt create/update/delete) clears the memo for its runtime and orphans older in-flight completions so stale data cannot overwrite fresh post-mutation results, every return is an independent `structuredClone` so callers never share mutable state, and explicit reload paths pass `scope.reload` (or call `invalidateResourcesCache`) to bypass the settled memo. `GET /api/pi/commands` is fetched once per scope for all `useCommandCatalog` mounts and kept for 30 s. `invalidateCommandCatalog` makes the mounted readers ask again while the shown list stays, and an answer it overtook is dropped. Pi-owned prompt templates are mutated only through `resources.prompts.create/update/delete` with an explicit effective directory and opaque resource IDs — never delete-followed-by-create from the browser. Prompt update accepts name, description, and content, preserves unknown frontmatter (for example `argument-hint`), validates the destination name and scope, rejects collisions, writes atomically, removes the source only after the destination succeeds, rolls back the destination when source removal fails, enforces project trust, preserves existing files on failure, refreshes affected idle Pi sessions in place, defers busy-session activation until a safe lifecycle edge, and returns sanitized projections without filesystem paths. Prompt mutations never dispose session runtimes. Pi trust changes, provider model catalogs, and non-prompt resource edits commit to disk without interrupting an active turn. Their mutation responses carry `deferred: true` when resident runtime recreation waits for an idle edge, and new sessions use the saved values immediately. Pi default model and thinking settings already target new sessions. PiChamber-owned snippets use `/api/pi/snippets`, remain scoped by runtime and effective directory, support rename and global/project moves by opaque ID, and perform literal `#name` expansion without Pi prompt-template arguments. All runtimes (web, Electron, hosted-mobile, Capacitor) use the connected server's storage via `runtimeFetch`/`piClient`; caches are keyed by runtime and effective directory, cleared on runtime switch, and failed fetches preserve the prior same-directory snapshot instead of masquerading as empty success.
+- The event reducer (`event-reducer.ts` picks the handler, `reducers/` holds them: `streamReducers.ts` messages, `bashReducers.ts`, `extensionReducers.ts`, `customSurfaceReducers.ts`, `liveState.ts` for what snapshots and details both carry, `sessionProjection.ts` for hydration and `projectSession`). `projectSession` is incremental: pass the previous session and projection so unchanged historical messages and parts keep their object identity, and a no-op live-tail remap returns the previous projection object. Ordered message lists are cached on the reducer `messages` Map; projected parts are cached on reducer part identity. `parts` is a copy-on-write map (`CowMap`): token/tool deltas `fork()` a snapshot-private overlay instead of cloning every historical part, and flatten after a bounded depth. Each applied event records `lastMutatedMessageId` / `lastMutationKind` so live-tail freeze can skip an O(session) part walk. `session.deleted` is an authoritative tombstone: it deletes the resident row while advancing the per-session cursor so stale live events cannot resurrect it and duplicates stay idempotent. Extension events append extension-role transcript items, maintain live status/widget maps, the composer controls map (`extensionControls`, keyed by id; `extension.control` sets or removes one, and a snapshot or detail list replaces the set while a missing field keeps it), the extension panels map (`extensionPanels`, keyed by id, the same rules with `extension.panel` and `extensionPanels`; each panel's blocks are parsed once on arrival by `extension-blocks.ts`, which also reads tool views from `details.pichamber`; an event with `keepBody: true` carries the header only and keeps the blocks, or page and data, the client has, same reference, so readers of the body do not re-render; an event with `keepHtml: true` carries new `data` only and keeps the page, and is dropped when this client has no page for it, until the next snapshot; a panel or tool view with `html` draws that page instead of blocks), and the blocking-dialog queue, and keep bounded notice/error feeds. The selected session's footer statuses render as a single horizontal, touch-scrollable strip rather than wrapping into stacked rows. Standard Pi RPC editor updates replace only the owning visible session's composer; background-session events stay resident until that session is selected. Session-scoped extension titles flow through the shared window-title owner on web, desktop, mini-chat, hosted mobile, and Capacitor. Extension catalog invalidations refresh provider/resource data without clearing the previous authoritative snapshot on failure, while command autocomplete keys its refetch to a low-frequency per-session revision. `extension.dialog.dismiss` removes answered, timed-out, aborted, or disposed requests on every client; authoritative `getSession` hydration and stream snapshots restore extension statuses, composer controls, widgets, dialogs, panels, apps, and titles through the same sequence watermark instead of preserving requests the daemon omitted or skipping one-time startup state. `dismissExtensionDialog` removes a successfully answered request locally without touching sequence bookkeeping. Extension notifications (`extension.notify`) are live-only inline chat rows (`{ id, message, level, createdAt }`, bounded to the newest 50 per session): each live notice renders as its own transcript row where it arrived (see the notice overlay in `components/chat/lib/turns/applyExtensionNoticeOverlay.ts`), so multi-line command output stays readable. Newer daemons attach a stable server `id` (unique per daemon lifetime) and a daemon-clock `createdAt`; a replay after resync dedupes on that id instead of duplicating, while older servers omit both and clients fall back to local identity and the client clock. Every notice renders; none coalesce. `projectTurnRecords` attaches a notice created while its turn is still running to that turn (`turn.notices`). `components/chat/lib/turns/placeTurnNotices.ts` then places each one by time among the turn's open activity rail rows and response messages, so later output pushes it up; it compares daemon-clock times only (the notice's `createdAt` and the owning assistant message's created time), so placement is per tool round, and a closed rail hands its notices to the response so none hide; notices before the first turn or created after their turn completed stay ungrouped. Snapshots and session details carry no notice list, so hydration never replaces or replays the feed. Open requests (`session.openUrl`, `{ id, url, attributed, createdAt, serverNow }`) change no reducer state beyond the session's sequence cursor, and never create a session row; since the row's own sequence then trails the cursor, loading older messages leaves the cursor alone so a replayed request never opens twice: the session store hands them to `subscribeOpenRequests` listeners, and `components/chat/OpenRequestAlerts.tsx` shows a notice on every device. Nothing opens by itself, so a page nobody expected never loads unseen: a device that can open the request asks first with a notice that stays until answered (Open or Dismiss). `open-request.ts` decides, on the server's clock only, whether the request is fresh enough to show (10 minutes), where it opens, and what the notice says: server-local pages open in the PiChamber browser; other URLs open in the device's own browser. A phone layout has no PiChamber browser, so for server-local pages it shows an informational notice that closes after 15 seconds. Extension notice rows offer the same Open action for URLs in their text. Events marked `draft: true` belong to a draft session (a runtime started for a new-session draft) and never reach this reducer: the session store hands them to `subscribeDraftEvents` (see `plugins/DOCUMENTATION.md`). The client starts one with `createSession({ cwd, draft: true })`, adopts it with `createSession({ ..., draftSessionId })`, and stops it with `discardDraftSession(sessionId)`, which answers `false` for anything that is not a draft.
 - `ctx.ui.custom()` surfaces (`reducers/customSurfaceReducers.ts`, `terminal-keys.ts`). `extension.custom` upserts a surface's metadata and keeps its frame; `extension.custom.frame` applies a full frame or a patch only when the patch's `base` is the version held, and otherwise marks the surface `stale` so the UI asks for a refresh instead of drawing a wrong frame; frames for unknown surfaces or old versions are ignored; `extension.custom.dismiss` removes the surface. `revealed` in the metadata is the daemon's word that the user's Show overrides an overlay's size rule; the UI never sets it locally, it asks with the `reveal` action and draws what comes back. Frames are live-only on the server, so the snapshot and session detail are the authority: a snapshot replaces the list and one without `extensionSurfaces` clears it. `dropExtensionSurface` removes a surface the server answered `EXTENSION_SURFACE_NOT_OPEN` for, without touching sequence bookkeeping. `encodeTerminalKey` turns key events into the legacy xterm sequences pi-tui parses; `bracketedPaste` wraps pasted text; `encodeMouseReport` writes SGR mouse reports (one-based cells, button, modifier, motion and wheel bits); `textEditInput` turns a phone keyboard's in-place edit into Backspaces and new text. The components live in `components/chat/extension/custom/`.
 - The bootstrap owner (`bootstrap.ts`).
 - The reconnect owner (`reconnect.ts`).
@@ -21,7 +20,7 @@ This directory owns the Pi-native runtime boundary. It defines:
 - The configured-provider helper for selection catalogs (`configured-providers.ts`).
 - Hidden-model selection filtering (`hidden-models.ts`).
 - Session default helpers (`session-defaults.ts`) and Pi thinking-level rules (`thinking.ts`).
-- Composer thinking override (`apply-composer-thinking.ts`). Picker changes stay local; `routeMessage` commits them on send.
+- Composer model and thinking picks live in `useConfigStore` and stay local; `routeMessage` commits them on send. `components/chat/controls/useComposerModel.ts` keeps them in step with the open chat.
 
 The module uses native `Response` parsing through `runtimeFetch` so callers
 can distinguish failure from a successful empty result. `MainLayout` is the
@@ -29,13 +28,11 @@ mounted owner for web, desktop, mini-chat, and mobile chrome. Session truth
 lives in `PiSessionStore` via `PiSessionProvider`; chat leaves consume
 `pi-to-renderable` adapters and local render contracts.
 
-Capacitor's native HTTP fetch adapter buffers long responses, so direct native
+Capacitor's native HTTP fetch adapter buffers long responses, so native
 mobile clients use URL-authenticated `EventSource` for `/api/pi/events`.
 WKWebView can preserve a dead `EventSource` across suspension without firing an
 error, so the native system-resume signal replaces that connection and resumes
-from its last accepted sequence. Relay-backed mobile clients continue through
-`runtimeFetch` and the encrypted tunnel, where browser `EventSource` cannot
-address the virtual endpoint.
+from its last accepted sequence.
 
 ## Public types vs. private runtime
 
@@ -46,16 +43,11 @@ must never import the private daemon shapes.
 ## Failure semantics
 
 Every fetch helper that can mutate, replace, or clear state throws on
-failure. The bootstrap and reconnect owners record failures into a list of
-phase-tagged errors rather than swallowing them; the caller decides whether
-to retry or surface a toast.
+failure. The bootstrap and reconnect owners reject with the `PiRequestError`
+and leave no stream behind; the caller decides whether to retry or show it.
 
-A failed runtime probe is `unavailable`, not an empty session list. The
-sidebar must show the unavailable banner until the daemon reports `ready`
-again; the bootstrap owner returns `phase: 'failed'` only when the probe
-fails, and `phase: 'unavailable'` would have been a misnomer — the probe
-path returns `phase: 'failed'` with an explicit `errors[]` entry so the
-caller can render the correct message.
+A failed runtime probe is not an empty session list: the sidebar must show
+the unavailable banner until the daemon reports `ready` again.
 
 A sandboxed project whose sandbox cannot start fails its Pi requests with
 HTTP 503 `SANDBOX_UNAVAILABLE`. `PiRequestError.reason` carries the server's
@@ -68,8 +60,7 @@ project's `stream`, no `streamEpoch`, `lastSequence: -1`, an idle lifecycle,
 and no live or input state. Sending to that session still fails with
 `SANDBOX_UNAVAILABLE`, which is a definite rejection (the send never ran):
 it stays a `PiRequestError` and is not turned into `PiSendUnconfirmedError`.
-On reconnect the open session's read-only answer is accepted as
-`readOnlyDetail`: the transcript is committed without moving the main cursor,
+On reconnect the open session's read-only answer is accepted: the transcript is committed without moving the main cursor,
 and only when no project stream owns the session. `PiSendUnconfirmedError.reason`
 carries the server's reason code when the original failure had one.
 
@@ -141,10 +132,10 @@ engine-reported equivalents). The daemon derives one summary per session —
 `'input'` or `'approval'`, and `since` the epoch ms of the oldest open
 request — and publishes a `session.input` event (`{ pending, serverNow? }`,
 `null` when authoritatively nothing is pending, `serverNow` the server ms
-clock at publish for skew-corrected alert age math) whenever it changes. `protocol.ts`
-owns `PiPendingInputKind`, `PiPendingInputSummary`, `PiSessionInputState`
-(`{ pending }`, carried by snapshots and details), `PiSessionListInputState`
-(`{ pending, sequence }`, sampled with the same daemon sequence as `live`
+clock at publish for skew-corrected alert age math) whenever it changes. `protocol/sessions.ts`
+owns `PiPendingInputSummary` and `PiSessionInputState`
+(`{ pending }`, carried by snapshots and details; list rows add the
+`sequence`, sampled with the same daemon sequence as `live`
 on list rows), the `session.input` event in the event union and
 `PI_EVENT_KINDS`, and `PiPendingInputListResponse` for
 `GET /api/pi/sessions/pending-input` (every pending session across all
@@ -184,9 +175,8 @@ in-flight turn into
 `getSession` while `isStreaming` is true (live `session.messages` plus running
 tools, plus `lifecycle: 'busy'`). Running tool parts carry their server start
 stamp through the same detail, and tool events include a `serverNow` sample so
-clients normalize elapsed time before rendering it. First-attach bootstrap keeps the detail's
-`runStartedAt`/`serverNow` beside the reducer result so the store can adopt the
-authoritative turn origin before the working UI mounts. `hydrateSessionFromDetail` restores
+clients normalize elapsed time before rendering it. The store adopts the detail's
+`runStartedAt`/`serverNow` as the authoritative turn origin before the working UI mounts. `hydrateSessionFromDetail` restores
 `streamingMessages` and part streaming flags from that payload so a restarted
 chat shows the working/tooling state immediately. When resumed events use the
 daemon's synthetic live id for an assistant already hydrated under its Pi entry
@@ -205,8 +195,8 @@ there would skip every other session's events from the disconnect gap (a
 background turn that ended while the app was suspended would stay busy); the
 reducer drops the selected session's replayed events at or below its snapshot.
 If the health-verified epoch changed (daemon restart), the old cursor belongs
-to a retired sequence space and the snapshot baseline is used verbatim
-(`epochChanged`); a blind max across epochs would let a new daemon whose
+to a retired sequence space and the snapshot baseline is used verbatim;
+a blind max across epochs would let a new daemon whose
 sequence overtook the old cursor skip the head of the new sequence space. A snapshot published because the requested cursor could not be replayed
 (replay miss, restart, or retired-epoch cursor) is stamped `resync: true` to
 mark it as a recovery baseline rather than a routine attach. A session detail
@@ -219,10 +209,12 @@ session from `getSession` so missed tool/text updates are not stuck until a
 manual refresh. Narrowing that stream would
 lose events after the next resident session switch. Pi's delta
 `contentIndex` is a stable content-block identity and may repeat for every
-chunk in that block; reducers apply those chunks with `applyAssistantTextDelta`
-(incremental suffix, cumulative snapshot, or bounded overlapping tail) and
-use event sequence for deduplication. Cadence folding uses the same merge so
-a frame of cumulative chunks cannot concatenate into stuttering markdown.
+chunk in that block. Reducers and cadence folding only append; event sequence
+is the deduplication. The daemon keeps that safe: it takes each delta from Pi's
+running message, not from the provider's chunk, so a provider that repeats a
+whole block still adds each character once, and a session read mid-reply leaves
+out text whose delta is still to come. Never guess an overlap from the text
+itself: `10` followed by `00` is `1000`.
 `assistant.message.end` writes the canonical `text`/`thinking` onto the
 rendered parts; message-level fields alone are not what the chat paints. When
 that assistant produced tool calls, the end frame carries `continuing: true`.
@@ -276,15 +268,17 @@ Service requests capture an optional runtime key and re-check it after the
 response has arrived, so a remote-host switch cannot commit an old response
 into the new runtime. Stream generations use the same captured identity; old-
 runtime events and reconnect completions are ignored. The event stream uses
-the shared authenticated URL resolver for WebSocket and SSE URLs, `runtimeFetch`
-for SSE, and `openRuntimeWebSocket` for WS/relay operation. Only one connection
-is active per generation; a failed WS is closed before SSE fallback or
-reconnect begins.
+`runtimeFetch`, or on a native phone the shared authenticated URL resolver and
+an EventSource. Only
+one connection is active per generation.
 
-Sends (`sendPrompt`/`sendSteer`/`sendFollowUp`) are attempted exactly once
-(`retry: false` in `jsonRequest`): transient 503/network retries remain for
-GETs and other calls, but an accepted send whose reply was lost across a
-daemon restart must never auto-retry. Callers label each intent with a stable
+The client retries a transient 503 or a lost connection once for GETs, and
+for the few POSTs that only read (send receipt, extension palette, surface
+refresh) or carry a revision the daemon drops repeats by (editor draft). Every
+other write goes out once and fails visibly, because the server may have done
+the work before its reply was lost: a retried create, fork, or shell command
+would run twice. Sends (`sendPrompt`/`sendSteer`/`sendFollowUp`) follow the
+same rule across a daemon restart. Callers label each intent with a stable
 `PiPromptInput.operationId`; the client captures the active runtime's latest
 health-verified `streamEpoch` at the send boundary, and
 `PiPromptResult.deduplicated` marks same-epoch daemon deduplication.
@@ -305,7 +299,8 @@ guard both runtime key and epoch before and after; no prompt text is logged.
 
 ## Mounted UI ownership
 
-`packages/ui/src/apps/pi-session-store.ts` owns the active connected runtime's
+`packages/ui/src/apps/pi-session-store.ts`, composed of the modules in
+`packages/ui/src/sync/pi-session/`, owns the active connected runtime's
 session cluster: one event stream, `reducer.bySession`, `hydratedSessionIds`,
 the runtime generation guard, and a separate `directory` focus pointer for the
 sidebar list and new-session cwd. Older transcript pages are prepended into the resident reducer session. Concurrent demand for one cursor shares a request; runtime changes, navigation, deletion, and eviction reject stale page completions. A failed page leaves the resident transcript and cursor intact for retry. Reconnect tail hydration preserves already loaded older pages, but a historical page never advances the live event sequence because it does not cover intervening events.
@@ -321,7 +316,7 @@ focus is already in flight.
 ### Topic-bus notify contract
 
 `PiSessionStore.subscribe(listener, topic?)` registers a listener on one of
-five topic keys; `commitEvents` and other writers publish one notification
+five topic keys; `Events.commit` and other writers publish one notification
 per topic they touch so a token delta in session B does not wake session A
 chat transcript selectors.
 
@@ -329,20 +324,18 @@ chat transcript selectors.
 - `catalog` — `state.catalog` identity changed.
 - `dialogs` — runtime-wide pending extension-dialog membership; only dialog open, dismissal, hydrate, and reconnect reconciliation publish it.
 - `chrome` — cluster UI: `connection`, `error`, `directory`,
-  `selectedSessionId`, `sessions[]`, `sessionsListStatus`,
+  `selectedSessionId`, `sessionsListStatus`,
   `focusPending`, `hydratedSessionIds`, `sessionLoadErrorById`.
 - `*` (default) — broadcast every commit, for tests and legacy callers.
 
-`commitEvents` walks the event batch and collects the session ids whose
+`Events.commit` walks the event batch and collects the session ids whose
 reducer record changed; it emits `session:{id}` for each and `catalog`
 iff `nextCatalog !== prevCatalog`. Catalog helpers (`applyLifecycleChange`,
-`applyHydratedChange`, `markDirectoryLoading`, `markDirectoryFailed`,
+`touchRecordUpdatedAt`, `markDirectoryLoading`, `markDirectoryFailed`,
 `applyDirectoryListToCatalog`, etc.) are reference-stable no-ops, so the
-catalog gate is a tight contract. `commitEvents` never emits `chrome` on
-the token path. Every other writer that mutates the catalog must capture
-`catalogChanged` **before** assigning `state.catalog`; the catalog gate
-is `nextCatalog !== this.state.catalog`, and after the assignment the
-two are always equal.
+catalog gate is a tight contract. `Events.commit` never emits `chrome` on
+the token path. Every other writer goes through `SessionStoreCore.commit`,
+which compares the catalog before it assigns the state.
 
 Reset / dispose / runtime wipe broadcast the empty state to every topic
 bucket so mounted UI sees the reset before the listener sets are torn
@@ -350,14 +343,14 @@ down; `dispose` may clear listener sets after the final broadcast.
 
 ### Folder switch loading contract
 
-A folder click cannot flash `ChatEmptyState` or an auto-open blank chat.
+A folder click cannot flash an auto-open blank chat.
 The chat surface already shows the existing PiChamber logo loader when its
 selected id is not yet in `hydratedSessionIds`; `focusPending` extends that
 loader preconditions to a folder switch without a known id, and
 `sessionsListStatus` lets the chat distinguish loading / ready / failed.
 `focusPending` is set the moment a folder click swaps the pointer and clears
 only when the selected id becomes hydrated, the focus resolves to an
-authoritative empty `sessions[]`, or the focus fails outright. An authoritatively
+authoritative empty list, or the focus fails outright. An authoritatively
 missing session (`INVALID_SESSION` on hydrate or preferred-id lookup) commits
 normal deletion cleanup and navigates away to the next active session (or clears
 when none remains) instead of retaining an error page; other load errors
@@ -366,7 +359,7 @@ so the chat shows "Session could not be loaded" instead of spinning. A missing
 deep-linked session that fails for another reason is a per-session load error in
 `sessionLoadErrorById`, not `connection: 'error'` and not an infinite
 PiChamber logo. The chat's existing "Session could not be loaded" block
-covers that id; other chats on the cluster keep working. `ensureSessionRenderable`
+covers that id; other chats on the cluster keep working. `select()`
 must hydrate when the UI id is already selected but not in `hydratedSessionIds`
 — a no-op there left stale deep links spinning after `select()` during
 `connection: 'loading'` set the pointer without fetching.
@@ -388,12 +381,12 @@ or 5xx/408/429 before the focus slice flips to
 the previous folder's transcripts, and the focused `directory` intact; the
 chat's existing "Session could not be loaded" block exposes **Try again**,
 which re-runs `focusProject`. A successful empty list is the distinct
-`'ready'` case with `sessions: []` and no error, so an empty new project can
+`'ready'` case with no rows and no error, so an empty new project can
 auto-open its draft without flashing a failure banner.
 
 ### First-attach race
 
-`hasClusterAttached()` is `stream !== null || connection === 'ready'`. Once
+`Connection.isUsable()` is `connection !== 'error' && (stream !== null || connection === 'ready')`. Once
 the cluster enters the `'ready'` window — after the list resolves and
 during the SSE-plug window — a project click routes through `focusProject`,
 not `start` / `open`. Folder changes during that window do not bump
@@ -405,8 +398,8 @@ surfaces use that flag to gate the loader.
 ### LRU eviction
 
 Idle transcripts are evicted by a deferred microtask scan after both
-`commitHydratedSession` and `commitEvents`. The scan walks resident
-sessions by `lastAccessById` (a per-process monotonic clock) in ascending
+detail and event commits. The scan walks resident
+sessions by last access (a counter in `SessionTracks`) in ascending
 order and drops the longest-idle until the cluster is at
 `PI_TRANSCRIPT_EVICTION_SOFT_CAP` (default 16). Selected, busy/retry, and
 pending-prompt sessions are protected, as are sessions whose catalog row
@@ -540,4 +533,4 @@ a new selection or an external command changes it.
 Composer attachments are uploaded before prompt dispatch and the returned opaque identifiers are forwarded with that captured send. Because Pi's live user start can precede the branch-readable transcript entry, that start also carries bounded filename and MIME metadata as `file` parts. The reducer renders those parts immediately and later hydration replaces them with the authoritative persisted projection. Attachment uploads return opaque identifiers; their temporary paths cross only
 the private daemon IPC and are redacted from public transcript/event output.
 The browser never receives a path, endpoint, credential, or daemon identity.
-Sessions owned by a non-Pi session engine carry an optional `PiSession.engine` id (absent for built-in Pi sessions); the daemon stamps it and the routes pass it through only for valid engine ids. `PiSessionCreateInput.engine` selects the target (`'pi'` forces Pi). `PiSessionListResponse.incompleteEngines` names engines whose listing failed for the requested directory: such a listing is partial and must not be treated as authoritative for those engines' rows (in particular, never as proof of deletion). Engine commands the owning engine does not implement surface as `ENGINE_UNSUPPORTED_OPERATION` (HTTP 409). Engine discovery uses `PiEngineInfo` (`id`, `label`, sorted `commands`) via `PiEngineListResponse` from `GET /api/pi/engines` through `piClient.listEngines()`, following the `listProviders` pattern over `runtimeFetch`. No UI behavior changes on these fields yet.
+Sessions owned by a non-Pi session engine carry an optional `PiSession.engine` id (absent for built-in Pi sessions); the daemon stamps it and the routes pass it through only for valid engine ids. `PiSessionCreateInput.engine` selects the target (`'pi'` forces Pi). `PiSessionListResponse.incompleteEngines` names engines whose listing failed for the requested directory: such a listing is partial and must not be treated as authoritative for those engines' rows (in particular, never as proof of deletion). Engine commands the owning engine does not implement surface as `ENGINE_UNSUPPORTED_OPERATION` (HTTP 409). Engine discovery reads `PiEngineListResponse` (`id`, `label`, sorted `commands` per engine) from `GET /api/pi/engines` through `piClient.listEngines()`, following the `listProviders` pattern over `runtimeFetch`. No UI behavior changes on these fields yet.

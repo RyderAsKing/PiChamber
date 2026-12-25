@@ -1,702 +1,423 @@
-import { Readable } from 'node:stream';
+import http from 'node:http';
+import vm from 'node:vm';
 
-import { responseInterceptor as realResponseInterceptor } from 'http-proxy-middleware';
-import { describe, expect, it } from 'vitest';
+import express from 'express';
+import { describe, expect, it, vi } from 'vitest';
 
-import {
-  applyPreviewPassthroughRequestHeaders,
-  applyPreviewPassthroughResponseHeaders,
-  classifyPreviewNavigation,
-  classifyPreviewResourceError,
-  createPreviewProxyRuntime,
-  normalizeProxyTargetUrl,
-  PREVIEW_TARGET_ERROR_HEADER,
-  rewritePreviewBody,
-  rewritePreviewCspHeader,
-  rewritePreviewRedirectLocation,
-  rewritePreviewRequestOriginHeaders,
-} from './proxy-runtime.js';
+import { afterTest } from '../http.test-kit.js';
+import { createRequestSecurityRuntime } from '../security/request-security.js';
+import { createPreviewProxyRuntime } from './proxy-runtime.js';
 
-const createResponse = () => {
-  const headers = new Map();
-  return {
-    body: null,
-    statusCode: 200,
-    headers,
-    setHeader(name, value) {
-      headers.set(name.toLowerCase(), value);
-    },
-    removeHeader(name) {
-      headers.delete(name.toLowerCase());
-    },
-    status(code) {
-      this.statusCode = code;
-      return this;
-    },
-    json(body) {
-      this.body = body;
-      return body;
-    },
-  };
+// The real proxy between a real PiChamber-like server and a small dev server.
+
+const listen = async (server) => {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  afterTest(() => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
+  }));
+  return `http://127.0.0.1:${server.address().port}`;
 };
 
-const createAttachedPreviewRuntime = ({
-  isRequestOriginAllowed = async () => true,
-  responseInterceptor = (handler) => handler,
-} = {}) => {
-  let proxyOptions;
-  const postRoutes = new Map();
-  const useRoutes = new Map();
-  let randomByte = 0;
-  const runtime = createPreviewProxyRuntime({
-    crypto: {
-      randomBytes(size) {
-        randomByte += 1;
-        return Buffer.alloc(size, randomByte);
-      },
-      timingSafeEqual(a, b) {
-        return Buffer.compare(a, b) === 0;
-      },
-    },
-    URL,
-    createProxyMiddleware(options) {
-      proxyOptions = options;
-      const middleware = () => {};
-      middleware.upgrade = () => {};
-      return middleware;
-    },
-    responseInterceptor,
+const send = (url, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+  const { hostname, port, pathname, search } = new URL(url);
+  // Not fetch: it would follow redirects and refuse to set Origin and Cookie.
+  const req = http.request({ hostname, port, path: pathname + search, method, headers });
+  req.on('response', (res) => {
+    let text = '';
+    res.setEncoding('utf8').on('data', (chunk) => { text += chunk; }).on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
   });
-  const app = {
-    post(path, ...handlers) {
-      postRoutes.set(path, handlers);
-    },
-    use(path, ...handlers) {
-      useRoutes.set(path, handlers);
-    },
-  };
-  runtime.attach(app, {
-    server: { on() {} },
-    express: { json: () => (_req, _res, next) => next() },
-    uiAuthController: null,
-    isRequestOriginAllowed,
-    isCrossSiteRequest: async () => false,
-    rejectWebSocketUpgrade() {},
-  });
-
-  return { postRoutes, proxyOptions: () => proxyOptions, useRoutes };
-};
-
-const rewrite = (bodyText, kind) => rewritePreviewBody({
-  bodyText,
-  kind,
-  proxyBasePath: '/api/preview/proxy/abc123',
-  targetOrigin: 'http://127.0.0.1:3000',
+  req.on('upgrade', (res, socket) => { socket.destroy(); resolve({ status: res.statusCode }); });
+  req.on('error', reject);
+  req.end(body);
 });
 
-describe('preview target failure signaling', () => {
-  it('marks missing and expired targets instead of relying on the HTTP status alone', () => {
-    const { useRoutes } = createAttachedPreviewRuntime();
-    const [guard] = useRoutes.get('/api/preview/proxy');
-    for (const [originalUrl, code, error] of [
-      ['/api/preview/proxy/', 'missing', 'Preview target not found'],
-      [`/api/preview/proxy/${'a'.repeat(32)}/`, 'expired', 'Preview target expired'],
-    ]) {
-      const response = createResponse();
-      guard({ originalUrl, headers: {} }, response, () => {});
-      expect(response.statusCode).toBe(404);
-      expect(response.headers.get(PREVIEW_TARGET_ERROR_HEADER)).toBe(code);
-      expect(response.body).toEqual({ error });
+const setup = async ({ auth } = {}) => {
+  // What the dev server was asked, and what it answers per path.
+  const seen = [];
+  const answers = {};
+  const devServer = http.createServer((req, res) => {
+    seen.push({ url: req.url, headers: req.headers });
+    const { status = 200, type = 'text/html', headers = {}, body = '' } = answers[new URL(req.url, 'http://x').pathname] ?? {};
+    res.writeHead(status, { 'content-type': type, ...headers }).end(body);
+  });
+  devServer.on('upgrade', (req, socket) => {
+    seen.push({ url: req.url, headers: req.headers });
+    socket.end('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+  });
+  const devOrigin = await listen(devServer);
+
+  const app = express();
+  const server = http.createServer(app);
+  const origin = await listen(server);
+  createPreviewProxyRuntime({ app, server, express, uiAuthController: auth ?? null, security: createRequestSecurityRuntime() });
+  const register = async (body, headers = {}) => {
+    const answer = await send(`${origin}/api/preview/targets`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    return { ...answer, ...JSON.parse(answer.text) };
+  };
+  const open = async () => {
+    const target = await register({ url: `${devOrigin}/` });
+    const base = target.proxyBasePath;
+    const token = `oc_preview_token=${target.previewToken}`;
+    return {
+      ...target, base, token,
+      get: (path, headers, query = '') => send(`${origin}${base}${path}${path.includes('?') ? '&' : '?'}${token}${query}`, { headers }),
+    };
+  };
+  return { seen, answers, devOrigin, devPort: new URL(devOrigin).port, origin, register, open };
+};
+
+const upgrade = { connection: 'Upgrade', upgrade: 'websocket' };
+
+describe('a preview target', () => {
+  it.each([
+    ['https://docs.example.com/security/', true, 200],
+    ['http://[fec0::1]/', true, 200],
+    ['https://example.com/', false, 400],
+    ['http://127.0.0.1/', true, 400],
+    ['http://localhost/', true, 400],
+    ['http://2130706433/', true, 400],
+    ['http://169.254.169.254/latest/meta-data/', true, 400],
+    ['http://[::ffff:127.0.0.1]/', true, 400],
+    ['ftp://localhost/', false, 400],
+    ['not a url', false, 400],
+    ['', false, 400],
+  ])('%s with external pages allowed: %s answers %i', async (url, allowExternal, status) => {
+    const { register } = await setup();
+    expect((await register({ url, allowExternal })).status).toBe(status);
+  });
+
+  it('needs a signed-in request from an allowed origin when PiChamber has a password', async () => {
+    let session = null;
+    const { register, origin } = await setup({ auth: { enabled: true, ensureSessionToken: async () => session } });
+    const target = { url: 'http://localhost:3000' };
+    expect((await register(target, { origin })).status).toBe(401);
+    session = 'signed-in';
+    expect((await register(target, { origin: 'https://evil.example' })).status).toBe(403);
+    expect((await register(target, { origin })).status).toBe(200);
+  });
+
+  it('opens with its token, in the address or its own cookie, until it expires', async () => {
+    const { open, origin } = await setup();
+    const { base, headers, get } = await open();
+    const blocked = async (path, cookie) => {
+      const answer = await send(`${origin}${path}`, { headers: cookie ? { cookie } : {} });
+      return [answer.status, answer.headers['x-pichamber-preview-target-error']];
+    };
+    expect(await blocked(`${base}/`)).toEqual([403, 'invalid-token']);
+    expect(await blocked(`${base}/?oc_preview_token=${'0'.repeat(32)}`)).toEqual([403, 'invalid-token']);
+    expect(await blocked('/api/preview/proxy/')).toEqual([404, 'missing']);
+    expect(await blocked(`/api/preview/proxy/${'a'.repeat(32)}/`)).toEqual([404, 'expired']);
+
+    const [cookie] = headers['set-cookie'];
+    expect(cookie).toContain(`Path=${base}; Max-Age=1800; HttpOnly; SameSite=Lax`);
+    expect(await blocked(`${base}/`, `other=1; ${cookie.split(';')[0]}`)).toEqual([200, undefined]);
+
+    const realNow = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(realNow + 31 * 60 * 1000);
+    afterTest(() => vi.restoreAllMocks());
+    expect((await get('/')).headers['x-pichamber-preview-target-error']).toBe('expired');
+  });
+});
+
+describe('the dev server', () => {
+  it('sees its own address, and none of PiChamber\'s tokens or credentials', async () => {
+    const { open, origin, devOrigin, seen } = await setup();
+    const { base, token, get } = await open();
+    const headers = {
+      origin,
+      referer: `${origin}${base}//other.example/x?x=1&${token}&oc_url_token=u&ocPreview=2`,
+      cookie: 'pichamber_session=secret',
+      authorization: 'Bearer secret',
+      'x-pichamber-ui-session': 'secret',
+      'x-inertia': 'true',
+      'x-inertia-version': 'v1',
+    };
+    const extra = '&oc_url_token=u&oc_client_token=c&ocPreview=2';
+    expect((await get('/feedback?q=a+b', headers, extra)).status).toBe(200);
+    expect((await get('/socket?room=1', { ...headers, ...upgrade }, extra)).status).toBe(101);
+
+    // Broken percent-encoding is the dev server's to judge.
+    expect((await get('/bad?%zz=%', headers, extra)).status).toBe(200);
+
+    // What a page names with a relative address has the token in its cookie only.
+    expect((await send(`${origin}${base}/app.js`, { headers: { ...headers, cookie: token } })).status).toBe(200);
+
+    expect(seen.map(({ url }) => url)).toEqual(['/feedback?q=a+b', '/socket?room=1', '/bad?%zz=%', '/app.js']);
+    for (const request of seen) {
+      expect(request.headers).toMatchObject({ origin: devOrigin, referer: `${devOrigin}//other.example/x?x=1`, 'x-inertia': 'true', 'x-inertia-version': 'v1' });
+      expect(JSON.stringify(request)).not.toMatch(/secret|oc_/);
     }
   });
 
-  it('marks invalid target tokens and accepts a registered target token', async () => {
-    const { postRoutes, useRoutes } = createAttachedPreviewRuntime();
-    const [, registerTarget] = postRoutes.get('/api/preview/targets');
-    const [guard] = useRoutes.get('/api/preview/proxy');
-    const registrationResponse = createResponse();
-    await registerTarget({ body: { url: 'http://127.0.0.1:4323/' }, secure: false }, registrationResponse);
-
-    const { id, previewToken } = registrationResponse.body;
-    const invalidResponse = createResponse();
-    guard({ originalUrl: `/api/preview/proxy/${id}/`, headers: {} }, invalidResponse, () => {});
-    expect(invalidResponse.statusCode).toBe(403);
-    expect(invalidResponse.headers.get(PREVIEW_TARGET_ERROR_HEADER)).toBe('invalid-token');
-
-    const validResponse = createResponse();
-    let continued = false;
-    guard({
-      originalUrl: `/api/preview/proxy/${id}/?oc_preview_token=${previewToken}`,
-      headers: {},
-    }, validResponse, () => {
-      continued = true;
-    });
-    expect(continued).toBe(true);
-    expect(validResponse.headers.has(PREVIEW_TARGET_ERROR_HEADER)).toBe(false);
+  it('is told when another site calls it, and never sees a PiChamber page outside the preview', async () => {
+    const { open, origin, seen } = await setup();
+    const { base, get } = await open();
+    const foreign = { origin: 'https://evil.example', referer: 'https://evil.example/x' };
+    await get('/', foreign);
+    await get('/', { referer: `${origin}/api/preview/proxy/other/` });
+    expect(seen[0].headers).toMatchObject(foreign);
+    expect(seen[1].headers.referer).toBeUndefined();
+    // Another site cannot open a WebSocket at all.
+    expect((await get('/', { ...foreign, ...upgrade })).status).toBe(403);
+    // Nor can anyone without this preview's token, or at an address nobody serves.
+    expect((await send(`${origin}${base}/`, { headers: { origin, ...upgrade } })).status).toBe(403);
+    expect((await send(`${origin}/api/no-such-socket`, { headers: { origin, ...upgrade } })).status).toBe(404);
+    expect(seen).toHaveLength(2);
   });
 
-  it('removes the reserved target-error marker from upstream responses', async () => {
-    const { postRoutes, proxyOptions, useRoutes } = createAttachedPreviewRuntime();
-    const [, registerTarget] = postRoutes.get('/api/preview/targets');
-    const registrationResponse = createResponse();
-    await registerTarget({ body: { url: 'http://127.0.0.1:4323/' }, secure: false }, registrationResponse);
-    const { id, previewToken } = registrationResponse.body;
-    const request = {
-      originalUrl: `/api/preview/proxy/${id}/missing?oc_preview_token=${previewToken}`,
-      headers: {},
+  it('that cannot be reached is a 502', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    afterTest(() => vi.restoreAllMocks());
+    const { origin, register } = await setup();
+    const { proxyBasePath, previewToken } = await register({ url: 'http://127.0.0.1:1/' });
+    expect((await send(`${origin}${proxyBasePath}/?oc_preview_token=${previewToken}`)).status).toBe(502);
+  });
+});
+
+describe('a proxied answer', () => {
+  it.each([
+    ['html', 'text/html', '<img src="/logo.png">', '<img src="{/logo.png}">'],
+    ['html', 'text/html', '<a href="http://localhost:{port}/docs?x=1&oc_client_token=old">', '<a href="{/docs?x=1}">'],
+    ['html', 'text/html', '<a href="https://example.com/"><a href="//cdn.example/x">', '<a href="https://example.com/"><a href="//cdn.example/x">'],
+    ['html', 'text/html', '<img srcset="/a.png 1x, /b.png 2x">', '<img srcset="{/a.png} 1x, {/b.png} 2x">'],
+    ['html', 'text/html', '<script type=module>import x from "/m.js"; const u = "/api";</script>', '<script type=module>import x from "{/m.js}"; const u = "/api";</script>'],
+    ['html', 'text/html', '<script type="text/javascript">import "/plain.js";</script>', '<script type="text/javascript">import "/plain.js";</script>'],
+    ['html', 'text/html', '<meta http-equiv="Content-Security-Policy" content="x"><p>', '<p>'],
+    ['css', 'text/css', '@import "/t.css"; a { background: url(/h.png) } b::after { content: "/no" }', '@import "{/t.css}"; a { background: url({/h.png}) } b::after { content: "/no" }'],
+    ['js', 'text/javascript', 'import "/e.js"; import y from "/m.js"; import("/d.js"); fetch("/api")', 'import "{/e.js}"; import y from "{/m.js}"; import("{/d.js}"); fetch("/api")'],
+    ['json', 'application/json', '{"import":"/m.js"}', '{"import":"/m.js"}'],
+  ])('loads what a %s answer names through the proxy (%#)', async (_kind, type, body, expected) => {
+    const { open, answers, devPort } = await setup();
+    const { base, token, get } = await open();
+    answers['/page'] = { type, body: body.replace('{port}', devPort) };
+    const { text } = await get('/page', {}, '&oc_url_token=u');
+    const through = expected.replace(/\{(\/[^}]*)\}/g, (_match, path) => `${base}${path}${path.includes('?') ? '&' : '?'}${token}&oc_url_token=u`);
+    expect(text.endsWith(through) || text.startsWith(through), text.slice(0, 300)).toBe(true);
+  });
+
+  it.each([
+    ["script-src 'self'", "script-src 'self' NONCE"],
+    ["script-src 'none'", 'script-src NONCE'],
+    ["script-src-elem 'self'; script-src 'self'", "script-src-elem 'self' NONCE; script-src 'self' NONCE"],
+    ["default-src 'self' https://cdn.example", "default-src 'self' https://cdn.example; script-src 'self' https://cdn.example NONCE"],
+    ["img-src *; frame-ancestors 'none'; require-trusted-types-for 'script'", 'img-src *'],
+    ["frame-ancestors 'none'", undefined],
+  ])('can be framed, with a script nonce, under %s', async (policy, expected) => {
+    const { open, answers } = await setup();
+    const { get } = await open();
+    answers['/'] = { headers: { 'x-frame-options': 'DENY', 'content-security-policy': policy, etag: '"1"' }, body: '<head><title>Hi</title></head>' };
+    const { headers, text } = await get('/');
+    const nonce = /<script nonce="([^"]+)">/.exec(text)[1];
+    expect(headers['content-security-policy']?.replaceAll(`'nonce-${nonce}'`, 'NONCE')).toBe(expected);
+    expect(headers['x-frame-options']).toBeUndefined();
+    expect(headers.etag).toBeUndefined();
+    expect(headers['cache-control']).toContain('no-store');
+    expect(text).toMatch(/^<head><script.*<title>Hi<\/title><\/head>$/s);
+  });
+
+  it.each([
+    ['<!doctype html><html lang="en"><head><script>one()</script></head>', '<!doctype html><html lang="en"><head>|<script>one()</script></head>'],
+    ['<!-- hi -->\n<!doctype html><title>Hi</title><script>one()</script></body>', '<!-- hi -->\n<!doctype html>|<title>Hi</title><script>one()</script></body>'],
+    ['<h1>Hi</h1>', '|<h1>Hi</h1>'],
+  ])('puts its script before the ones of %j', async (body, expected) => {
+    const { open, answers } = await setup();
+    const { get } = await open();
+    answers['/'] = { body };
+    const { text } = await get('/');
+    expect(text.replace(/<script nonce=.*?<\/script>/s, '|')).toBe(expected);
+  });
+
+  it.each([
+    ['a fetch', { 'sec-fetch-dest': 'empty', accept: 'text/html' }, false],
+    // Browsers send no Sec-Fetch-Dest to a plain-HTTP address on the network.
+    ['a fetch over the network', { accept: '*/*' }, false],
+    ['a frame', { 'sec-fetch-dest': 'iframe', accept: '*/*' }, true],
+    ['a frame over the network', { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }, true],
+  ])('answers %s with its script only when that loads a page', async (_case, headers, hasScript) => {
+    const { open, answers } = await setup();
+    const { get } = await open();
+    answers['/row'] = { body: '<li>One</li>' };
+    const { text } = await get('/row', headers);
+    expect(text.endsWith('<li>One</li>')).toBe(true);
+    expect(text.includes('<script')).toBe(hasScript);
+  });
+
+  it('keeps redirects inside the proxy unless they leave the dev server', async () => {
+    const { open, answers, devPort } = await setup();
+    const { base, token, get } = await open();
+    const redirect = async (location) => {
+      answers['/go'] = { status: 302, headers: { location, 'x-inertia': 'true', 'x-pichamber-preview-target-error': 'expired' } };
+      const { headers } = await get('/go');
+      expect(headers['x-inertia']).toBe('true');
+      // Only PiChamber may say a target is gone.
+      expect(headers['x-pichamber-preview-target-error']).toBeUndefined();
+      return headers.location;
     };
-    const response = createResponse();
-    response.setHeader(PREVIEW_TARGET_ERROR_HEADER, 'expired');
+    expect(await redirect(`http://localhost:${devPort}/login?next=%2F#top`)).toBe(`${base}/login?next=%2F&${token}#top`);
+    expect(await redirect('/login')).toBe(`${base}/login?${token}`);
+    expect(await redirect('https://example.com/login')).toBe('https://example.com/login');
+    expect(await redirect('http://localhost:1/other-app')).toBe('http://localhost:1/other-app');
+  });
 
-    await proxyOptions().on.proxyRes(
-      Buffer.from('{"error":"upstream missing"}'),
-      { headers: { 'content-type': 'application/json' } },
-      request,
-      response,
-    );
-
-    expect(response.headers.has(PREVIEW_TARGET_ERROR_HEADER)).toBe(false);
-    const [guard] = useRoutes.get('/api/preview/proxy');
-    let continued = false;
-    guard(request, createResponse(), () => {
-      continued = true;
-    });
-    expect(continued).toBe(true);
+  it('points Vite\'s live reload at the proxy', async () => {
+    const { open, answers } = await setup();
+    const { base, get } = await open();
+    answers['/@vite/client'] = { type: 'text/javascript', body: 'const hmrPort = 24678;\nconst base = "/";\nnew WebSocket(u, "vite-hmr");' };
+    expect((await get('/@vite/client')).text).toBe(`const hmrPort = importMetaUrl.port;\nconst base = "${base}/";\nnew WebSocket(u, "vite-hmr");`);
   });
 });
 
-describe('preview Inertia header passthrough', () => {
-  it('forwards Inertia request headers to the preview target', () => {
-    const forwarded = new Map();
-    const proxyReq = {
-      setHeader: (name, value) => forwarded.set(name, value),
+// The script the proxy adds to each page, run in a page made of plain objects.
+describe('the script inside a previewed page', () => {
+  const page = async () => {
+    const { open, answers, origin, devOrigin } = await setup();
+    const { base, token, get } = await open();
+    answers['/docs'] = { body: '<head></head>' };
+    const scripts = [...(await get('/docs')).text.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(([, code]) => code);
+
+    const posted = [];
+    const requested = [];
+    const listeners = {};
+    const href = `${origin}${base}/docs?${token}`;
+    const parent = { postMessage: (message, to) => posted.push({ ...message, to }) };
+    class Socket { constructor(url) { requested.push(String(url)); } addEventListener() {} }
+    class Xhr { open(_method, url) { requested.push(url); } }
+    const root = { style: {}, dataset: {}, hasAttribute: () => true };
+    const quiet = Object.fromEntries(['log', 'info', 'warn', 'error', 'debug'].map((level) => [level, () => {}]));
+    const document = { referrer: '', title: 'Docs', documentElement: root, querySelector: () => null };
+    const window = {
+      location: Object.assign(new URL(href), { ancestorOrigins: [origin] }),
+      parent,
+      history: { pushState: (_state, _title, url) => requested.push(url), replaceState: (_state, _title, url) => requested.push(url) },
+      fetch: async (url) => { requested.push(url); },
+      WebSocket: Socket, XMLHttpRequest: Xhr, EventSource: Socket,
+      matchMedia: (media) => ({ media, matches: false }),
+      addEventListener: (type, listener) => { (listeners[type] ??= []).push(listener); },
     };
-
-    applyPreviewPassthroughRequestHeaders({
-      headers: {
-        'x-inertia': 'true',
-        'x-inertia-version': 'asset-hash',
-        'x-unrelated': 'ignored',
-      },
-    }, proxyReq);
-
-    expect(forwarded.get('x-inertia')).toBe('true');
-    expect(forwarded.get('x-inertia-version')).toBe('asset-hash');
-    expect(forwarded.has('x-unrelated')).toBe(false);
-  });
-
-  it('forwards Inertia response headers back to the preview client', () => {
-    const forwarded = new Map();
-    const res = {
-      headersSent: false,
-      setHeader: (name, value) => forwarded.set(name, value),
-    };
-
-    applyPreviewPassthroughResponseHeaders({
-      headers: {
-        'x-inertia': 'true',
-        'x-inertia-location': 'http://127.0.0.1:8000/login',
-        'x-unrelated': 'ignored',
-      },
-    }, res);
-
-    expect(forwarded.get('x-inertia')).toBe('true');
-    expect(forwarded.get('x-inertia-location')).toBe('http://127.0.0.1:8000/login');
-    expect(forwarded.has('x-unrelated')).toBe(false);
-  });
-});
-
-describe('preview resource error classification', () => {
-  it('suppresses Astro/Vite stylesheet modules reported as failed scripts', () => {
-    expect(classifyPreviewResourceError({
-      tagName: 'script',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/src/styles/global.css',
-    })).toBe('suppress');
-
-    expect(classifyPreviewResourceError({
-      tagName: 'script',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/src/pages/support.astro?astro&type=style&index=0&lang.css',
-    })).toBe('suppress');
-  });
-
-  it('suppresses framework virtual modules reported by dev servers', () => {
-    expect(classifyPreviewResourceError({
-      tagName: 'script',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/src/layouts/BaseLayout.astro?astro&type=script&index=0&lang.ts',
-    })).toBe('suppress');
-
-    expect(classifyPreviewResourceError({
-      tagName: 'script',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/@vite/client',
-    })).toBe('suppress');
-
-    expect(classifyPreviewResourceError({
-      tagName: 'link',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/@id/astro:scripts/page.js',
-    })).toBe('suppress');
-  });
-
-  it('suppresses conservative ecosystem dev-runtime resources', () => {
-    const noisyResources = [
-      '/_next/static/chunks/webpack.js',
-      '/_next/static/chunks/react-refresh.js',
-      '/.svelte-kit/generated/client/app.js',
-      '/@id/__x00__virtual:sveltekit:browser',
-      '/@remix-run/dev/dist/browser.js',
-      '/__hmr?runtime=remix',
-      '/_nuxt/@vite/client',
-      '/_nuxt/@id/virtual:nuxt:%2FUsers%2Fapp',
-      '/webpack-dev-server/client/index.js',
-      '/webpack/hot/dev-server.js',
-      '/__webpack_hmr',
-    ];
-
-    for (const resource of noisyResources) {
-      expect(classifyPreviewResourceError({
-        tagName: 'script',
-        url: `http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc${resource}`,
-      })).toBe('suppress');
-    }
-  });
-
-  it('keeps ordinary application resource failures visible', () => {
-    expect(classifyPreviewResourceError({
-      tagName: 'script',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/assets/app.js',
-    })).toBe('report');
-
-    expect(classifyPreviewResourceError({
-      tagName: 'img',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/missing.png',
-    })).toBe('report');
-
-    expect(classifyPreviewResourceError({
-      tagName: 'link',
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/styles/missing.css',
-    })).toBe('report');
-  });
-});
-
-describe('preview body URL rewriting', () => {
-  it('rewrites only HTML resource attributes in HTML responses', () => {
-    const input = '<img src="/logo.png"><a href="/docs">Docs</a><script>const url = "/api/data";</script>';
-    const output = rewrite(input, 'html');
-
-    expect(output).toContain('src="/api/preview/proxy/abc123/logo.png"');
-    expect(output).toContain('href="/api/preview/proxy/abc123/docs"');
-    expect(output).toContain('const url = "/api/data";');
-  });
-
-  it('rewrites inline module imports in HTML responses', () => {
-    const input = [
-      '<script type="module">',
-      'import RefreshRuntime from "/@react-refresh";',
-      'window.__vite_plugin_react_preamble_installed__ = true;',
-      '</script>',
-      '<script type=module>',
-      'import { injectIntoGlobalHook } from "/@react-refresh";',
-      'import value from "/module.js";',
-      'const url = "/api/data";',
-      '</script>',
-      '<script type=\'module\'>',
-      'import "/entry.js";',
-      '</script>',
-      '<script type="text/javascript">',
-      'import "/not-rewritten.js";',
-      '</script>',
-      '<script>const refreshUrl = "/@react-refresh";</script>',
-    ].join('');
-    const output = rewrite(input, 'html');
-
-    expect(output).toContain('from "/api/preview/proxy/abc123/@react-refresh"');
-    expect(output).toContain('import { injectIntoGlobalHook } from "/api/preview/proxy/abc123/@react-refresh";');
-    expect(output).toContain('import value from "/api/preview/proxy/abc123/module.js";');
-    expect(output).toContain('const url = "/api/data";');
-    expect(output).toContain('import "/api/preview/proxy/abc123/entry.js";');
-    expect(output).toContain('import "/not-rewritten.js";');
-    expect(output).toContain('window.__vite_plugin_react_preamble_installed__ = true;');
-    expect(output).toContain('const refreshUrl = "/@react-refresh";');
-  });
-
-  it('removes CSP meta tags that block the preview bridge', () => {
-    const input = '<meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><div>Preview</div>';
-    const output = rewrite(input, 'html');
-
-    expect(output).not.toContain('Content-Security-Policy');
-    expect(output).toContain('<div>Preview</div>');
-  });
-
-  it('adds preview and URL auth tokens to rewritten proxy resources when provided', () => {
-    const output = rewritePreviewBody({
-      bodyText: '<script src="/entry.js"></script><script type="module">import RefreshRuntime from "/@react-refresh";</script><a href="http://localhost:3000/docs?x=1&oc_client_token=legacy">Docs</a>',
-      kind: 'html',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      targetOrigin: 'http://127.0.0.1:3000',
-      previewToken: 'preview-secret',
-      urlAuthToken: 'url-secret',
+    const context = vm.createContext({
+      window, console: quiet, URL, Request, Node: { ELEMENT_NODE: 1 },
+      document, CSS: { escape: (text) => text.replace(/[^\w-]/g, '\\$&') },
     });
-
-    expect(output).toContain('src="/api/preview/proxy/abc123/entry.js?oc_preview_token=preview-secret&oc_url_token=url-secret"');
-    expect(output).toContain('from "/api/preview/proxy/abc123/@react-refresh?oc_preview_token=preview-secret&oc_url_token=url-secret"');
-    expect(output).toContain('href="/api/preview/proxy/abc123/docs?x=1&oc_preview_token=preview-secret&oc_url_token=url-secret"');
-    expect(output).not.toContain('oc_client_token');
-  });
-
-  it('rewrites only CSS imports and url references in CSS responses', () => {
-    const input = '@import "/theme.css"; .hero { background: url(/hero.png); } .copy::after { content: "/not-a-url"; }';
-    const output = rewrite(input, 'css');
-
-    expect(output).toContain('@import "/api/preview/proxy/abc123/theme.css"');
-    expect(output).toContain('url(/api/preview/proxy/abc123/hero.png)');
-    expect(output).toContain('content: "/not-a-url"');
-  });
-
-  it('rewrites only JavaScript static import specifiers in JavaScript responses', () => {
-    const input = 'import "/entry.js"; import value from "/module.js"; const url = "/api/data"; fetch("/api/data");';
-    const output = rewrite(input, 'javascript');
-
-    expect(output).toContain('import "/api/preview/proxy/abc123/entry.js"');
-    expect(output).toContain('from "/api/preview/proxy/abc123/module.js"');
-    expect(output).toContain('const url = "/api/data"');
-    expect(output).toContain('fetch("/api/data")');
-  });
-
-  it('adds URL auth tokens to CSS and JavaScript rewritten resources', () => {
-    const cssOutput = rewritePreviewBody({
-      bodyText: '@import "/theme.css"; .hero { background: url(/hero.png); }',
-      kind: 'css',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      targetOrigin: 'http://127.0.0.1:3000',
-      previewToken: 'preview-secret',
-      urlAuthToken: 'url-secret',
-    });
-    const jsOutput = rewritePreviewBody({
-      bodyText: 'import("/entry.js"); import value from "/module.js";',
-      kind: 'javascript',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      targetOrigin: 'http://127.0.0.1:3000',
-      previewToken: 'preview-secret',
-      urlAuthToken: 'url-secret',
-    });
-
-    expect(cssOutput).toContain('@import "/api/preview/proxy/abc123/theme.css?oc_preview_token=preview-secret&oc_url_token=url-secret"');
-    expect(cssOutput).toContain('url(/api/preview/proxy/abc123/hero.png?oc_preview_token=preview-secret&oc_url_token=url-secret)');
-    expect(jsOutput).toContain('import("/api/preview/proxy/abc123/entry.js?oc_preview_token=preview-secret&oc_url_token=url-secret")');
-    expect(jsOutput).toContain('from "/api/preview/proxy/abc123/module.js?oc_preview_token=preview-secret&oc_url_token=url-secret"');
-  });
-});
-
-describe('preview redirect URL rewriting', () => {
-  it('rewrites loopback redirects through the preview proxy', () => {
-    expect(rewritePreviewRedirectLocation({
-      location: 'http://localhost:3000/login?next=%2F#top',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      targetOrigin: 'http://127.0.0.1:3000',
-    })).toBe('/api/preview/proxy/abc123/login?next=%2F#top');
-  });
-
-  it('leaves external redirects unchanged', () => {
-    expect(rewritePreviewRedirectLocation({
-      location: 'https://example.com/login',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      targetOrigin: 'http://127.0.0.1:3000',
-    })).toBe('https://example.com/login');
-  });
-
-  it('adds proxy auth tokens to loopback redirects when provided', () => {
-    expect(rewritePreviewRedirectLocation({
-      location: 'http://localhost:3000/login?next=%2F#top',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      targetOrigin: 'http://127.0.0.1:3000',
-      previewToken: 'preview-secret',
-      urlAuthToken: 'url-secret',
-    })).toBe('/api/preview/proxy/abc123/login?next=%2F&oc_preview_token=preview-secret&oc_url_token=url-secret#top');
-  });
-
-  it('leaves redirects unchanged when no target origin is provided', () => {
-    expect(rewritePreviewRedirectLocation({
-      location: 'http://localhost:5174/callback',
-      proxyBasePath: '/api/preview/proxy/abc123',
-      previewToken: 'preview-secret',
-    })).toBe('http://localhost:5174/callback');
-  });
-});
-
-// Drives a registered target's upstream response through the real
-// http-proxy-middleware interceptor, which copies upstream headers to the
-// response before PiChamber's handler runs.
-const proxyUpstreamResponse = async ({ targetUrl, allowExternal = false, path = '/', status = 200, headers = {}, body = '' }) => {
-  const { postRoutes, proxyOptions } = createAttachedPreviewRuntime({ responseInterceptor: realResponseInterceptor });
-  const [, registerTarget] = postRoutes.get('/api/preview/targets');
-  const registration = createResponse();
-  await registerTarget({ body: { url: targetUrl, allowExternal }, secure: false }, registration);
-  const { id, previewToken } = registration.body;
-  const upstream = Object.assign(Readable.from([Buffer.from(body)]), { statusCode: status, statusMessage: '', headers });
-  const response = createResponse();
-  response.text = '';
-  const ended = new Promise((resolve) => {
-    response.write = (chunk) => { response.text += Buffer.from(chunk).toString('utf8'); };
-    response.end = () => resolve();
-  });
-  await proxyOptions().on.proxyRes(upstream, {
-    originalUrl: `/api/preview/proxy/${id}${path}?oc_preview_token=${previewToken}`,
-    headers: {},
-  }, response);
-  await ended;
-  return { id, response };
-};
-
-describe('preview proxy responses', () => {
-  it('removes frame-busting headers from the response the browser receives', async () => {
-    const { response } = await proxyUpstreamResponse({
-      targetUrl: 'http://127.0.0.1:4323/',
-      headers: {
-        'content-type': 'text/html',
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'; script-src 'self'",
-      },
-      body: '<html><head></head><body>hi</body></html>',
-    });
-    expect(response.headers.has('x-frame-options')).toBe(false);
-    const csp = response.headers.get('content-security-policy');
-    expect(csp).not.toContain('frame-ancestors');
-    expect(csp).toContain("'nonce-");
-  });
-
-});
-
-describe('preview navigation policy', () => {
-  const currentUrl = 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/docs';
-
-  it('keeps same-page hash and already-proxied links in the iframe', () => {
-    expect(classifyPreviewNavigation({ url: '#section', currentUrl }).action).toBe('allow');
-    expect(classifyPreviewNavigation({
-      url: 'http://127.0.0.1:57123/api/preview/proxy/f4af70b4261d77706743959516f9cecc/roadmap',
-      currentUrl,
-    }).action).toBe('allow');
-  });
-
-  it('routes loopback absolute links through the preview proxy', () => {
-    expect(classifyPreviewNavigation({ url: 'http://localhost:3000/roadmap', currentUrl })).toEqual({
-      action: 'proxy',
-      url: 'http://localhost:3000/roadmap',
-    });
-  });
-
-  it('maps app-origin root links back to the upstream origin while proxied', () => {
-    expect(classifyPreviewNavigation({
-      url: 'http://127.0.0.1:57123/support',
-      currentUrl,
-      targetOrigin: 'https://pichamber.dev',
-    })).toEqual({
-      action: 'proxy',
-      url: 'https://pichamber.dev/support',
-    });
-  });
-
-  it('sends non-loopback http links outside the preview iframe', () => {
-    expect(classifyPreviewNavigation({ url: 'https://example.com/docs', currentUrl })).toEqual({
-      action: 'external',
-      url: 'https://example.com/docs',
-    });
-  });
-
-  it('leaves non-http links to browser defaults', () => {
-    expect(classifyPreviewNavigation({ url: 'mailto:test@example.com', currentUrl })).toEqual({
-      action: 'allow',
-      url: 'mailto:test@example.com',
-    });
-  });
-});
-
-describe('proxy target normalization (SSRF guard)', () => {
-  it('allows ordinary external hosts when allowExternal is set', () => {
-    expect(normalizeProxyTargetUrl('https://docs.pichamber.dev/security/', { allowExternal: true }))
-      .toEqual({ ok: true, origin: 'https://docs.pichamber.dev' });
-  });
-
-  it('rejects non-loopback hosts without allowExternal', () => {
-    expect(normalizeProxyTargetUrl('https://example.com/', {}).ok).toBe(false);
-  });
-
-  it('refuses private, loopback and link-local literals on the external path', () => {
-    for (const url of [
-      'http://127.0.0.1/',
-      'http://10.0.0.5/',
-      'http://172.16.9.9/',
-      'http://192.168.1.1/',
-      'http://169.254.169.254/latest/meta-data/',
-      'http://100.64.0.1/',
-      'http://localhost/',
-      'http://service.local/',
-      'http://[::1]/',
-      'http://[fd00::1]/',
-      'http://[fe80::1]/',
-      'http://[febf::1]/',
-      'http://2130706433/', // decimal form of 127.0.0.1, normalized by WHATWG URL
-    ]) {
-      expect(normalizeProxyTargetUrl(url, { allowExternal: true }).ok, url).toBe(false);
-    }
-  });
-
-  it('allows the address just past link-local', () => {
-    expect(normalizeProxyTargetUrl('http://[fec0::1]/', { allowExternal: true }).ok).toBe(true);
-  });
-
-  it('still blocks private hosts even via IPv4-mapped IPv6', () => {
-    expect(normalizeProxyTargetUrl('http://[::ffff:127.0.0.1]/', { allowExternal: true }).ok).toBe(false);
-  });
-});
-
-describe('preview CSP rewrite', () => {
-  it('drops frame-ancestors and require-trusted-types-for but keeps the rest', () => {
-    const result = rewritePreviewCspHeader(
-      "default-src 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'",
-      'abc123',
-    );
-    expect(result).not.toContain('frame-ancestors');
-    expect(result).not.toContain('require-trusted-types-for');
-    expect(result).toContain("default-src 'self'");
-  });
-
-  it('adds the nonce to an existing script-src instead of removing it', () => {
-    const result = rewritePreviewCspHeader("script-src 'self'", 'abc123');
-    expect(result).toContain("script-src 'self' 'nonce-abc123'");
-  });
-
-  it('adds the nonce to script-src-elem when present', () => {
-    const result = rewritePreviewCspHeader("script-src-elem 'self'", 'abc123');
-    expect(result).toContain("script-src-elem 'self' 'nonce-abc123'");
-  });
-
-  it('synthesizes script-src from default-src when no script directive exists', () => {
-    const result = rewritePreviewCspHeader("default-src 'self' https://cdn.example.com", 'abc123');
-    expect(result).toContain("default-src 'self' https://cdn.example.com");
-    expect(result).toContain("script-src 'self' https://cdn.example.com 'nonce-abc123'");
-  });
-
-  it("drops a lone 'none' so the nonce takes effect", () => {
-    const result = rewritePreviewCspHeader("script-src 'none'", 'abc123');
-    expect(result).toBe("script-src 'nonce-abc123'");
-  });
-
-  it('returns empty/unset CSP values unchanged', () => {
-    expect(rewritePreviewCspHeader('', 'abc123')).toBe('');
-    expect(rewritePreviewCspHeader(undefined, 'abc123')).toBe(undefined);
-  });
-});
-
-const createProxyRequest = () => {
-  const headers = new Map();
-  return {
-    headers,
-    setHeader(name, value) {
-      headers.set(name.toLowerCase(), value);
-    },
-    removeHeader(name) {
-      headers.delete(name.toLowerCase());
-    },
-  };
-};
-
-describe('preview request Origin and Referer rewrite', () => {
-  const targetOrigin = 'http://127.0.0.1:19432';
-  const proxyBasePath = '/api/preview/proxy/abc123';
-
-  it('maps a PiChamber origin and same-target referer onto the target', () => {
-    const proxyReq = createProxyRequest();
-    rewritePreviewRequestOriginHeaders({
-      headers: { referer: `http://192.168.1.20:3000${proxyBasePath}/review?x=1&oc_preview_token=t&oc_url_token=u&ocPreview=2` },
-      proxyReq,
-      targetOrigin,
-      proxyBasePath,
-      ownOrigin: true,
-      ownReferer: true,
-    });
-    expect(proxyReq.headers.get('origin')).toBe(targetOrigin);
-    expect(proxyReq.headers.get('referer')).toBe(`${targetOrigin}/review?x=1`);
-  });
-
-  it('keeps a referer path that starts with two slashes on the target host', () => {
-    const proxyReq = createProxyRequest();
-    rewritePreviewRequestOriginHeaders({
-      headers: { referer: `http://192.168.1.20:3000${proxyBasePath}//other.example/x` },
-      proxyReq,
-      targetOrigin,
-      proxyBasePath,
-      ownOrigin: false,
-      ownReferer: true,
-    });
-    expect(proxyReq.headers.get('referer')).toBe(`${targetOrigin}//other.example/x`);
-  });
-
-  it('drops a PiChamber referer that is not inside this target', () => {
-    const proxyReq = createProxyRequest();
-    proxyReq.setHeader('referer', 'http://192.168.1.20:3000/');
-    rewritePreviewRequestOriginHeaders({
-      headers: { referer: 'http://192.168.1.20:3000/api/preview/proxy/other/' },
-      proxyReq,
-      targetOrigin,
-      proxyBasePath,
-      ownOrigin: false,
-      ownReferer: true,
-    });
-    expect(proxyReq.headers.has('referer')).toBe(false);
-    expect(proxyReq.headers.has('origin')).toBe(false);
-  });
-
-  const registerAndGuard = async ({ headers, isRequestOriginAllowed = async (req) => req.headers.origin === 'http://pichamber.test' }) => {
-    const { postRoutes, proxyOptions, useRoutes } = createAttachedPreviewRuntime({ isRequestOriginAllowed });
-    const [, registerTarget] = postRoutes.get('/api/preview/targets');
-    const registrationResponse = createResponse();
-    await registerTarget({ body: { url: `${targetOrigin}/` }, secure: false }, registrationResponse);
-    const { id, previewToken } = registrationResponse.body;
-    const request = {
-      originalUrl: `/api/preview/proxy/${id}/api/feedback?oc_preview_token=${previewToken}`,
-      headers: typeof headers === 'function' ? headers(id) : headers,
-    };
-    const [guard] = useRoutes.get('/api/preview/proxy');
-    const nextArgs = await new Promise((resolve) => guard(request, createResponse(), (...args) => resolve(args)));
-    return { id, request, options: proxyOptions(), nextArgs };
+    for (const code of scripts) vm.runInContext(code, context);
+    const emit = (type, event) => { for (const listener of listeners[type]) listener(event); };
+    const take = () => posted.splice(0).map(({ source: _source, version: _version, ts: _ts, to: _to, ...message }) => message);
+    return { window, document, console: quiet, root, parent, base, token, origin, devOrigin, requested, posted, emit, take };
   };
 
-  it('rewrites HTTP and WebSocket requests from the proxied page itself', async () => {
-    const { request, options } = await registerAndGuard({
-      headers: (id) => ({ origin: 'http://pichamber.test', referer: `http://pichamber.test/api/preview/proxy/${id}/` }),
-    });
-    const httpReq = createProxyRequest();
-    options.on.proxyReq(httpReq, request);
-    expect(httpReq.headers.get('origin')).toBe(targetOrigin);
-    expect(httpReq.headers.get('referer')).toBe(`${targetOrigin}/`);
-
-    const wsReq = createProxyRequest();
-    options.on.proxyReqWs(wsReq, request);
-    expect(wsReq.headers.get('origin')).toBe(targetOrigin);
+  it('tells PiChamber, and only PiChamber, that the page is ready', async () => {
+    const { posted, origin } = await page();
+    expect(posted).toEqual([expect.objectContaining({ source: 'pichamber-preview-bridge', type: 'ready', title: 'Docs', to: origin })]);
   });
 
-  it('forwards the request unchanged when the origin check fails', async () => {
-    const { request, options, nextArgs } = await registerAndGuard({
-      headers: { origin: 'http://pichamber.test' },
-      isRequestOriginAllowed: () => {
-        throw new Error('settings unavailable');
-      },
-    });
-    expect(nextArgs).toEqual([]);
-    const httpReq = createProxyRequest();
-    httpReq.setHeader('origin', 'http://pichamber.test');
-    options.on.proxyReq(httpReq, request);
-    expect(httpReq.headers.get('origin')).toBe('http://pichamber.test');
+  it('reports the page\'s own failures and output, not its dev tooling\'s', async () => {
+    const { emit, take, origin, base, console } = await page();
+    take();
+    const fail = (tag, path) => emit('error', { target: { nodeType: 1, tagName: tag.toUpperCase(), src: `${origin}${base}${path}`, hasAttribute: () => false } });
+    for (const path of [
+      '/@vite/client', '/@id/x', '/node_modules/.vite/deps/react.js', '/src/global.css', '/src/a.astro?astro&type=script&index=0&lang.ts',
+      '/_next/static/chunks/webpack.js', '/_next/static/chunks/react-refresh.js', '/.svelte-kit/generated/client/app.js',
+      '/@remix-run/dev/dist/browser.js', '/__hmr?runtime=remix', '/_nuxt/@vite/client', '/webpack-dev-server/client/index.js', '/__webpack_hmr',
+    ]) fail('script', path);
+    fail('link', '/@id/astro:scripts/page.js');
+    emit('error', { filename: `${origin}${base}/@vite/client`, message: 'tooling' });
+    console.debug('[vite] connected.');
+    console.error('[vite] failed to connect to websocket');
+    expect(take()).toEqual([]);
+
+    fail('script', '/assets/app.js');
+    fail('img', '/missing.png');
+    fail('link', '/styles/missing.css');
+    emit('error', { filename: '/app.js', message: 'x is not defined', lineno: 3, colno: 7 });
+    emit('unhandledrejection', { reason: new Error('no network') });
+    console.warn('careful', { a: 1 });
+    expect(take()).toEqual([
+      expect.objectContaining({ type: 'resource-error', tag: 'script', url: `${origin}${base}/assets/app.js` }),
+      expect.objectContaining({ type: 'resource-error', tag: 'img' }),
+      expect.objectContaining({ type: 'resource-error', tag: 'link' }),
+      expect.objectContaining({ type: 'runtime-error', message: 'x is not defined', line: 3, column: 7 }),
+      expect.objectContaining({ type: 'runtime-error', message: 'no network' }),
+      { type: 'console', level: 'warn', args: ['careful', '{"a":1}'] },
+    ]);
   });
 
-  it('does not rewrite requests from a foreign origin', async () => {
-    const { request, options } = await registerAndGuard({
-      headers: { origin: 'https://evil.example', referer: 'https://evil.example/x' },
-    });
-    const httpReq = createProxyRequest();
-    httpReq.setHeader('origin', 'https://evil.example');
-    httpReq.setHeader('referer', 'https://evil.example/x');
-    options.on.proxyReq(httpReq, request);
-    expect(httpReq.headers.get('origin')).toBe('https://evil.example');
-    expect(httpReq.headers.get('referer')).toBe('https://evil.example/x');
+  it('follows links itself, hands dev server links to the preview and other sites to the browser', async () => {
+    const { emit, take, origin, base, token, devOrigin } = await page();
+    take();
+    const click = (href) => {
+      let stopped = false;
+      emit('click', { target: { closest: () => ({ href }) }, preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+      return [stopped, take()[0]];
+    };
+    for (const href of [`${origin}${base}/docs?${token}#section`, `${origin}${base}/roadmap`, 'mailto:a@example.com']) {
+      expect(click(href), href).toEqual([false, undefined]);
+    }
+    for (const [href, navigation, url] of [
+      ['http://localhost:3000/roadmap', 'proxy', 'http://localhost:3000/roadmap'],
+      [`${origin}/support`, 'proxy', `${devOrigin}/support`],
+      ['https://example.com/docs', 'external', 'https://example.com/docs'],
+    ]) expect(click(href)).toEqual([true, { type: 'navigate-preview', navigation, url }]);
+  });
+
+  it('sends the page\'s own requests through the proxy', async () => {
+    const { window, requested, base, token, origin } = await page();
+    const ws = origin.replace('http', 'ws');
+    await window.fetch('/api/data?x=1');
+    await window.fetch(`${origin}/api/data`);
+    await window.fetch('https://example.com/api');
+    new window.XMLHttpRequest().open('GET', '/xhr');
+    new window.EventSource('/events');
+    new window.WebSocket(`${ws}/socket`);
+    new window.WebSocket(`${ws}/`, 'vite-hmr');
+    new window.WebSocket('wss://example.com/socket');
+    window.history.pushState(null, '', 'http://localhost:3000/next');
+    window.history.replaceState(null, '', '/next');
+    expect(requested).toEqual([
+      `${base}/api/data?x=1&${token}`, `${base}/api/data?${token}`, 'https://example.com/api',
+      `${base}/xhr?${token}`, `${base}/events?${token}`,
+      `${ws}${base}/socket?${token}`, `${ws}${base}/?${token}`, 'wss://example.com/socket',
+      `${base}/next?${token}`, `${base}/next?${token}`,
+    ]);
+  });
+
+  it('names a picked element so that its selector finds it', async () => {
+    const { document, emit, parent, take, window } = await page();
+    const element = (tagName, attributes = {}, ...children) => {
+      const node = {
+        nodeType: 1, tagName, id: attributes.id ?? '', className: attributes.class ?? '', classList: (attributes.class ?? '').split(' ').filter(Boolean),
+        children, parentElement: null, getAttribute: (name) => attributes[name] ?? null, getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 20 }),
+      };
+      for (const child of children) child.parentElement = node;
+      return node;
+    };
+    const buttons = [{ 'data-cy': 'save' }, { class: 'bg-[#fff] wide' }].map((attributes) => element('BUTTON', attributes));
+    element('MAIN', { id: 'app' }, ...buttons);
+    window.getComputedStyle = () => ({ display: 'block' });
+    emit('message', { source: parent, data: { source: 'pichamber-preview-parent', version: 1, type: 'set-inspect-mode', enabled: true } });
+    take();
+    const pick = (node) => {
+      document.elementFromPoint = () => node;
+      emit('click', { clientX: 3, clientY: 4, preventDefault: () => {}, stopPropagation: () => {} });
+      return take()[0];
+    };
+    expect(pick(buttons[0])).toMatchObject({ type: 'select', pointer: { x: 3, y: 4 }, target: { selector: 'main#app > button[data-cy="save"]', path: 'main > button', center: { x: 5, y: 10 } } });
+    expect(pick(buttons[1]).target.selector).toBe('main#app > button.bg-\\[\\#fff\\].wide:nth-of-type(2)');
+  });
+
+  it('takes its colour scheme from PiChamber alone', async () => {
+    const { window, emit, root, parent } = await page();
+    const dark = window.matchMedia('(prefers-color-scheme: dark)');
+    const changes = [];
+    dark.addEventListener('change', ({ matches }) => changes.push(matches));
+    const message = { source: 'pichamber-preview-parent', version: 1, type: 'set-color-scheme', scheme: 'dark' };
+    emit('message', { source: {}, data: message });
+    expect(dark.matches).toBe(false);
+    emit('message', { source: parent, data: message });
+    expect(dark.matches).toBe(true);
+    emit('message', { source: parent, data: { ...message, scheme: 'light' } });
+    expect(changes).toEqual([true, false]);
+    expect(root.dataset.theme).toBe('light');
   });
 });

@@ -5,6 +5,7 @@ import { toast } from '@/components/ui';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import type { ServerBrowserStatus } from '@/lib/serverBrowser/protocol';
 import { saveServerBrowserSettings } from '@/lib/serverBrowser/api';
+import { errorMessage } from '@/lib/errorMessage';
 
 const CommandLine: React.FC<{ command: string }> = ({ command }) => (
   <div className="flex items-center gap-2 rounded-md border border-border/60 bg-[var(--surface-elevated)] py-1 pl-3 pr-1">
@@ -100,7 +101,7 @@ export const ServerBrowserSetup: React.FC<{
       await saveServerBrowserSettings({ allowNoSandbox: true });
       onRetry();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not save the setting');
+      toast.error(errorMessage(error, 'Could not save the setting'));
     } finally {
       setSaving(false);
     }

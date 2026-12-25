@@ -27,7 +27,7 @@ export type WallpaperPainter = {
   frameMs: number;
 };
 
-export type PainterOptions = {
+type PainterOptions = {
   canvas: HTMLCanvasElement;
   /** Size in CSS pixels. */
   width: number;

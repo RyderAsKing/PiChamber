@@ -1,487 +1,235 @@
 import React from 'react';
 
-import { MessageFreshnessDetector } from '@/lib/messageFreshness';
-import type {
-  AnimationHandlers,
-  AutoFollowState,
-  ContentChangeReason,
-  UseChatAutoFollowOptions,
-  UseChatAutoFollowResult,
-} from './autoFollow/autoFollowTypes';
-import {
-  ANIMATION_GUARD_MS,
-  AUTO_MARK_TTL_MS,
-  AUTO_MATCH_TOLERANCE_PX,
-  ENTRY_STICK_MAX_MS,
-  ENTRY_STICK_QUIESCENCE_MS,
-  SETTLE_MS,
-  canScroll,
-  distanceFromBottom,
-  isNearBottom,
-  now,
-} from './autoFollow/autoFollowHelpers';
-import { useAutoFollowTurnObserver } from './autoFollow/useAutoFollowTurnObserver';
-import { useAutoFollowKeyboardGestures } from './autoFollow/useAutoFollowKeyboardGestures';
+export type ContentChangeReason = 'structural' | 'animation';
 
-export type {
-  AnimationHandlers,
-  AutoFollowState,
-  ContentChangeReason,
-  UseChatAutoFollowOptions,
-  UseChatAutoFollowResult,
-} from './autoFollow/autoFollowTypes';
+/** Rows still arrive for this long after a turn ends. */
+const SETTLE_MS = 300;
+/** A scroll of our own is recognised for this long, this close to where it went. */
+const OWN_SCROLL_MS = 1500;
+const OWN_SCROLL_PX = 2;
+/** A row that opens changes size on every frame for about this long. */
+const ANIMATION_MS = 350;
+/**
+ * New rows grow while they are drawn, on a busy machine seconds later: the end
+ * is held for this long, or until the reader does something in the chat.
+ */
+const HOLD_MS = 8000;
+const FINGER_SLIP_PX = 2;
+const RELEASE_KEYS = ['ArrowUp', 'PageUp', 'Home'];
+
+const distanceFromEnd = (chat: HTMLElement) => chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+const canScroll = (chat: HTMLElement) => chat.scrollHeight - chat.clientHeight > 1;
+
+/** A list under the pointer that can still scroll up keeps the gesture for itself. */
+const isForInnerList = (chat: HTMLElement, target: EventTarget | null): boolean => {
+  const list = target instanceof Element ? target.closest('[data-scrollable]') : null;
+  return list !== null && list !== chat && list.scrollTop > 0;
+};
+
+type View = { isPinned: boolean; showScrollButton: boolean };
+
+/**
+ * Keeps the end of the chat in view while the reader is there. Scrolling up
+ * lets go of it; coming back to the end, or sending, takes hold of it again.
+ */
+const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
+  let chat: HTMLElement | null = null;
+  let isFollowing = true;
+  let isWorking = false;
+  let isMobile = false;
+  let isKeyboardMoving = false;
+  let settledAt = 0;
+  let animatedUntil = 0;
+  let ownScroll = { top: 0, until: 0 };
+  let heldUntil = 0;
+  let lastTop = 0;
+  let lastWidth = 0;
+
+  /** The empty space under the last message counts as the end. */
+  const isNearEnd = (element: HTMLElement) =>
+    distanceFromEnd(element) <= (isMobile ? 40 : Math.max(48, element.clientHeight * 0.1));
+
+  const update = () => {
+    const isAway = !isFollowing && chat !== null && canScroll(chat) && !isNearEnd(chat);
+    show((view) => (view.isPinned === isFollowing && view.showScrollButton === isAway
+      ? view : { isPinned: isFollowing, showScrollButton: isAway }));
+  };
+  const goToEnd = () => {
+    if (!chat) return;
+    ownScroll = { top: Math.max(0, chat.scrollHeight - chat.clientHeight), until: Date.now() + OWN_SCROLL_MS };
+    chat.scrollTop = chat.scrollHeight + 4096;
+  };
+  const isHeld = () => Date.now() < heldUntil;
+  const holdEnd = () => {
+    goToEnd();
+    heldUntil = Date.now() + HOLD_MS;
+  };
+  const keepUp = () => {
+    if (isFollowing && (isWorking || isHeld() || Date.now() < settledAt)) goToEnd();
+  };
+
+  /** A session opens at its end; the button and sending go there. */
+  const follow = () => {
+    isFollowing = true;
+    holdEnd();
+    update();
+  };
+  const release = () => {
+    heldUntil = 0;
+    if (!chat || !isFollowing) return;
+    isFollowing = !canScroll(chat);
+    update();
+  };
+
+  const onScroll = () => {
+    if (!chat) return;
+    const isScrollingDown = chat.scrollTop > lastTop + 0.5;
+    lastTop = chat.scrollTop;
+    if (!canScroll(chat)) isFollowing = true;
+    else if (isNearEnd(chat)) isFollowing ||= isScrollingDown || distanceFromEnd(chat) <= OWN_SCROLL_PX;
+    else {
+      const isOwn = Date.now() < ownScroll.until && Math.abs(chat.scrollTop - ownScroll.top) < OWN_SCROLL_PX;
+      // While the end is held, only a gesture lets go: rows that get their
+      // real height move the chat too.
+      if (isHeld()) goToEnd();
+      else if (isFollowing && (isOwn || Date.now() < animatedUntil)) keepUp();
+      else release();
+    }
+    update();
+  };
+  const onResize = () => {
+    if (!chat || isKeyboardMoving) return update();
+    const { clientWidth } = chat;
+    // From or to zero the chat was hidden, not resized.
+    const isRewrapped = lastWidth > 0 && clientWidth > 0 && clientWidth !== lastWidth;
+    lastWidth = clientWidth;
+    if (!canScroll(chat)) isFollowing = true;
+    // A side panel or a rotation wraps every row anew over the next frames.
+    else if (isFollowing && isRewrapped) holdEnd();
+    else keepUp();
+    update();
+  };
+
+  return {
+    follow,
+    release,
+    setMobile: (value: boolean) => { isMobile = value; },
+    setWorking: (value: boolean) => {
+      isWorking = value;
+      if (!value) settledAt = Date.now() + SETTLE_MS;
+      else if (isFollowing) follow();
+    },
+    /** A row that came while nothing runs: a notice, a shell command, a message from another device. */
+    rowAdded: () => {
+      if (isFollowing && !isWorking) holdEnd();
+      update();
+    },
+    contentChanged: (reason?: ContentChangeReason) => {
+      if (reason === 'animation') animatedUntil = Date.now() + ANIMATION_MS;
+      keepUp();
+      update();
+    },
+    attach: (element: HTMLElement) => {
+      chat = element;
+      lastTop = element.scrollTop;
+      lastWidth = element.clientWidth;
+      let fingerY: number | null = null;
+      const listeners = new AbortController();
+      const on = <Type extends keyof HTMLElementEventMap>(type: Type, run: (event: HTMLElementEventMap[Type]) => void) =>
+        element.addEventListener(type, run, { passive: true, signal: listeners.signal });
+      on('scroll', onScroll);
+      on('wheel', ({ deltaY, target }) => { if (deltaY < 0 && !isForInnerList(element, target)) release(); });
+      on('touchstart', ({ touches }) => { fingerY = touches.item(0)?.clientY ?? null; });
+      on('touchmove', ({ touches, target }) => {
+        const from = fingerY;
+        fingerY = touches.item(0)?.clientY ?? null;
+        if (from !== null && fingerY !== null && fingerY - from > FINGER_SLIP_PX && !isForInnerList(element, target)) release();
+      });
+      on('keydown', ({ key, altKey, ctrlKey, metaKey }) => {
+        if (RELEASE_KEYS.includes(key) && !altKey && !ctrlKey && !metaKey) release();
+      });
+      const onWindow = (type: string, run: (event: Event) => void, capture = false) =>
+        window.addEventListener(type, run, { capture, signal: listeners.signal });
+      onWindow('pointerdown', ({ target }) => {
+        if (!(target instanceof Element)) return;
+        if (target.closest('[data-overlay-scrollbar-thumb]')) release();
+        else if (element.contains(target)) heldUntil = 0;
+      }, true);
+      // Find in page (Ctrl+F) moves the chat too, from wherever the focus is.
+      onWindow('keydown', (event) => {
+        const { ctrlKey, metaKey, target } = event as KeyboardEvent;
+        if (ctrlKey || metaKey || element.contains(target as Node)) heldUntil = 0;
+      }, true);
+      onWindow('oc:keyboard-anim', (event) => {
+        isKeyboardMoving = true;
+        animatedUntil = Date.now() + (event as CustomEvent<{ durationMs: number }>).detail.durationMs + ANIMATION_MS;
+      });
+      onWindow('oc:keyboard-settled', () => {
+        isKeyboardMoving = false;
+        if (isFollowing) goToEnd();
+        update();
+      });
+      const sizes = new ResizeObserver(onResize);
+      sizes.observe(element);
+      if (element.firstElementChild) sizes.observe(element.firstElementChild);
+      return () => {
+        listeners.abort();
+        sizes.disconnect();
+        isKeyboardMoving = false;
+        chat = null;
+      };
+    },
+  };
+};
+
+export interface ChatAutoFollowOptions {
+  /** The chat is on screen. A session opened behind something else goes to its end once it shows. */
+  isActive: boolean;
+  sessionKey: string | null;
+  messageCount: number;
+  /** The newest row that is not a message, as extension notices are. Their list has a limit, so a count would not do. */
+  latestTailEntryId?: string | null;
+  isWorking: boolean;
+  isMobile: boolean;
+}
 
 export const useChatAutoFollow = ({
-  currentSessionId,
-  currentSessionKey,
-  sessionMessageCount,
-  latestTailEntryId = null,
-  sessionIsWorking,
-  isMobile,
-  onActiveTurnChange,
-}: UseChatAutoFollowOptions): UseChatAutoFollowResult => {
+  isActive, sessionKey, messageCount, latestTailEntryId = null, isWorking, isMobile,
+}: ChatAutoFollowOptions) => {
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const [containerEl, setContainerEl] = React.useState<HTMLDivElement | null>(null);
-  const lastSeenContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const [container, setContainer] = React.useState<HTMLDivElement | null>(null);
+  const [view, setView] = React.useState<View>({ isPinned: true, showScrollButton: false });
+  const [chat] = React.useState(() => createChatFollow(setView));
 
-  const [state, setState] = React.useState<AutoFollowState>('following');
-  const [isOverflowing, setIsOverflowing] = React.useState(false);
-  const [showScrollButton, setShowScrollButton] = React.useState(false);
-  const [isFollowingProgrammatically, setIsFollowingProgrammatically] = React.useState(false);
-
-  const stateRef = React.useRef<AutoFollowState>('following');
-  const isMobileRef = React.useRef(isMobile);
-  isMobileRef.current = isMobile;
-  const sessionIsWorkingRef = React.useRef(sessionIsWorking);
-  sessionIsWorkingRef.current = sessionIsWorking;
-
-  const settlingRef = React.useRef(false);
-  const settleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const currentSessionKeyRef = React.useRef(currentSessionKey);
-  currentSessionKeyRef.current = currentSessionKey;
-
-  const lastSessionKeyRef = React.useRef<string | null>(null);
-
-  const autoRef = React.useRef<{ top: number; time: number } | null>(null);
-  const autoTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const animationGuardUntilRef = React.useRef(0);
-  const keyboardAnimRef = React.useRef(false);
-  const lastScrollTopRef = React.useRef(0);
-
-  const entryStickRef = React.useRef(false);
-  const entryStickQuietTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const entryStickCapTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const entryStickLastHeightRef = React.useRef(0);
-
-  const pendingInitialRestoreRef = React.useRef<string | null>(null);
-
-  // Detect container DOM element changes across mounts/remounts.
+  // The scroller comes and goes with what the chat shows.
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  React.useLayoutEffect(() => { setContainer(scrollRef.current); });
+  React.useLayoutEffect(() => (container ? chat.attach(container) : undefined), [chat, container]);
+  React.useLayoutEffect(() => chat.setMobile(isMobile), [chat, isMobile]);
+  React.useLayoutEffect(() => chat.setWorking(isWorking), [chat, isWorking]);
+
+  const opened = React.useRef<{ container: HTMLElement; sessionKey: string } | null>(null);
   React.useLayoutEffect(() => {
-    if (scrollRef.current !== lastSeenContainerRef.current) {
-      lastSeenContainerRef.current = scrollRef.current;
-      setContainerEl(scrollRef.current);
-    }
-  });
+    if (!isActive || !container || !sessionKey) return;
+    if (opened.current?.container === container && opened.current.sessionKey === sessionKey) return;
+    opened.current = { container, sessionKey };
+    chat.follow();
+  }, [chat, container, isActive, sessionKey]);
 
-  const isActive = React.useCallback((): boolean => {
-    return sessionIsWorkingRef.current || settlingRef.current;
-  }, []);
-
-  const setStateValue = React.useCallback((next: AutoFollowState) => {
-    if (stateRef.current === next) return;
-    stateRef.current = next;
-    setState(next);
-  }, []);
-
-  const markAuto = React.useCallback((el: HTMLElement) => {
-    autoRef.current = {
-      top: Math.max(0, el.scrollHeight - el.clientHeight),
-      time: now(),
-    };
-    if (autoTimerRef.current) clearTimeout(autoTimerRef.current);
-    autoTimerRef.current = setTimeout(() => {
-      autoRef.current = null;
-      autoTimerRef.current = null;
-    }, AUTO_MARK_TTL_MS);
-  }, []);
-
-  const isAuto = React.useCallback((el: HTMLElement): boolean => {
-    const a = autoRef.current;
-    if (!a) return false;
-    if (now() - a.time > AUTO_MARK_TTL_MS) {
-      autoRef.current = null;
-      return false;
-    }
-    return Math.abs(el.scrollTop - a.top) < AUTO_MATCH_TOLERANCE_PX;
-  }, []);
-
-  const isAnimationGuardActive = React.useCallback((): boolean => {
-    return now() < animationGuardUntilRef.current;
-  }, []);
-
-  const endEntryStick = React.useCallback(() => {
-    entryStickRef.current = false;
-    if (entryStickQuietTimerRef.current) {
-      clearTimeout(entryStickQuietTimerRef.current);
-      entryStickQuietTimerRef.current = null;
-    }
-    if (entryStickCapTimerRef.current) {
-      clearTimeout(entryStickCapTimerRef.current);
-      entryStickCapTimerRef.current = null;
-    }
-  }, []);
-
-  const armEntryStickQuiet = React.useCallback(() => {
-    if (entryStickQuietTimerRef.current) {
-      clearTimeout(entryStickQuietTimerRef.current);
-    }
-    entryStickQuietTimerRef.current = setTimeout(() => {
-      entryStickQuietTimerRef.current = null;
-      endEntryStick();
-    }, ENTRY_STICK_QUIESCENCE_MS);
-  }, [endEntryStick]);
-
-  const beginEntryStick = React.useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    entryStickRef.current = true;
-    entryStickLastHeightRef.current = el.scrollHeight;
-    armEntryStickQuiet();
-    if (entryStickCapTimerRef.current) {
-      clearTimeout(entryStickCapTimerRef.current);
-    }
-    entryStickCapTimerRef.current = setTimeout(() => {
-      entryStickCapTimerRef.current = null;
-      endEntryStick();
-    }, ENTRY_STICK_MAX_MS);
-  }, [armEntryStickQuiet, endEntryStick]);
-
-  const updateOverflowAndButton = React.useCallback(() => {
-    const container = scrollRef.current;
-    if (!container) {
-      setIsOverflowing(false);
-      setShowScrollButton(false);
-      return;
-    }
-    const overflowing = canScroll(container);
-    setIsOverflowing(overflowing);
-    if (!overflowing) {
-      setShowScrollButton(false);
-      return;
-    }
-    const showButton = stateRef.current === 'released' && !isNearBottom(container, isMobileRef.current);
-    setShowScrollButton(showButton);
-  }, []);
-
-  const scrollToBottomNow = React.useCallback(
-    (behavior: ScrollBehavior) => {
-      const el = scrollRef.current;
-      if (!el) return;
-      markAuto(el);
-      const overshootTarget = el.scrollHeight + 4096;
-      if (behavior === 'smooth') {
-        el.scrollTo({ top: overshootTarget, behavior });
-        return;
-      }
-      el.scrollTop = overshootTarget;
-    },
-    [markAuto],
-  );
-
-  const scrollToBottom = React.useCallback(
-    (force: boolean, behavior: ScrollBehavior = 'auto') => {
-      const el = scrollRef.current;
-
-      if (!force && !isActive()) return;
-
-      if (force && stateRef.current !== 'following') {
-        setStateValue('following');
-      }
-      if (!el) return;
-      if (!force && stateRef.current !== 'following') return;
-
-      scrollToBottomNow(force ? behavior : 'auto');
-    },
-    [isActive, scrollToBottomNow, setStateValue],
-  );
-
-  const stop = React.useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (!canScroll(el)) {
-      setStateValue('following');
-      return;
-    }
-    if (stateRef.current === 'released') return;
-    setStateValue('released');
-    updateOverflowAndButton();
-  }, [setStateValue, updateOverflowAndButton]);
-
-  const goToBottom = React.useCallback(
-    (mode: 'instant' | 'smooth' = 'instant') => {
-      scrollToBottom(true, mode === 'smooth' ? 'smooth' : 'auto');
-    },
-    [scrollToBottom],
-  );
-
-  const scrollToBottomOnSend = React.useCallback(() => {
-    scrollToBottom(true);
-  }, [scrollToBottom]);
-
-  const releaseAutoFollow = React.useCallback(() => {
-    setStateValue('released');
-    updateOverflowAndButton();
-  }, [setStateValue, updateOverflowAndButton]);
-
-  const releaseFromUserIntent = React.useCallback(() => {
-    endEntryStick();
-    stop();
-  }, [endEntryStick, stop]);
-
-  const restoreSnapshot = React.useCallback(async (): Promise<boolean> => {
-    const sessionKey = currentSessionKeyRef.current;
-    if (!sessionKey) return false;
-
-    const container = scrollRef.current;
-    if (!container) {
-      pendingInitialRestoreRef.current = sessionKey;
-      setStateValue('following');
-      return false;
-    }
-    pendingInitialRestoreRef.current = null;
-
-    setStateValue('following');
-    scrollToBottom(true);
-    beginEntryStick();
-    updateOverflowAndButton();
-    return false;
-  }, [beginEntryStick, scrollToBottom, setStateValue, updateOverflowAndButton]);
-
+  const tail = React.useRef({ sessionKey, messageCount, latestTailEntryId });
   React.useEffect(() => {
-    if (!currentSessionId || !currentSessionKey || currentSessionKey === lastSessionKeyRef.current) {
-      return;
-    }
-    lastSessionKeyRef.current = currentSessionKey;
-    MessageFreshnessDetector.getInstance().recordSessionStart(currentSessionId);
-    autoRef.current = null;
-    if (pendingInitialRestoreRef.current && pendingInitialRestoreRef.current !== currentSessionKey) {
-      pendingInitialRestoreRef.current = null;
-    }
-  }, [currentSessionId, currentSessionKey]);
-
-  React.useEffect(() => {
-    settlingRef.current = false;
-    if (settleTimerRef.current) {
-      clearTimeout(settleTimerRef.current);
-      settleTimerRef.current = null;
-    }
-
-    if (sessionIsWorking) {
-      if (stateRef.current === 'following') {
-        scrollToBottom(true);
-      }
-      return;
-    }
-
-    settlingRef.current = true;
-    settleTimerRef.current = setTimeout(() => {
-      settlingRef.current = false;
-      settleTimerRef.current = null;
-    }, SETTLE_MS);
-  }, [sessionIsWorking, scrollToBottom]);
-
-  React.useEffect(() => {
-    setIsFollowingProgrammatically(state === 'following' && sessionIsWorking);
-  }, [state, sessionIsWorking]);
-
-  React.useLayoutEffect(() => {
-    if (!containerEl) return;
-    if (pendingInitialRestoreRef.current && pendingInitialRestoreRef.current === currentSessionKey) {
-      void restoreSnapshot();
-    }
-  }, [containerEl, currentSessionKey, restoreSnapshot]);
-
-  const handleScrollEvent = React.useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-
-    const previousTop = lastScrollTopRef.current;
-    lastScrollTopRef.current = el.scrollTop;
-    const scrollingDown = el.scrollTop > previousTop + 0.5;
-
-    updateOverflowAndButton();
-
-    if (!canScroll(el)) {
-      setStateValue('following');
-      return;
-    }
-
-    if (isNearBottom(el, isMobileRef.current)) {
-      const atTrueBottom = distanceFromBottom(el) <= AUTO_MATCH_TOLERANCE_PX;
-      if (scrollingDown || stateRef.current === 'following' || atTrueBottom) {
-        setStateValue('following');
-      }
-      return;
-    }
-
-    if (stateRef.current === 'following' && (isAuto(el) || isAnimationGuardActive())) {
-      scrollToBottom(false);
-      return;
-    }
-
-    // A user scroll away from the bottom also ends an entry stick, or its
-    // forced follow would pull the reader back down on the next growth.
-    releaseFromUserIntent();
-  }, [isAnimationGuardActive, isAuto, releaseFromUserIntent, scrollToBottom, setStateValue, updateOverflowAndButton]);
-
-  useAutoFollowKeyboardGestures({
-    containerEl,
-    handleScrollEvent,
-    releaseFromUserIntent,
-    scrollRef,
-    stateRef,
-    canScroll,
-    scrollToBottomNow,
-    updateOverflowAndButton,
-    keyboardAnimRef,
-    animationGuardUntilRef,
-    lastScrollTopRef,
-  });
-
-  React.useEffect(() => {
-    const container = containerEl;
-    if (!container || typeof ResizeObserver === 'undefined') return;
-
-    const observer = new ResizeObserver(() => {
-      if (keyboardAnimRef.current) {
-        updateOverflowAndButton();
-        return;
-      }
-      const el = scrollRef.current;
-      if (el && !canScroll(el)) {
-        setStateValue('following');
-        updateOverflowAndButton();
-        return;
-      }
-      updateOverflowAndButton();
-      if (entryStickRef.current && el) {
-        const grew = el.scrollHeight > entryStickLastHeightRef.current + 1;
-        entryStickLastHeightRef.current = el.scrollHeight;
-        scrollToBottom(true);
-        if (grew) armEntryStickQuiet();
-        return;
-      }
-      if (!isActive()) return;
-      if (stateRef.current !== 'following') return;
-      scrollToBottom(false);
-    });
-    observer.observe(container);
-    const inner = container.firstElementChild;
-    if (inner instanceof Element) {
-      observer.observe(inner);
-    }
-    return () => observer.disconnect();
-  }, [armEntryStickQuiet, containerEl, isActive, scrollToBottom, setStateValue, updateOverflowAndButton]);
-
-  React.useEffect(() => {
-    updateOverflowAndButton();
-  }, [sessionMessageCount, updateOverflowAndButton]);
-
-  // Rows can land while the session is idle: an extension notice or card from
-  // a timer, a recorded shell command, a message from another device. The
-  // resize path only follows during a turn, so follow an idle append here
-  // while the reader is still at the bottom. The entry stick keeps up with the
-  // row's async render growth; scrolling up releases it.
-  const tailRef = React.useRef<{ key: string | null; count: number; tailId: string | null } | null>(null);
-  React.useEffect(() => {
-    const previous = tailRef.current;
-    tailRef.current = { key: currentSessionKey, count: sessionMessageCount, tailId: latestTailEntryId };
-    if (!previous || !currentSessionKey || previous.key !== currentSessionKey) return;
-    const appended = sessionMessageCount > previous.count
-      || (latestTailEntryId !== null && latestTailEntryId !== previous.tailId);
-    if (!appended) return;
-    if (sessionIsWorkingRef.current || stateRef.current !== 'following') return;
-    scrollToBottom(true);
-    beginEntryStick();
-  }, [beginEntryStick, currentSessionKey, latestTailEntryId, scrollToBottom, sessionMessageCount]);
-
-  const notifyContentChange = React.useCallback(
-    (reason?: ContentChangeReason) => {
-      if (reason === 'animation') {
-        animationGuardUntilRef.current = now() + ANIMATION_GUARD_MS;
-      }
-      updateOverflowAndButton();
-      if (entryStickRef.current) {
-        scrollToBottom(true);
-        armEntryStickQuiet();
-        return;
-      }
-      if (stateRef.current === 'following') {
-        scrollToBottom(false);
-      }
-    },
-    [armEntryStickQuiet, scrollToBottom, updateOverflowAndButton],
-  );
-
-  const animationHandlersRef = React.useRef<Map<string, AnimationHandlers>>(new Map());
-
-  const getAnimationHandlers = React.useCallback(
-    (messageId: string): AnimationHandlers => {
-      const cached = animationHandlersRef.current.get(messageId);
-      if (cached) return cached;
-
-      const kick = () => {
-        if (stateRef.current === 'following') {
-          scrollToBottom(false);
-        }
-      };
-
-      const handlers: AnimationHandlers = {
-        onChunk: kick,
-        onComplete: () => {
-          updateOverflowAndButton();
-        },
-        onStreamingCandidate: () => {},
-        onAnimationStart: () => {},
-        onAnimatedHeightChange: kick,
-        onReservationCancelled: () => {},
-      };
-      animationHandlersRef.current.set(messageId, handlers);
-      return handlers;
-    },
-    [scrollToBottom, updateOverflowAndButton],
-  );
-
-  React.useEffect(() => {
-    return () => {
-      if (autoTimerRef.current) {
-        clearTimeout(autoTimerRef.current);
-        autoTimerRef.current = null;
-      }
-      if (settleTimerRef.current) {
-        clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = null;
-      }
-      endEntryStick();
-    };
-  }, [endEntryStick]);
-
-  useAutoFollowTurnObserver(containerEl, onActiveTurnChange);
+    const before = tail.current;
+    tail.current = { sessionKey, messageCount, latestTailEntryId };
+    if (before.sessionKey !== sessionKey) return;
+    if (messageCount > before.messageCount || (latestTailEntryId !== null && latestTailEntryId !== before.latestTailEntryId)) chat.rowAdded();
+  }, [chat, latestTailEntryId, messageCount, sessionKey]);
 
   return {
     scrollRef,
-    state,
-    isPinned: state === 'following',
-    isOverflowing,
-    isFollowingProgrammatically,
-    showScrollButton,
-    notifyContentChange,
-    getAnimationHandlers,
-    goToBottom,
-    scrollToBottomOnSend,
-    releaseAutoFollow,
-    restoreSnapshot,
+    container,
+    ...view,
+    contentChanged: chat.contentChanged,
+    goToEnd: chat.follow,
+    release: chat.release,
   };
 };

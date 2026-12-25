@@ -20,7 +20,7 @@ import { isCapacitorApp } from '@/lib/platform';
  * as the quick-access sheet (see `MobileServersPage`).
  *
  * Rows and the add-server flow render through the shared server components;
- * probing, import (direct-then-relay race and redeem), and persistence live
+ * probing, import, and persistence live
  * in useDesktopServers, shared with the desktop host switcher.
  */
 export const ServersPage: React.FC<{

@@ -1,302 +1,132 @@
 import { describe, expect, test } from 'bun:test'
-import { normalizeExtensionCommandArgs, parseExtensionChatItem, PI_EXTENSION_CARD_TYPE, renderRestatesText, tidyMessageRender } from './extension-ui'
 
-describe('normalizeExtensionCommandArgs', () => {
-  test('removes command separators and control characters', () => {
-    expect(normalizeExtensionCommandArgs(' first\n/second\r\tvalue\u0000 ')).toBe('first /second  value')
+import { parseExtensionChatItem } from './extension-ui'
+import { renderRestatesText, tidyMessageRender } from './message-render'
+
+const card = (data: unknown, customType = 'pichamber.card') => {
+  const parsed = parseExtensionChatItem({ customType, data })
+  return parsed.kind === 'ui' ? parsed.descriptor : parsed.kind
+}
+const body = (component: string, props: unknown) => {
+  const parsed = card({ component, props })
+  return typeof parsed === 'string' ? parsed : parsed.component
+}
+
+describe('what an extension can put on a card', () => {
+  const steps = Array.from({ length: 205 }, (_, index) => ({ kind: 'tool', text: `step ${index}` }))
+
+  test.each([
+    ['markdown', { body: 'ok' }, { component: 'markdown', body: 'ok' }],
+    ['markdown', { text: 'ok' }, { component: 'markdown', body: 'ok' }],
+    ['markdown', {}, 'fallback'],
+    ['kv', { rows: [{ label: 'Files', value: '12', tone: 'loud' }, { label: 'Bare' }, { value: 'no label' }, 7] },
+      { component: 'kv', rows: [{ label: 'Files', value: '12', tone: 'neutral' }, { label: 'Bare', value: '' }] }],
+    ['kv', { rows: [] }, 'fallback'],
+    ['list', { items: [{ label: 'a', value: '1', tone: 'error' }] }, { component: 'list', items: [{ label: 'a', value: '1', tone: 'error' }] }],
+    ['list', { rows: [{ label: 'a' }] }, { component: 'list', items: [{ label: 'a', value: '' }] }],
+    ['table', { columns: ['File', 'Status'], rows: [['a.ts', 'done', 'extra'], [3], 'no row'] },
+      { component: 'table', columns: ['File', 'Status'], rows: [['a.ts', 'done'], ['']] }],
+    ['table', { columns: [], rows: [['a']] }, 'fallback'],
+    ['progress', { label: 'Indexed', value: 40, max: 200 }, { component: 'progress', label: 'Indexed', value: 40, max: 200 }],
+    ['progress', { value: 40, max: 0 }, { component: 'progress', value: 40, max: 100 }],
+    ['progress', { value: 'half' }, 'fallback'],
+    ['badges', { items: [{ label: 'ok', tone: 'success' }, 'plain', 42, { tone: 'info' }] },
+      { component: 'badges', items: [{ label: 'ok', tone: 'success' }, { label: 'plain', tone: 'neutral' }] }],
+    ['code', { code: 'ls', language: 'sh' }, { component: 'code', code: 'ls', language: 'sh' }],
+    ['steps', { steps: [{ kind: 'tool', text: 'ls', state: 'failed' }, 'said', { text: ' ' }, { text: 'x'.repeat(2_001), state: 'odd' }] },
+      { component: 'steps', steps: [{ kind: 'tool', text: 'ls', state: 'failed' }, { kind: 'text', text: 'said' }, { kind: 'text', text: `${'x'.repeat(2_000)}…` }] }],
+    // A long run keeps its latest steps.
+    ['steps', { steps }, { component: 'steps', steps: steps.slice(5) }],
+    ['hologram', { whatever: true }, 'fallback'],
+  ])('%s %j', (component, props, shown) => {
+    expect(body(component, props)).toEqual(shown as never)
   })
-})
 
-describe('parseExtensionChatItem', () => {
-  test('keeps a card id and reads steps, the latest 200', () => {
-    const steps = Array.from({ length: 205 }, (_, index) => ({ kind: 'tool', text: `step ${index}` }))
-    const parsed = parseExtensionChatItem({ customType: PI_EXTENSION_CARD_TYPE, data: { id: 'run-1', component: 'steps', props: { steps } } })
-    expect(parsed.kind).toBe('ui')
-    if (parsed.kind !== 'ui' || parsed.descriptor.component.component !== 'steps') throw new Error('expected steps')
-    expect(parsed.descriptor.id).toBe('run-1')
-    expect(parsed.descriptor.component.steps).toHaveLength(200)
-    expect(parsed.descriptor.component.steps[0]).toEqual({ kind: 'tool', text: 'step 5' })
-  })
-
-  test('passes a card\'s blocks through for the card to parse', () => {
+  test('a card has a title and blocks, and an empty list of blocks is no card', () => {
     const blocks = [{ component: 'items', props: { items: [{ id: 'a', title: 'scout' }] } }]
-    const parsed = parseExtensionChatItem({ customType: PI_EXTENSION_CARD_TYPE, data: { id: 'run', title: 'Run', blocks } })
-    if (parsed.kind !== 'ui') throw new Error('expected a card')
-    expect(parsed.descriptor.blocks).toBe(blocks)
-    expect(parsed.descriptor.title).toBe('Run')
-    // An empty list is no card body: the entry falls back like any unreadable card.
-    expect(parseExtensionChatItem({ customType: PI_EXTENSION_CARD_TYPE, data: { blocks: [] } }).kind).toBe('fallback')
+    expect(card({ title: 'Run', blocks })).toMatchObject({ title: 'Run', blocks })
+    expect(card({ blocks: [] })).toBe('fallback')
   })
 
-  test('reads a card saved as pichamber.ui by 1.0.6 the same as a pichamber.card', () => {
-    const data = { title: 'Deploy', component: 'badges', props: { items: [{ label: 'ok' }] }, actions: [{ label: 'Go', command: 'go' }] }
-    const saved = parseExtensionChatItem({ customType: 'pichamber.ui', data: { protocol: 'pichamber-extension-ui', version: 1, ...data } })
-    expect(saved.kind).toBe('ui')
-    expect(saved).toEqual(parseExtensionChatItem({ customType: PI_EXTENSION_CARD_TYPE, data }))
+  test('cards from earlier releases and nested payloads read the same, a later protocol does not', () => {
+    const data = { title: 'Deploy', component: 'badges', props: { items: ['ok'] } }
+    const expected = card(data)
+    expect(expected).toMatchObject({ title: 'Deploy' })
+    expect(card({ protocol: 'pichamber-extension-ui', version: 1, ...data }, 'pichamber.ui')).toEqual(expected)
+    expect(card({ ui: data }, 'pichamber.explore')).toEqual(expected)
+    expect(card({ protocol: 'pichamber-extension-ui', version: 99, ...data })).toBe('fallback')
   })
 
-  test('parses a pichamber.card entry descriptor', () => {
-    const parsed = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        title: 'Explore',
-        component: 'progress',
-        props: { label: 'Indexed', value: 40, max: 200 },
-        actions: [{ label: 'Focus', command: 'explore:focus', args: 'src' }],
-      },
-    })
-    expect(parsed.kind).toBe('ui')
-    if (parsed.kind !== 'ui') return
-    expect(parsed.descriptor.title).toBe('Explore')
-    expect(parsed.descriptor.component).toEqual({
-      component: 'progress',
-      label: 'Indexed',
-      value: 40,
-      max: 200,
-    })
-    expect(parsed.descriptor.actions).toEqual([
-      { label: 'Focus', command: 'explore:focus', args: 'src' },
-    ])
-  })
-
-  test('accepts nested ui payload and namespaced custom types', () => {
-    const nested = parseExtensionChatItem({
-      customType: 'pichamber.explore',
-      data: {
-        ui: { component: 'kv', props: { rows: [{ label: 'Files', value: '12' }] } },
-      },
-    })
-    expect(nested.kind).toBe('ui')
-    if (nested.kind === 'ui') {
-      expect(nested.descriptor.component.component).toBe('kv')
+  test('anything else shows its name, text and data', () => {
+    const shown = (item: Parameters<typeof parseExtensionChatItem>[0]) => {
+      const parsed = parseExtensionChatItem(item)
+      return parsed.kind === 'fallback' ? [parsed.title, parsed.body] : parsed.kind
     }
-  })
-
-  test('falls back to a generic card for unknown components', () => {
-    const parsed = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: { component: 'hologram', props: { whatever: true } },
-      text: 'note',
-    })
-    expect(parsed.kind).toBe('fallback')
-    if (parsed.kind !== 'fallback') return
-    expect(parsed.title).toBe(PI_EXTENSION_CARD_TYPE)
-    expect(parsed.body).toContain('hologram')
-    expect(parsed.body).toContain('note')
-  })
-
-  test('renders actions even when the component is unknown', () => {
-    const parsed = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        component: 'unknown-thing',
-        actions: [{ label: 'Run', command: 'ext.run' }],
-      },
-    })
-    expect(parsed.kind).toBe('ui')
-    if (parsed.kind !== 'ui') return
-    expect(parsed.descriptor.actions?.map((action) => ('command' in action ? action.command : null))).toEqual(['ext.run'])
-  })
-
-  test('rejects unsafe action commands', () => {
-    const parsed = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        component: 'badges',
-        props: { items: ['a'] },
-        actions: [
-          { label: 'ok', command: 'good' },
-          { label: 'leading slash', command: '/review' },
-          { label: 'slash', command: 'a/b' },
-          { label: 'traversal', command: '..etc' },
-          { label: 'space', command: 'run now' },
-          { label: 'no label' },
-        ],
-      },
-    })
-    expect(parsed.kind).toBe('ui')
-    if (parsed.kind !== 'ui') return
-    // Same rule as composer controls: one leading `/` is dropped.
-    expect(parsed.descriptor.actions?.map((action) => ('command' in action ? action.command : null))).toEqual(['good', 'review'])
-  })
-
-  test('non-pichamber custom types render as fallback with their content', () => {
-    const fromMessage = parseExtensionChatItem({
-      customType: 'my-extension',
-      details: { count: 3 },
-      text: 'Status update',
-    })
-    expect(fromMessage.kind).toBe('fallback')
-    if (fromMessage.kind !== 'fallback') return
-    expect(fromMessage.title).toBe('my-extension')
-    expect(fromMessage.body).toContain('"count": 3')
-
-    const fromEntry = parseExtensionChatItem({
-      customType: 'internal-state',
-      data: { items: [1, 2] },
-    })
-    expect(fromEntry.kind).toBe('fallback')
-  })
-
-  test('handles versioned protocol and unknown versions as fallback', () => {
-    const versioned = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        protocol: 'pichamber-extension-ui',
-        version: 1,
-        component: 'markdown',
-        props: { body: 'ok' },
-      },
-    })
-    expect(versioned.kind).toBe('ui')
-
-    const future = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        protocol: 'pichamber-extension-ui',
-        version: 99,
-        component: 'markdown',
-        props: { body: 'future' },
-      },
-    })
-    expect(future.kind).toBe('fallback')
-  })
-
-  test('validates table and badge payloads', () => {
-    const table = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        component: 'table',
-        props: { columns: ['File', 'Status'], rows: [['a.ts', 'done'], ['ignored']] },
-      },
-    })
-    expect(table.kind).toBe('ui')
-    if (table.kind === 'ui' && table.descriptor.component.component === 'table') {
-      expect(table.descriptor.component.rows).toHaveLength(2)
-    } else {
-      throw new Error('expected table component')
-    }
-
-    const badges = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        component: 'badges',
-        props: { items: [{ label: 'ok', tone: 'success' }, 'plain', 42] },
-      },
-    })
-    expect(badges.kind).toBe('ui')
-    if (badges.kind === 'ui' && badges.descriptor.component.component === 'badges') {
-      expect(badges.descriptor.component.items).toEqual([
-        { label: 'ok', tone: 'success' },
-        { label: 'plain', tone: 'neutral' },
-      ])
-    }
+    const [title, text] = shown({ customType: 'pichamber.card', data: { component: 'hologram' }, text: 'note' })
+    expect(title).toBe('pichamber.card')
+    expect(text).toContain('hologram')
+    expect(text).toContain('note')
+    expect(shown({ customType: 'my-extension', details: { count: 3 }, text: 'Status' })[0]).toBe('my-extension')
+    expect(shown({ customType: 'my-extension', details: { count: 3 }, text: 'Status' })[1]).toContain('"count": 3')
+    expect(shown({ customType: 'internal-state', data: { component: 'badges', props: { items: ['a'] } } })[0]).toBe('internal-state')
   })
 })
 
-describe('generalized card actions', () => {
-  test('parses icon, disabled, loading, confirm, and promptForArgs fields', () => {
-    const parsed = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        component: 'markdown',
-        props: { body: 'Agents' },
-        actions: [
-          {
-            label: 'Cancel',
-            command: 'agents-cancel',
-            args: 'research',
-            icon: 'close',
-            confirm: 'Cancel the research agent?',
-          },
-          { label: 'Spawn', command: 'agents-spawn', promptForArgs: { label: 'Agent name', placeholder: 'research' } },
-          { label: 'Frozen', command: 'agents-frozen', disabled: true, loading: true },
-        ],
-      },
-    })
-    expect(parsed.kind).toBe('ui')
-    if (parsed.kind !== 'ui') throw new Error('expected ui')
-    expect(parsed.descriptor.actions?.[0]).toEqual({
-      label: 'Cancel',
-      command: 'agents-cancel',
-      args: 'research',
-      icon: 'close',
-      confirm: 'Cancel the research agent?',
-    })
-    expect(parsed.descriptor.actions?.[1]).toEqual({
-      label: 'Spawn',
-      command: 'agents-spawn',
-      promptForArgs: { label: 'Agent name', placeholder: 'research' },
-    })
-    expect(parsed.descriptor.actions?.[2]).toEqual({
-      label: 'Frozen',
-      command: 'agents-frozen',
-      disabled: true,
-      loading: true,
-    })
-  })
+describe('card buttons', () => {
+  const action = (raw: unknown) => {
+    // An unknown component still shows its buttons.
+    const parsed = card({ component: 'unknown-thing', actions: [raw] })
+    return typeof parsed === 'string' ? null : parsed.actions?.[0]
+  }
 
-  test('truncates oversized action text and drops hostile commands', () => {
-    const parsed = parseExtensionChatItem({
-      customType: PI_EXTENSION_CARD_TYPE,
-      data: {
-        component: 'markdown',
-        props: { body: '' },
-        actions: [
-          { label: `${'x'.repeat(300)}`, command: 'ok-command', args: `${'y'.repeat(5000)}` },
-          { label: 'Bad', command: '../escape' },
-          { label: 'Bad', command: 'a/b' },
-          { label: 'Long icon', command: 'ok-command', icon: `${'i'.repeat(100)}` },
-        ],
-      },
-    })
-    expect(parsed.kind).toBe('ui')
-    if (parsed.kind !== 'ui') throw new Error('expected ui')
-    expect(parsed.descriptor.actions).toHaveLength(2)
-    const actions = parsed.descriptor.actions ?? []
-    const first = actions[0]
-    const longIcon = actions[1]
-    expect(first?.label).toHaveLength(128)
-    expect(first && 'args' in first ? first.args : undefined).toHaveLength(2_000)
-    expect(longIcon?.icon).toHaveLength(64)
+  test.each([
+    [{ label: 'Focus', command: 'explore:focus', args: ' src\n/lib\u0000 ' }, { label: 'Focus', command: 'explore:focus', args: 'src /lib' }],
+    [{ label: 'Review', command: '/review' }, { label: 'Review', command: 'review' }],
+    [{ label: 'Stop', command: 'stop', icon: 'close', variant: 'ghost', confirm: 'Stop it?' }, { label: 'Stop', command: 'stop', icon: 'close', variant: 'ghost', confirm: 'Stop it?' }],
+    [{ label: 'Spawn', command: 'spawn', promptForArgs: { label: 'Name', placeholder: 'research' } }, { label: 'Spawn', command: 'spawn', promptForArgs: { label: 'Name', placeholder: 'research' } }],
+    [{ label: 'Frozen', command: 'frozen', disabled: true, loading: true, variant: 'loud' }, { label: 'Frozen', command: 'frozen', disabled: true, loading: true }],
+    [{ label: 'x'.repeat(300), command: 'ok', args: 'y'.repeat(5_000), icon: 'i'.repeat(100) }, { label: 'x'.repeat(128), command: 'ok', args: 'y'.repeat(2_000), icon: 'i'.repeat(64) }],
+    [{ label: 'Open', open: { panel: 'crew', item: 'run-1' } }, { label: 'Open', open: { panel: 'crew', item: 'run-1' } }],
+    [{ label: 'Open', open: { panel: 'Not OK' } }, null],
+    [{ label: 'Open', open: { panel: 'crew', item: 'Not OK' } }, null],
+    [{ label: 'slash', command: 'a/b' }, null],
+    [{ label: 'traversal', command: '../escape' }, null],
+    [{ label: 'space', command: 'run now' }, null],
+    [{ label: 'no command' }, null],
+    [{ command: 'no-label' }, null],
+  ])('%j', (raw, shown) => {
+    expect(action(raw) ?? null).toEqual(shown as never)
   })
 })
 
-describe('renderRestatesText', () => {
-  const FILL = '\u001b[48;2;20;40;20m';
-  const RESET = '\u001b[49m';
-  const TEXT = '## Result\n\nDoctor report\n\nRuntime\n- cwd: /work/project\n- async support: available';
+describe("an extension's own drawing of its message", () => {
+  const FILL = '\u001b[48;2;20;40;20m'
+  const RESET = '\u001b[49m'
+  const TEXT = '## Result\n\nDoctor report\n\nRuntime\n- cwd: /work/project\n- async support: available'
+  const COPY = ['Doctor report', 'Runtime', '- cwd: /work/project', '- async support: available']
 
-  test('a fill-only, hard-wrapped copy of the text restates it', () => {
-    const drawn = ['', `${FILL} Doctor report        ${RESET}`, `${FILL} Runtime              ${RESET}`, `${FILL} - cwd: /work/proj    ${RESET}`, `${FILL} ect                  ${RESET}`, `${FILL} - async support: available ${RESET}`];
-    expect(renderRestatesText({ message: ['Doctor report · 5 lines'], messageExpanded: drawn }, TEXT)).toBe(true);
-    expect(renderRestatesText({ message: ['Doctor report', 'Runtime', '- cwd: /work/project', '- async support: available'] }, TEXT)).toBe(true);
-  });
+  test.each([
+    ['a filled, hard-wrapped copy', { message: ['Doctor report · 5 lines'], messageExpanded: ['', ...['Doctor report', 'Runtime', '- cwd: /work/proj', 'ect', '- async support: available'].map((line) => `${FILL} ${line}   ${RESET}`)] }, TEXT, true],
+    ['a plain copy', { message: COPY }, TEXT, true],
+    ['a coloured copy', { message: ['\u001b[32mDoctor report\u001b[39m', ...COPY.slice(1)] }, TEXT, false],
+    ['a summary', { message: ['✓ Doctor report', '2 checks'] }, TEXT, false],
+    ['no text to compare', { message: ['Doctor report'] }, undefined, false],
+    // Two fills draw something: a bar, a badge.
+    ['two fills', { message: [`${FILL}Doctor report Runtime${RESET}`, `\u001b[48;2;90;0;0m- cwd: /work/project - async support: available${RESET}`] }, TEXT, false],
+  ])('%s restates the text or not', (_name, render, text, restates) => {
+    expect(renderRestatesText(render, text)).toBe(restates)
+  })
 
-  test('colour, a summary, or no text keeps the render', () => {
-    expect(renderRestatesText({ message: ['\u001b[32mDoctor report\u001b[39m', 'Runtime', '- cwd: /work/project', '- async support: available'] }, TEXT)).toBe(false);
-    expect(renderRestatesText({ message: ['✓ Doctor report', '2 checks'] }, TEXT)).toBe(false);
-    expect(renderRestatesText({ message: ['Doctor report'] }, undefined)).toBe(false);
-    // Two different fills draw something (a bar, a badge).
-    expect(renderRestatesText({ message: [`${FILL}Doctor report Runtime${RESET}`, `\u001b[48;2;90;0;0m- cwd: /work/project - async support: available${RESET}`] }, TEXT)).toBe(false);
-  });
-});
-
-describe('tidyMessageRender', () => {
-  const FILL = '\u001b[48;2;1;1;5m';
-  const OFF = '\u001b[49m';
-
-  test('a box filled with one background loses the fill, its padding rows, indent, and trailing spaces', () => {
-    const box = ['', `${FILL}${' '.repeat(30)}${OFF}`, `${FILL} Doctor report · 50 lines     ${OFF}`, `${FILL} \u001b[38;2;1;1;9m  Press the expand key for full output\u001b[39m${OFF}`, `${FILL}${' '.repeat(30)}${OFF}`];
-    expect(tidyMessageRender(box, { dropKeyHints: true })).toEqual(['Doctor report · 50 lines']);
-    // Without a Show more of the chat's own, the hint stays; its colour too.
-    expect(tidyMessageRender(box)).toEqual(['Doctor report · 50 lines', '\u001b[38;2;1;1;9m  Press the expand key for full output']);
-  });
-
-  test('backgrounds that draw something stay', () => {
-    const bars = ['\u001b[42m   \u001b[49m ok', '\u001b[41m \u001b[49m failed'];
-    expect(tidyMessageRender(bars)).toEqual(bars);
-    expect(tidyMessageRender(['  a', '    b', ''])).toEqual(['a', '  b']);
-    expect(tidyMessageRender(['ctrl+o to expand'], { dropKeyHints: true })).toEqual([]);
-  });
-});
+  const hint = '\u001b[38;2;1;1;9m  Press the expand key for full output'
+  const box = ['', `${FILL}${' '.repeat(30)}${RESET}`, `${FILL} Doctor report     ${RESET}`, `${FILL} ${hint}\u001b[39m${RESET}`, `${FILL}${' '.repeat(30)}${RESET}`]
+  const bars = ['\u001b[42m   \u001b[49m ok', '\u001b[41m \u001b[49m failed']
+  test.each([
+    ['one fill goes, with its padding', box, false, ['Doctor report', hint]],
+    ['a terminal key hint goes beside our own Show more', box, true, ['Doctor report']],
+    ['only a key hint', ['ctrl+o to expand'], true, []],
+    ['backgrounds that draw something stay', bars, false, bars],
+    ['the common indent goes', ['  a', '    b', ''], false, ['a', '  b']],
+  ])('%s', (_name, lines, dropKeyHints, shown) => {
+    expect(tidyMessageRender(lines, { dropKeyHints })).toEqual(shown)
+  })
+})

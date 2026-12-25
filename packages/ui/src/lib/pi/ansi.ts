@@ -1,231 +1,171 @@
 /**
- * ANSI escape handling and SGR segment parsing for pi extension-authored text.
+ * ANSI escape handling and SGR segment parsing for text a Pi extension wrote.
  *
- * Pi TUI extensions style status texts, widget lines, notify messages, and
- * dialog strings with ANSI SGR escapes (`ctx.ui.theme.fg(...)`, basic 16-color,
- * 256-color, or 24-bit truecolor).
- *
- * Semantic theme colors from `ctx.ui.theme.fg(color, text)` are encoded as
- * truecolor SGR sequences with a reserved marker tuple (r=1, g=1, b=index):
+ * Pi's terminal extensions style status texts, widget lines, notices, and
+ * dialog strings with SGR escapes: the 16 basic colours, 256 colours, or
+ * 24-bit colour. A theme colour (`ctx.ui.theme.fg(color, text)`) travels as
+ * the reserved 24-bit colour `rgb(1, 1, <index>)`:
  *   fg: \x1b[38;2;1;1;<index>m … \x1b[39m
  *   bg: \x1b[48;2;1;1;<index>m … \x1b[49m
  *
- * IMPORTANT: THEME_COLORS and THEME_BG_COLORS must stay strictly in sync with
- * packages/web/server/lib/pi/session-daemon/extension-theme.js on the server side.
+ * IMPORTANT: the index is the place in the two theme lists below, which must
+ * name the same colours in the same order as
+ * packages/web/server/lib/pi/session-daemon/extension-theme.js.
  */
 
 import type { CSSProperties } from 'react';
 
-export const THEME_COLORS = Object.freeze([
-  'accent',
-  'border',
-  'borderAccent',
-  'borderMuted',
-  'success',
-  'error',
-  'warning',
-  'muted',
-  'dim',
-  'text',
-  'thinkingText',
-  'scrollbarTrack',
-  'scrollbarThumb',
-  'searchMatchText',
-  'userMessageText',
-  'customMessageText',
-  'customMessageLabel',
-  'toolTitle',
-  'toolOutput',
-  'mdHeading',
-  'mdLink',
-  'mdLinkUrl',
-  'mdCode',
-  'mdCodeBlock',
-  'mdCodeBlockBorder',
-  'mdQuote',
-  'mdQuoteBorder',
-  'mdHr',
-  'mdListBullet',
-  'toolDiffAdded',
-  'toolDiffRemoved',
-  'toolDiffContext',
-  'syntaxComment',
-  'syntaxKeyword',
-  'syntaxFunction',
-  'syntaxVariable',
-  'syntaxString',
-  'syntaxNumber',
-  'syntaxType',
-  'syntaxOperator',
-  'syntaxPunctuation',
-  'thinkingOff',
-  'thinkingMinimal',
-  'thinkingLow',
-  'thinkingMedium',
-  'thinkingHigh',
-  'thinkingXhigh',
-  'thinkingMax',
-  'bashMode',
-] as const);
+const THEME_FOREGROUNDS = {
+  accent: 'var(--primary)',
+  border: 'var(--border)',
+  borderAccent: 'var(--primary)',
+  borderMuted: 'var(--border)',
+  success: 'var(--status-success)',
+  error: 'var(--status-error)',
+  warning: 'var(--status-warning)',
+  muted: 'var(--muted-foreground)',
+  dim: 'var(--muted-foreground)',
+  text: 'var(--foreground)',
+  thinkingText: 'var(--muted-foreground)',
+  scrollbarTrack: 'transparent',
+  scrollbarThumb: 'var(--oc-scrollbar-thumb, var(--muted-foreground))',
+  searchMatchText: 'var(--foreground)',
+  userMessageText: 'var(--foreground)',
+  customMessageText: 'var(--foreground)',
+  customMessageLabel: 'var(--muted-foreground)',
+  toolTitle: 'var(--tools-title)',
+  toolOutput: 'var(--tools-description)',
+  mdHeading: 'var(--markdown-heading1, var(--primary))',
+  mdLink: 'var(--markdown-link, var(--primary))',
+  mdLinkUrl: 'var(--muted-foreground)',
+  mdCode: 'var(--markdown-inline-code, var(--syntax-string, var(--status-success)))',
+  mdCodeBlock: 'var(--syntax-foreground, var(--foreground))',
+  mdCodeBlockBorder: 'var(--tools-border, var(--border))',
+  mdQuote: 'var(--markdown-blockquote, var(--muted-foreground))',
+  mdQuoteBorder: 'var(--markdown-blockquote-border, var(--border))',
+  mdHr: 'var(--markdown-hr, var(--border))',
+  mdListBullet: 'var(--markdown-list-marker, var(--primary))',
+  toolDiffAdded: 'var(--tools-edit-added, var(--status-success))',
+  toolDiffRemoved: 'var(--tools-edit-removed, var(--status-error))',
+  toolDiffContext: 'var(--muted-foreground)',
+  syntaxComment: 'var(--syntax-comment, var(--muted-foreground))',
+  syntaxKeyword: 'var(--syntax-keyword, var(--primary))',
+  syntaxFunction: 'var(--syntax-function, var(--primary))',
+  syntaxVariable: 'var(--syntax-variable, var(--foreground))',
+  syntaxString: 'var(--syntax-string, var(--status-success))',
+  syntaxNumber: 'var(--syntax-number, var(--status-warning))',
+  syntaxType: 'var(--syntax-type, var(--status-info))',
+  syntaxOperator: 'var(--syntax-operator, var(--foreground))',
+  syntaxPunctuation: 'var(--syntax-punctuation, var(--muted-foreground))',
+  thinkingOff: 'var(--muted-foreground)',
+  thinkingMinimal: 'var(--muted-foreground)',
+  thinkingLow: 'var(--muted-foreground)',
+  thinkingMedium: 'var(--muted-foreground)',
+  thinkingHigh: 'var(--muted-foreground)',
+  thinkingXhigh: 'var(--muted-foreground)',
+  thinkingMax: 'var(--muted-foreground)',
+  bashMode: 'var(--primary)',
+} as const;
 
-export const THEME_BG_COLORS = Object.freeze([
-  'selectedBg',
-  'searchMatchBg',
-  'userMessageBg',
-  'customMessageBg',
-  'toolPendingBg',
-  'toolSuccessBg',
-  'toolErrorBg',
-] as const);
+const THEME_BACKGROUNDS = {
+  selectedBg: 'var(--interactive-selection)',
+  searchMatchBg: 'var(--interactive-selection)',
+  userMessageBg: 'var(--surface-elevated, var(--card))',
+  customMessageBg: 'var(--surface-muted)',
+  toolPendingBg: 'var(--status-warning-background, color-mix(in srgb, var(--status-warning) 15%, transparent))',
+  toolSuccessBg: 'var(--status-success-background, color-mix(in srgb, var(--status-success) 15%, transparent))',
+  toolErrorBg: 'var(--status-error-background, color-mix(in srgb, var(--status-error) 15%, transparent))',
+} as const;
+
+export const THEME_COLORS = Object.keys(THEME_FOREGROUNDS);
+export const THEME_BG_COLORS = Object.keys(THEME_BACKGROUNDS);
+
+/** The 8 basic colours; the bright ones look the same in the app's theme. */
+const BASIC_FOREGROUNDS = [
+  'var(--muted-foreground)', // black
+  'var(--status-error)', // red
+  'var(--status-success)', // green
+  'var(--status-warning)', // yellow
+  'var(--status-info)', // blue
+  'var(--primary)', // magenta
+  'var(--status-info)', // cyan
+  'var(--foreground)', // white
+];
+
+const statusTint = (status: string): string => (
+  `var(--status-${status}-background, color-mix(in srgb, var(--status-${status}) 15%, transparent))`
+);
+
+const BASIC_BACKGROUNDS = [
+  'var(--muted)',
+  statusTint('error'),
+  statusTint('success'),
+  statusTint('warning'),
+  statusTint('info'),
+  'var(--surface-elevated)',
+  statusTint('info'),
+  'var(--surface-elevated)',
+];
 
 /**
- * Each colour below can be overridden by `--term-<name>` (Pi's theme names,
- * `--term-ansi-0..15` for the 16 basic colours, `--term-background` and
+ * Each colour can be overridden by `--term-<name>` (Pi's theme names,
+ * `--term-ansi-0..15` for the basic colours, `--term-background` and
  * `--term-foreground`). Only extension surfaces set them, to draw with a
  * terminal palette; everywhere else the app's tokens apply.
  */
 const termVar = (name: string, fallback: string): string => `var(--term-${name}, ${fallback})`;
 
-const APP_THEME_COLOR_VARS: Readonly<Record<number, string>> = Object.freeze({
-  0: 'var(--primary)', // accent
-  1: 'var(--border)', // border
-  2: 'var(--primary)', // borderAccent
-  3: 'var(--border)', // borderMuted
-  4: 'var(--status-success)', // success
-  5: 'var(--status-error)', // error
-  6: 'var(--status-warning)', // warning
-  7: 'var(--muted-foreground)', // muted
-  8: 'var(--muted-foreground)', // dim
-  9: 'var(--foreground)', // text
-  10: 'var(--muted-foreground)', // thinkingText
-  11: 'transparent', // scrollbarTrack
-  12: 'var(--oc-scrollbar-thumb, var(--muted-foreground))', // scrollbarThumb
-  13: 'var(--foreground)', // searchMatchText
-  14: 'var(--foreground)', // userMessageText
-  15: 'var(--foreground)', // customMessageText
-  16: 'var(--muted-foreground)', // customMessageLabel
-  17: 'var(--tools-title)', // toolTitle
-  18: 'var(--tools-description)', // toolOutput
-  19: 'var(--markdown-heading1, var(--primary))', // mdHeading
-  20: 'var(--markdown-link, var(--primary))', // mdLink
-  21: 'var(--muted-foreground)', // mdLinkUrl
-  22: 'var(--markdown-inline-code, var(--syntax-string, var(--status-success)))', // mdCode
-  23: 'var(--syntax-foreground, var(--foreground))', // mdCodeBlock
-  24: 'var(--tools-border, var(--border))', // mdCodeBlockBorder
-  25: 'var(--markdown-blockquote, var(--muted-foreground))', // mdQuote
-  26: 'var(--markdown-blockquote-border, var(--border))', // mdQuoteBorder
-  27: 'var(--markdown-hr, var(--border))', // mdHr
-  28: 'var(--markdown-list-marker, var(--primary))', // mdListBullet
-  29: 'var(--tools-edit-added, var(--status-success))', // toolDiffAdded
-  30: 'var(--tools-edit-removed, var(--status-error))', // toolDiffRemoved
-  31: 'var(--muted-foreground)', // toolDiffContext
-  32: 'var(--syntax-comment, var(--muted-foreground))', // syntaxComment
-  33: 'var(--syntax-keyword, var(--primary))', // syntaxKeyword
-  34: 'var(--syntax-function, var(--primary))', // syntaxFunction
-  35: 'var(--syntax-variable, var(--foreground))', // syntaxVariable
-  36: 'var(--syntax-string, var(--status-success))', // syntaxString
-  37: 'var(--syntax-number, var(--status-warning))', // syntaxNumber
-  38: 'var(--syntax-type, var(--status-info))', // syntaxType
-  39: 'var(--syntax-operator, var(--foreground))', // syntaxOperator
-  40: 'var(--syntax-punctuation, var(--muted-foreground))', // syntaxPunctuation
-  41: 'var(--muted-foreground)', // thinkingOff
-  42: 'var(--muted-foreground)', // thinkingMinimal
-  43: 'var(--muted-foreground)', // thinkingLow
-  44: 'var(--muted-foreground)', // thinkingMedium
-  45: 'var(--muted-foreground)', // thinkingHigh
-  46: 'var(--muted-foreground)', // thinkingXhigh
-  47: 'var(--muted-foreground)', // thinkingMax
-  48: 'var(--primary)', // bashMode
-});
+const themeVars = (colors: Record<string, string>): string[] => (
+  Object.entries(colors).map(([name, fallback]) => termVar(name, fallback))
+);
 
-export const THEME_COLOR_VARS: Readonly<Record<number, string>> = Object.freeze(Object.fromEntries(
-  Object.entries(APP_THEME_COLOR_VARS).map(([index, fallback]) => [index, termVar(THEME_COLORS[Number(index)]!, fallback)]),
-));
-
-const APP_THEME_BG_VARS: Readonly<Record<number, string>> = Object.freeze({
-  0: 'var(--interactive-selection)', // selectedBg
-  1: 'var(--interactive-selection)', // searchMatchBg
-  2: 'var(--surface-elevated, var(--card))', // userMessageBg
-  3: 'var(--surface-muted)', // customMessageBg
-  4: 'var(--status-warning-background, color-mix(in srgb, var(--status-warning) 15%, transparent))', // toolPendingBg
-  5: 'var(--status-success-background, color-mix(in srgb, var(--status-success) 15%, transparent))', // toolSuccessBg
-  6: 'var(--status-error-background, color-mix(in srgb, var(--status-error) 15%, transparent))', // toolErrorBg
-});
-
-export const THEME_BG_VARS: Readonly<Record<number, string>> = Object.freeze(Object.fromEntries(
-  Object.entries(APP_THEME_BG_VARS).map(([index, fallback]) => [index, termVar(THEME_BG_COLORS[Number(index)]!, fallback)]),
-));
-
-/** Palette slot (0-15) of an SGR colour code: 30-37/40-47 and 90-97/100-107. */
-const ansiSlot = (code: number): number => (code >= 90 ? (code >= 100 ? code - 92 : code - 82) : code % 10);
-
-const APP_BASIC_FG_COLORS: Readonly<Record<number, string>> = Object.freeze({
-  30: 'var(--muted-foreground)', // black
-  31: 'var(--status-error)', // red
-  32: 'var(--status-success)', // green
-  33: 'var(--status-warning)', // yellow
-  34: 'var(--status-info)', // blue
-  35: 'var(--primary)', // magenta
-  36: 'var(--status-info)', // cyan
-  37: 'var(--foreground)', // white
-  90: 'var(--muted-foreground)', // bright black
-  91: 'var(--status-error)', // bright red
-  92: 'var(--status-success)', // bright green
-  93: 'var(--status-warning)', // bright yellow
-  94: 'var(--status-info)', // bright blue
-  95: 'var(--primary)', // bright magenta
-  96: 'var(--status-info)', // bright cyan
-  97: 'var(--foreground)', // bright white
-});
-
-const BASIC_FG_COLORS: Readonly<Record<number, string>> = Object.freeze(Object.fromEntries(
-  Object.entries(APP_BASIC_FG_COLORS).map(([code, fallback]) => [code, termVar(`ansi-${ansiSlot(Number(code))}`, fallback)]),
-));
-
-const APP_BASIC_BG_COLORS: Readonly<Record<number, string>> = Object.freeze({
-  40: 'var(--muted)', // black
-  41: 'var(--status-error-background, color-mix(in srgb, var(--status-error) 15%, transparent))', // red
-  42: 'var(--status-success-background, color-mix(in srgb, var(--status-success) 15%, transparent))', // green
-  43: 'var(--status-warning-background, color-mix(in srgb, var(--status-warning) 15%, transparent))', // yellow
-  44: 'var(--status-info-background, color-mix(in srgb, var(--status-info) 15%, transparent))', // blue
-  45: 'var(--surface-elevated)', // magenta
-  46: 'var(--status-info-background, color-mix(in srgb, var(--status-info) 15%, transparent))', // cyan
-  47: 'var(--surface-elevated)', // white
-  100: 'var(--muted)',
-  101: 'var(--status-error-background, color-mix(in srgb, var(--status-error) 15%, transparent))',
-  102: 'var(--status-success-background, color-mix(in srgb, var(--status-success) 15%, transparent))',
-  103: 'var(--status-warning-background, color-mix(in srgb, var(--status-warning) 15%, transparent))',
-  104: 'var(--status-info-background, color-mix(in srgb, var(--status-info) 15%, transparent))',
-  105: 'var(--surface-elevated)',
-  106: 'var(--status-info-background, color-mix(in srgb, var(--status-info) 15%, transparent))',
-  107: 'var(--surface-elevated)',
-});
-
-const BASIC_BG_COLORS: Readonly<Record<number, string>> = Object.freeze(Object.fromEntries(
-  Object.entries(APP_BASIC_BG_COLORS).map(([code, fallback]) => [code, termVar(`ansi-${ansiSlot(Number(code))}`, fallback)]),
-));
-
-function xterm256ToColor(code: number): string {
-  if (code < 0 || code > 255) return 'var(--foreground)';
-  if (code < 16) {
-    return BASIC_FG_COLORS[code < 8 ? code + 30 : code - 8 + 90] ?? 'var(--foreground)';
-  }
-  if (code >= 232) {
-    const v = 8 + (code - 232) * 10;
-    return `rgb(${v}, ${v}, ${v})`;
-  }
-  const c = code - 16;
-  const b = c % 6;
-  const g = Math.floor(c / 6) % 6;
-  const r = Math.floor(c / 36);
-  const steps = [0, 95, 135, 175, 215, 255];
-  return `rgb(${steps[r]}, ${steps[g]}, ${steps[b]})`;
+interface Palette {
+  theme: string[];
+  /** Slots 0-15: the basic colours, then their bright ones. */
+  basic: string[];
 }
 
+const paletteOf = (theme: Record<string, string>, basic: string[]): Palette => ({
+  theme: themeVars(theme),
+  basic: [...basic, ...basic].map((fallback, slot) => termVar(`ansi-${slot}`, fallback)),
+});
+
+const FOREGROUND = paletteOf(THEME_FOREGROUNDS, BASIC_FOREGROUNDS);
+const BACKGROUND = paletteOf(THEME_BACKGROUNDS, BASIC_BACKGROUNDS);
+
+const CUBE_STEPS = [0, 95, 135, 175, 215, 255];
+
+/** One of the 256 colours: 16 basic ones, a 6×6×6 cube, then greys. */
+const color256 = (code: number): string => {
+  if (code > 255) return 'var(--foreground)';
+  // A basic colour is named by its text variable for backgrounds too.
+  if (code < 16) return FOREGROUND.basic[code];
+  if (code >= 232) {
+    const grey = 8 + (code - 232) * 10;
+    return `rgb(${grey}, ${grey}, ${grey})`;
+  }
+  const cell = code - 16;
+  const channels = [Math.floor(cell / 36), Math.floor(cell / 6) % 6, cell % 6];
+  return `rgb(${channels.map((step) => CUBE_STEPS[step]).join(', ')})`;
+};
+
+/** The colour after a `38` or `48`, if it is complete, and how many codes it takes. */
+const readExtendedColor = ([mode, ...codes]: number[], palette: Palette): { color?: string; length: number } => {
+  if (mode === 5) return { color: codes.length > 0 ? color256(codes[0]) : undefined, length: 2 };
+  if (mode !== 2) return { length: 0 };
+  const [r, g, b] = codes;
+  if (b === undefined) return { length: 4 };
+  const theme = r === 1 && g === 1 ? palette.theme[b] : undefined;
+  return { color: theme ?? `rgb(${r}, ${g}, ${b})`, length: 4 };
+};
+
+// CSI with its parameters and final byte, OSC, APC, other strings, and single escapes.
 // eslint-disable-next-line no-control-regex
-const ANSI_PATTERN = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|_[^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_][^\u001b]*\u001b\\|[@-Z\\-_])/g;
+const ANSI_PATTERN = /\u001b(?:\[([0-?]*)[ -/]*([@-~])|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|_[^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_][^\u001b]*\u001b\\|[@-Z\\-_])/g;
+
+/** OSC 8 hyperlink: ESC ] 8 ; params ; URI ST. */
 // eslint-disable-next-line no-control-regex
-const ANSI_TRUECOLOR_FG_PATTERN = /\u001b\[38;2;(\d+);(\d+);(\d+)m/;
+const HYPERLINK = /^\u001b\]8;[^;]*;(.*?)(?:\u0007|\u001b\\)$/;
 
 /**
  * The URL to open for an OSC 8 hyperlink, or undefined when it is not an
@@ -246,306 +186,117 @@ export function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, '');
 }
 
-/**
- * Extract a leading 24-bit foreground color as a CSS `rgb()` string, or
- * `undefined` when the text carries no truecolor sequence.
- */
-export function extractAnsiTruecolor(text: string): string | undefined {
-  const match = text.match(ANSI_TRUECOLOR_FG_PATTERN);
-  if (!match) return undefined;
-  const r = parseInt(match[1]!, 10);
-  const g = parseInt(match[2]!, 10);
-  const b = parseInt(match[3]!, 10);
-  if (r === 1 && g === 1 && b in THEME_COLOR_VARS) {
-    return THEME_COLOR_VARS[b];
-  }
-  return `rgb(${r}, ${g}, ${b})`;
-}
-
 /** Fast containment check so clean text skips regex work entirely. */
 export function containsAnsiEscape(text: string): boolean {
   return text.includes('\u001b');
 }
 
-export interface AnsiSegment {
-  text: string;
+/** How text looks; a style that is off is left out. */
+interface AnsiStyle {
   fg?: string;
   bg?: string;
-  bold?: boolean;
-  dim?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strikethrough?: boolean;
-  inverse?: boolean;
+  bold?: true;
+  dim?: true;
+  italic?: true;
+  underline?: true;
+  strikethrough?: true;
+  inverse?: true;
+}
+
+export interface AnsiSegment extends AnsiStyle {
+  text: string;
   /** Target of an OSC 8 hyperlink around this text, as the program sent it. */
   href?: string;
 }
 
-interface StyleState {
-  fg?: string;
-  bg?: string;
-  href?: string;
-  bold: boolean;
-  dim: boolean;
-  italic: boolean;
-  underline: boolean;
-  strikethrough: boolean;
-  inverse: boolean;
-}
+const STYLES_ON: Record<number, AnsiStyle> = {
+  1: { bold: true },
+  2: { dim: true },
+  3: { italic: true },
+  4: { underline: true },
+  7: { inverse: true },
+  9: { strikethrough: true },
+};
 
-/**
- * Parses ANSI escape sequences into styled text segments.
- * Fast-path: plain text with no ESC returns a single segment without allocation overhead.
- */
+const STYLES_OFF: Record<number, Array<keyof AnsiStyle>> = {
+  22: ['bold', 'dim'],
+  23: ['italic'],
+  24: ['underline'],
+  27: ['inverse'],
+  29: ['strikethrough'],
+  39: ['fg'],
+  49: ['bg'],
+};
+
+/** The style after the codes of one `ESC[…m`. Codes nobody knows change nothing. */
+const applySgr = (style: AnsiStyle, codes: number[]): AnsiStyle => {
+  let next = { ...style };
+  for (let index = 0; index < codes.length; index += 1) {
+    const code = codes[index];
+    if (code === 0) next = {};
+    else if (code in STYLES_ON) Object.assign(next, STYLES_ON[code]);
+    else if (code in STYLES_OFF) for (const key of STYLES_OFF[code]) delete next[key];
+    else if (code >= 30 && code <= 37) next.fg = FOREGROUND.basic[code - 30];
+    else if (code >= 90 && code <= 97) next.fg = FOREGROUND.basic[code - 82];
+    else if (code >= 40 && code <= 47) next.bg = BACKGROUND.basic[code - 40];
+    else if (code >= 100 && code <= 107) next.bg = BACKGROUND.basic[code - 92];
+    else if (code === 38 || code === 48) {
+      const { color, length } = readExtendedColor(codes.slice(index + 1), code === 38 ? FOREGROUND : BACKGROUND);
+      if (color) next[code === 38 ? 'fg' : 'bg'] = color;
+      index += length;
+    }
+  }
+  return next;
+};
+
+const STYLE_KEYS = [
+  'fg', 'bg', 'bold', 'dim', 'italic', 'underline', 'strikethrough', 'inverse', 'href',
+] as const satisfies ReadonlyArray<keyof AnsiSegment>;
+
+/** Parses ANSI escape sequences into styled text segments. */
 export function parseAnsiSegments(text: string): AnsiSegment[] {
   if (!text) return [];
-  if (!containsAnsiEscape(text)) {
-    return [{ text }];
-  }
+  if (!containsAnsiEscape(text)) return [{ text }];
 
   const segments: AnsiSegment[] = [];
-  const style: StyleState = {
-    bold: false,
-    dim: false,
-    italic: false,
-    underline: false,
-    strikethrough: false,
-    inverse: false,
-  };
-
-  // Regex to match CSI sequences: \x1b[ <params> <final-byte>
-  // or other escapes like OSC (\x1b]...\x07), APC (\x1b_...\x07), etc.
-  // eslint-disable-next-line no-control-regex
-  const tokenRegex = /\u001b(?:\[([0-?]*)[ -/]*([@-~])|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|_[^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_][^\u001b]*\u001b\\|[@-Z\\-_])/g;
-
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
+  let style: AnsiStyle = {};
+  let href: string | undefined;
   const pushText = (chunk: string) => {
     if (!chunk) return;
-    if (segments.length > 0) {
-      const prev = segments[segments.length - 1]!;
-      if (
-        (prev.fg ?? undefined) === style.fg &&
-        (prev.bg ?? undefined) === style.bg &&
-        Boolean(prev.bold) === style.bold &&
-        Boolean(prev.dim) === style.dim &&
-        Boolean(prev.italic) === style.italic &&
-        Boolean(prev.underline) === style.underline &&
-        Boolean(prev.strikethrough) === style.strikethrough &&
-        Boolean(prev.inverse) === style.inverse &&
-        prev.href === style.href
-      ) {
-        prev.text += chunk;
-        return;
-      }
-    }
-    const seg: AnsiSegment = { text: chunk };
-    if (style.fg) seg.fg = style.fg;
-    if (style.bg) seg.bg = style.bg;
-    if (style.bold) seg.bold = true;
-    if (style.dim) seg.dim = true;
-    if (style.italic) seg.italic = true;
-    if (style.underline) seg.underline = true;
-    if (style.strikethrough) seg.strikethrough = true;
-    if (style.inverse) seg.inverse = true;
-    if (style.href) seg.href = style.href;
-    segments.push(seg);
+    const segment: AnsiSegment = { text: chunk, ...style, ...(href ? { href } : {}) };
+    const previous = segments.at(-1);
+    if (previous && STYLE_KEYS.every((key) => previous[key] === segment[key])) previous.text += chunk;
+    else segments.push(segment);
   };
 
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      pushText(text.slice(lastIndex, match.index));
-    }
-    lastIndex = tokenRegex.lastIndex;
-
-    const paramsStr = match[1];
-    const finalByte = match[2];
-
-    // OSC 8 hyperlink: ESC ] 8 ; params ; URI ST. An empty URI ends the link.
-    // SGR resets leave it alone, as in a terminal.
-    if (match[0].startsWith('\u001b]8;')) {
-      // eslint-disable-next-line no-control-regex
-      const body = match[0].slice(4).replace(/(?:\u0007|\u001b\\)$/, '');
-      const uri = body.slice(body.indexOf(';') + 1);
-      style.href = uri || undefined;
-      continue;
-    }
-
-    // Only CSI SGR ('m') modifies style state when parameter string contains only digits and ';'. Non-SGR CSI or other escapes are stripped.
-    if (finalByte === 'm' && (!paramsStr || /^[0-9;]*$/.test(paramsStr))) {
-      const rawCodes = (paramsStr || '0').split(';').map((s) => (s === '' ? 0 : parseInt(s, 10)));
-      let i = 0;
-      while (i < rawCodes.length) {
-        const code = rawCodes[i]!;
-        if (Number.isNaN(code) || code === 0) {
-          style.fg = undefined;
-          style.bg = undefined;
-          style.bold = false;
-          style.dim = false;
-          style.italic = false;
-          style.underline = false;
-          style.strikethrough = false;
-          style.inverse = false;
-          i += 1;
-        } else if (code === 1) {
-          style.bold = true;
-          i += 1;
-        } else if (code === 2) {
-          style.dim = true;
-          i += 1;
-        } else if (code === 3) {
-          style.italic = true;
-          i += 1;
-        } else if (code === 4) {
-          style.underline = true;
-          i += 1;
-        } else if (code === 7) {
-          style.inverse = true;
-          i += 1;
-        } else if (code === 9) {
-          style.strikethrough = true;
-          i += 1;
-        } else if (code === 22) {
-          style.bold = false;
-          style.dim = false;
-          i += 1;
-        } else if (code === 23) {
-          style.italic = false;
-          i += 1;
-        } else if (code === 24) {
-          style.underline = false;
-          i += 1;
-        } else if (code === 27) {
-          style.inverse = false;
-          i += 1;
-        } else if (code === 29) {
-          style.strikethrough = false;
-          i += 1;
-        } else if (code >= 30 && code <= 37) {
-          style.fg = BASIC_FG_COLORS[code];
-          i += 1;
-        } else if (code === 39) {
-          style.fg = undefined;
-          i += 1;
-        } else if (code >= 40 && code <= 47) {
-          style.bg = BASIC_BG_COLORS[code];
-          i += 1;
-        } else if (code === 49) {
-          style.bg = undefined;
-          i += 1;
-        } else if (code >= 90 && code <= 97) {
-          style.fg = BASIC_FG_COLORS[code];
-          i += 1;
-        } else if (code >= 100 && code <= 107) {
-          style.bg = BASIC_BG_COLORS[code];
-          i += 1;
-        } else if (code === 38) {
-          const next = rawCodes[i + 1];
-          if (next === 5) {
-            const colorCode = rawCodes[i + 2];
-            if (colorCode !== undefined) {
-              style.fg = xterm256ToColor(colorCode);
-            }
-            i += 3;
-          } else if (next === 2) {
-            const r = rawCodes[i + 2];
-            const g = rawCodes[i + 3];
-            const b = rawCodes[i + 4];
-            if (r !== undefined && g !== undefined && b !== undefined) {
-              if (r === 1 && g === 1 && b in THEME_COLOR_VARS) {
-                style.fg = THEME_COLOR_VARS[b];
-              } else {
-                style.fg = `rgb(${r}, ${g}, ${b})`;
-              }
-            }
-            i += 5;
-          } else {
-            i += 1;
-          }
-        } else if (code === 48) {
-          const next = rawCodes[i + 1];
-          if (next === 5) {
-            const colorCode = rawCodes[i + 2];
-            if (colorCode !== undefined) {
-              style.bg = xterm256ToColor(colorCode);
-            }
-            i += 3;
-          } else if (next === 2) {
-            const r = rawCodes[i + 2];
-            const g = rawCodes[i + 3];
-            const b = rawCodes[i + 4];
-            if (r !== undefined && g !== undefined && b !== undefined) {
-              if (r === 1 && g === 1 && b in THEME_BG_VARS) {
-                style.bg = THEME_BG_VARS[b];
-              } else {
-                style.bg = `rgb(${r}, ${g}, ${b})`;
-              }
-            }
-            i += 5;
-          } else {
-            i += 1;
-          }
-        } else {
-          i += 1;
-        }
-      }
-    }
+  let end = 0;
+  for (const match of text.matchAll(ANSI_PATTERN)) {
+    pushText(text.slice(end, match.index));
+    end = match.index + match[0].length;
+    const [escape, params, finalByte] = match;
+    const link = HYPERLINK.exec(escape);
+    // An empty URI ends the link. SGR resets leave it alone, as in a terminal.
+    if (link) href = link[1] || undefined;
+    // Only a plain colour sequence styles text; everything else is dropped.
+    else if (finalByte === 'm' && /^[0-9;]*$/.test(params)) style = applySgr(style, params.split(';').map(Number));
   }
-
-  if (lastIndex < text.length) {
-    pushText(text.slice(lastIndex));
-  }
-
+  pushText(text.slice(end));
   return segments;
 }
 
 /** Inline style for one parsed ANSI segment; `undefined` when unstyled. */
 export const renderSegmentStyle = (segment: AnsiSegment): CSSProperties | undefined => {
-  const segStyle: CSSProperties = {};
-  let hasStyle = false;
-
-  let fg = segment.fg;
-  let bg = segment.bg;
-
-  if (segment.inverse) {
-    // Swap foreground and background when inverse is requested
-    const temp = fg;
-    fg = bg ?? termVar('background', 'var(--surface-background, var(--background))');
-    bg = temp ?? termVar('foreground', 'var(--foreground)');
-    hasStyle = true;
-  }
-
-  if (fg) {
-    segStyle.color = fg;
-    hasStyle = true;
-  }
-  if (bg) {
-    segStyle.backgroundColor = bg;
-    hasStyle = true;
-  }
-  if (segment.bold) {
-    segStyle.fontWeight = 600;
-    hasStyle = true;
-  }
-  if (segment.dim) {
-    segStyle.opacity = 0.65;
-    hasStyle = true;
-  }
-  if (segment.italic) {
-    segStyle.fontStyle = 'italic';
-    hasStyle = true;
-  }
-  if (segment.underline && segment.strikethrough) {
-    segStyle.textDecoration = 'underline line-through';
-    hasStyle = true;
-  } else if (segment.underline) {
-    segStyle.textDecoration = 'underline';
-    hasStyle = true;
-  } else if (segment.strikethrough) {
-    segStyle.textDecoration = 'line-through';
-    hasStyle = true;
-  }
-
-  return hasStyle ? segStyle : undefined;
+  const { inverse } = segment;
+  const fg = inverse ? segment.bg ?? termVar('background', 'var(--surface-background, var(--background))') : segment.fg;
+  const bg = inverse ? segment.fg ?? termVar('foreground', 'var(--foreground)') : segment.bg;
+  const lines = [segment.underline && 'underline', segment.strikethrough && 'line-through'].filter(Boolean).join(' ');
+  const style: CSSProperties = {
+    ...(fg ? { color: fg } : {}),
+    ...(bg ? { backgroundColor: bg } : {}),
+    ...(segment.bold ? { fontWeight: 600 } : {}),
+    ...(segment.dim ? { opacity: 0.65 } : {}),
+    ...(segment.italic ? { fontStyle: 'italic' } : {}),
+    ...(lines ? { textDecoration: lines } : {}),
+  };
+  return Object.keys(style).length > 0 ? style : undefined;
 };

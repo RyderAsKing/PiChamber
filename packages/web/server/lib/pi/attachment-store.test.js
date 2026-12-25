@@ -1,63 +1,73 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createPiAttachmentStore, PiAttachmentStoreError } from './attachment-store.js';
+import { createPiAttachmentStore } from './attachment-store.js';
 
-const base64 = (value) => Buffer.from(value).toString('base64');
+let root;
+let directory;
+let store;
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+  root = await mkdtemp(join(tmpdir(), 'pichamber-pi-attachments-'));
+  directory = join(root, 'uploads');
+  store = createPiAttachmentStore({ directory });
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  await store.dispose();
+  await rm(root, { recursive: true, force: true });
+});
 
-describe('Pi attachment store', () => {
-  let store;
+const upload = (extra) => store.create({ filename: 'note.txt', mime: 'text/plain', base64: Buffer.from('hello').toString('base64'), ...extra });
+const missing = { code: 'ATTACHMENT_MISSING' };
+const failed = { code: 'ATTACHMENT_FAILED' };
 
-  afterEach(async () => {
-    await store?.dispose();
-    store = undefined;
-  });
+it('stores an upload under its own id, and tells the client no path', async () => {
+  const stream = (async function* chunks() { yield Buffer.from('hel'); yield 'lo'; })();
+  const uploads = [await upload({ filename: '../../notes?.txt' }), await store.createFromStream({ filename: '.stream.txt', mime: 'Text/Plain', stream })];
+  expect(uploads).toEqual(['notes_.txt', 'stream.txt'].map((name) => ({ id: expect.any(String), name, mime: 'text/plain', size: 5, expiresAt: 3_600_000 })));
+  for (const { id, path } of await store.resolve(uploads.map((entry) => entry.id))) {
+    expect(path).toBe(join(directory, `pi-clipboard-${id}.txt`));
+    expect(await readFile(path, 'utf8')).toBe('hello');
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  }
+  expect((await stat(directory)).mode & 0o777).toBe(0o700);
+});
 
-  it('writes bounded uploads using opaque ids and keeps paths private', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'pichamber-pi-attachments-'));
-    store = createPiAttachmentStore({ directory });
-    const attachment = await store.create({ filename: '../../notes?.txt', mime: 'text/plain', base64: base64('hello') });
+it('keeps a sent file for the daemon until it expires, and deletes a removed one at once', async () => {
+  const sent = await upload();
+  const removed = await upload();
+  await store.consume([sent.id]);
+  expect(await store.remove(sent.id)).toBe(false);
+  expect(await store.remove(removed.id)).toBe(true);
+  await expect(store.resolve([removed.id])).rejects.toMatchObject(missing);
+  expect(await store.resolve([sent.id])).toHaveLength(1);
+  expect(await readdir(directory)).toHaveLength(1);
+  vi.setSystemTime(3_600_000);
+  await expect(store.resolve([sent.id])).rejects.toMatchObject(missing);
+  expect(await readdir(directory)).toEqual([]);
+});
 
-    expect(attachment).toEqual(expect.objectContaining({ name: 'notes_.txt', mime: 'text/plain', size: 5 }));
-    expect(attachment).not.toHaveProperty('path');
-    const [privateAttachment] = await store.resolve([attachment.id]);
-    await expect(readFile(privateAttachment.path, 'utf8')).resolves.toBe('hello');
-  });
+it('holds 32 unsent files', async () => {
+  const uploads = await Promise.all(Array.from({ length: 32 }, () => upload()));
+  await expect(upload()).rejects.toMatchObject({ code: 'ATTACHMENT_LIMIT_REACHED' });
+  await store.consume([uploads[0].id]);
+  await upload();
+  await expect(store.resolve(uploads.slice(0, 21).map(({ id }) => id))).rejects.toMatchObject(failed);
+  await store.dispose();
+  expect(await readdir(directory)).toEqual([]);
+});
 
-  it('streams binary uploads, removes unused files, and frees active slots after prompt acceptance', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'pichamber-pi-attachments-'));
-    store = createPiAttachmentStore({ directory });
-    const streamed = await store.createFromStream({
-      filename: 'stream.txt',
-      mime: 'text/plain',
-      stream: (async function* () { yield Buffer.from('hel'); yield Buffer.from('lo'); })(),
-    });
-    expect(streamed).toEqual(expect.objectContaining({ name: 'stream.txt', size: 5 }));
-    const [resolved] = await store.resolve([streamed.id]);
-    await expect(readFile(resolved.path, 'utf8')).resolves.toBe('hello');
-
-    await store.consume([streamed.id]);
-    const [retired] = await store.resolve([streamed.id]);
-    expect(retired.path).toBe(resolved.path);
-    await expect(readFile(resolved.path, 'utf8')).resolves.toBe('hello');
-
-    const unused = await store.create({ filename: 'unused.txt', mime: 'text/plain', base64: base64('x') });
-    expect(await store.remove(unused.id)).toBe(true);
-    await expect(store.resolve([unused.id])).rejects.toMatchObject({ code: 'ATTACHMENT_MISSING' });
-  });
-
-  it('rejects malformed, executable, missing, and expired uploads explicitly', async () => {
-    let now = 0;
-    store = createPiAttachmentStore({ directory: await mkdtemp(join(tmpdir(), 'pichamber-pi-attachments-')), now: () => now, ttlMs: 1 });
-    await expect(store.create({ filename: 'bad', mime: 'text/plain', base64: 'not base64!' })).rejects.toMatchObject({ code: 'ATTACHMENT_FAILED' });
-    await expect(store.create({ filename: 'bad.exe', mime: 'application/x-msdownload', base64: base64('x') })).rejects.toMatchObject({ code: 'ATTACHMENT_FAILED' });
-    await expect(store.resolve(['missing'])).rejects.toBeInstanceOf(PiAttachmentStoreError);
-    await expect(store.resolve(Array.from({ length: 21 }, (_, index) => `attachment-${index}`))).rejects.toMatchObject({ code: 'ATTACHMENT_FAILED' });
-
-    const attachment = await store.create({ filename: 'note.txt', mime: 'text/plain', base64: base64('x') });
-    now = 2;
-    await expect(store.resolve([attachment.id])).rejects.toMatchObject({ code: 'ATTACHMENT_MISSING' });
-  });
+it.each([
+  ['text that is not base64', () => upload({ base64: 'not base64!' })],
+  ['an empty file', () => upload({ base64: '' })],
+  ['a program', () => upload({ filename: 'bad.exe', mime: 'application/x-msdownload' })],
+  ['no type', () => upload({ mime: undefined })],
+  ['an empty stream', () => store.createFromStream({ filename: 'a', mime: 'text/plain', stream: (async function* none() {})() })],
+  ['no stream', () => store.createFromStream({ filename: 'a', mime: 'text/plain' })],
+])('refuses %s and leaves nothing behind', async (_case, send) => {
+  await expect(send()).rejects.toMatchObject(failed);
+  expect(await readdir(directory).catch(() => [])).toEqual([]);
 });

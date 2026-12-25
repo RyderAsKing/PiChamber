@@ -39,8 +39,8 @@ const isLoopbackUrl = (url: string): boolean => {
 
 // The address this client uses. A browser page knows it exactly. The desktop
 // shell and the phone app load their pages from elsewhere, so they take the
-// address the server saw; on a phone a loopback one is the relay's own leg
-// and means nothing there.
+// address the server saw; on a phone a loopback one (from a proxy that
+// rewrites Host) means nothing.
 const resolveCurrentUrl = (serverReported: string | null): string | null => {
   if (isCapacitorApp()) return serverReported && !isLoopbackUrl(serverReported) ? serverReported : null;
   if (isDesktopShell() || typeof window === 'undefined') return serverReported;

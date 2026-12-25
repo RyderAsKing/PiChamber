@@ -4,39 +4,22 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Icon } from '@/components/icon/Icon';
-import { cn } from '@/lib/utils';
-import {
-  SERVER_STATUS_META,
-  isServerStatusBlocked,
-  serverDisplayAddress,
-  type ServerListItem,
-  type ServerRoute,
-  type ServerStatus,
-} from '@/lib/servers/serverViewModel';
-import {
-  resolveDisplayedRoute,
-  selectServerRouteByValue,
-  serverRouteOptionValue,
-} from './serverRouteDisplay';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { cn } from '@/lib/utils';
+import type { ServerListItem, ServerRouteKind, ServerStatus } from '@/lib/servers/serverViewModel';
 
-export type ServerRowHandlers = {
+/** Only the actions given are offered. */
+export type ServerRowProps = {
+  item: ServerListItem;
   onSwitch?: (item: ServerListItem) => void;
   onSetDefault?: (item: ServerListItem) => void;
   onOpenInNewWindow?: (item: ServerListItem) => void;
   onEdit?: (item: ServerListItem) => void;
   onRemove?: (item: ServerListItem) => void;
-  onSelectRoute?: (item: ServerListItem, route: ServerRoute) => void;
-};
-
-export type ServerRowProps = ServerRowHandlers & {
-  item: ServerListItem;
   /** Touch-friendly stacked layout for narrow/mobile surfaces. */
   layout?: 'comfortable' | 'touch';
   /** Disable the default star for blocked statuses (switcher rule). */
@@ -51,85 +34,32 @@ export type ServerRowProps = ServerRowHandlers & {
   actionsDisabled?: boolean;
 };
 
-const statusDotClass = (status: ServerStatus, pulse: boolean): string => {
-  const tone = SERVER_STATUS_META[status].tone;
-  return cn(
-    'h-2 w-2 rounded-full flex-shrink-0',
-    tone === 'success' && 'bg-status-success',
-    tone === 'warning' && 'bg-status-warning',
-    tone === 'error' && 'bg-status-error',
-    tone === 'info' && 'bg-status-info',
-    tone === 'muted' && 'bg-muted-foreground/40',
-    pulse && 'animate-pulse',
-  );
+const ROUTE_LABELS: Record<ServerRouteKind, string> = {
+  local: 'This computer',
+  lan: 'Local network',
+  tailscale: 'Tailscale',
+  tunnel: 'Tunnel',
+  direct: 'Direct',
 };
 
-const statusTextClass = (status: ServerStatus, touch: boolean): string => {
-  const tone = SERVER_STATUS_META[status].tone;
-  return cn(
-    touch ? 'typography-meta block truncate' : 'typography-micro truncate',
-    tone === 'success' && 'text-[var(--status-success)]',
-    tone === 'warning' && 'text-[var(--status-warning)]',
-    tone === 'error' && 'text-[var(--status-error)]',
-    tone === 'info' && 'text-[var(--status-info)]',
-    tone === 'muted' && 'text-muted-foreground',
-  );
+const TONES = {
+  success: { dot: 'bg-status-success', text: 'text-[var(--status-success)]' },
+  warning: { dot: 'bg-status-warning', text: 'text-[var(--status-warning)]' },
+  error: { dot: 'bg-status-error', text: 'text-[var(--status-error)]' },
+  info: { dot: 'bg-status-info', text: 'text-[var(--status-info)]' },
+  muted: { dot: 'bg-muted-foreground/40', text: 'text-muted-foreground' },
 };
 
-const routeTextClass = 'typography-micro truncate text-muted-foreground';
-
-function ServerRouteText({
-  item,
-  onSelectRoute,
-}: Pick<ServerRowProps, 'item' | 'onSelectRoute'>) {
-  const displayed = resolveDisplayedRoute(item);
-  if (!displayed) return null;
-  const interactive = typeof onSelectRoute === 'function' && item.routes.length > 1;
-  if (!interactive) {
-    return (
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span aria-hidden="true" className="shrink-0 text-subtle-foreground">{'·'}</span>
-        <span className={routeTextClass}>{displayed.label}</span>
-      </span>
-    );
-  }
-  return (
-    <span className="flex min-w-0 items-center gap-1.5">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            data-route-picker=""
-            className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded typography-micro text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            aria-label={`Connection route for ${item.label}: ${displayed.label}`}
-          >
-            <span aria-hidden="true" className="shrink-0 text-subtle-foreground">{'·'}</span>
-            <span className="truncate">{displayed.label}</span>
-            <Icon name="arrow-down-s" className="size-3 shrink-0 opacity-70" aria-hidden="true" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" portalToBody>
-          <DropdownMenuRadioGroup
-            value={serverRouteOptionValue(displayed)}
-            onValueChange={(value) => {
-              const next = selectServerRouteByValue(item, value);
-              if (next) onSelectRoute?.(item, next);
-            }}
-          >
-            {item.routes.map((route) => (
-              <DropdownMenuRadioItem
-                key={serverRouteOptionValue(route)}
-                value={serverRouteOptionValue(route)}
-              >
-                {route.label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
-  );
-}
+const STATUSES: Record<ServerStatus, { label: string; tone: keyof typeof TONES; description: string }> = {
+  checking: { label: 'Checking', tone: 'info', description: 'Probing the server for reachability.' },
+  connected: { label: 'Connected', tone: 'success', description: 'The server answered and accepted the saved credential.' },
+  offline: { label: 'Offline', tone: 'error', description: 'The server did not answer.' },
+  'sign-in-required': { label: 'Sign-in required', tone: 'warning', description: 'The server rejected the saved credential.' },
+  'update-recommended': { label: 'Update recommended', tone: 'warning', description: 'The server works, but a newer version is available.' },
+  incompatible: { label: 'Incompatible', tone: 'error', description: 'The server version cannot work with this app.' },
+  'wrong-service': { label: 'Wrong service', tone: 'error', description: 'The address answered, but it is not a PiChamber server.' },
+  unknown: { label: 'Unknown', tone: 'muted', description: 'This server has not been probed yet.' },
+};
 
 export const ServerRow: React.FC<ServerRowProps> = ({
   item,
@@ -144,56 +74,71 @@ export const ServerRow: React.FC<ServerRowProps> = ({
   onOpenInNewWindow,
   onEdit,
   onRemove,
-  onSelectRoute,
 }) => {
   const [confirmingRemove, setConfirmingRemove] = React.useState(false);
-  React.useEffect(() => {
-    setConfirmingRemove(false);
-  }, [item.id]);
 
-  const meta = SERVER_STATUS_META[item.status];
-  const blocked = isServerStatusBlocked(item.status);
-  const address = serverDisplayAddress(item);
+  const { label: statusLabel, tone, description } = STATUSES[item.status];
+  const isBlocked = item.status === 'offline' || item.status === 'wrong-service' || item.status === 'incompatible';
+  const route = item.routes[0];
   const touch = layout === 'touch';
   const busy = actionsDisabled || pending;
 
-  const showSwitch = typeof onSwitch === 'function';
-  const showNewWindow = item.canOpenInNewWindow && typeof onOpenInNewWindow === 'function';
-  const showEdit = item.canEdit && typeof onEdit === 'function';
-  const showRemove = item.canRemove && typeof onRemove === 'function';
-  const hasMenu = showSwitch || showNewWindow || showEdit || showRemove;
+  const showEdit = Boolean(onEdit) && !item.isLocal;
+  const showRemove = Boolean(onRemove) && !item.isLocal;
+  const hasOtherActions = Boolean(onSwitch || onOpenInNewWindow || showEdit);
 
-  const defaultDisabled =
-    busy || (guardDefaultByStatus && !item.isDefault && blocked);
+  const defaultDisabled = busy || (guardDefaultByStatus && !item.isDefault && isBlocked);
   const switchDisabled = busy || item.isCurrent;
 
   // Touch rows read at phone size: the status and address lines step up from
   // micro to meta, and the dot sits on the name line instead of mid-row.
+  const rowClass = cn('flex min-w-0 flex-1 gap-2', touch ? 'items-start' : 'items-center');
+  const iconButtonClass = cn(
+    'inline-flex items-center justify-center rounded-md transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+    touch ? 'h-11 w-11' : 'h-8 w-8',
+  );
+  const confirmButtonProps = {
+    type: 'button',
+    size: touch ? 'sm' : 'xs',
+    className: touch ? 'min-h-[44px]' : undefined,
+  } as const;
+
   const mainBody = (
     <>
       <span
-        className={cn(statusDotClass(item.status, refreshing || item.status === 'checking'), touch && 'mt-1.5')}
+        className={cn(
+          'h-2 w-2 flex-shrink-0 rounded-full',
+          TONES[tone].dot,
+          (refreshing || item.status === 'checking') && 'animate-pulse',
+          touch && 'mt-1.5',
+        )}
         aria-hidden="true"
       />
-      <span className={cn('flex-1 min-w-0', touch ? 'space-y-1' : 'space-y-0.5')}>
+      <span className={cn('min-w-0 flex-1', touch ? 'space-y-1' : 'space-y-0.5')}>
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0">
-          <span className="typography-ui-label font-medium truncate text-foreground min-w-0">{item.label}</span>
-          <ServerRouteText item={item} onSelectRoute={onSelectRoute} />
-          {item.isCurrent && (
-            <span className="typography-micro flex-shrink-0 text-muted-foreground bg-muted px-1 rounded leading-none pb-px border border-border/50">
+          <span className="min-w-0 truncate typography-ui-label font-medium text-foreground">{item.label}</span>
+          {route ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span aria-hidden="true" className="shrink-0 text-subtle-foreground">{'·'}</span>
+              <span className="truncate typography-micro text-muted-foreground">{ROUTE_LABELS[route.kind]}</span>
+            </span>
+          ) : null}
+          {item.isCurrent ? (
+            <span className="flex-shrink-0 rounded border border-border/50 bg-muted px-1 pb-px typography-micro leading-none text-muted-foreground">
               {'Current'}
             </span>
-          )}
+          ) : null}
         </span>
-        <span className={statusTextClass(item.status, touch)} title={meta.description}>
-          {meta.label}
-          {typeof item.latencyMs === 'number' && (item.status === 'connected' || item.status === 'reachable')
-            ? ` · ${item.latencyMs}ms`
-            : ''}
+        <span
+          className={cn(touch ? 'block typography-meta' : 'typography-micro', 'truncate', TONES[tone].text)}
+          title={description}
+        >
+          {statusLabel}
+          {item.latencyMs === null ? '' : ` · ${item.latencyMs}ms`}
           {refreshing && item.status !== 'checking' ? ' · checking' : ''}
         </span>
-        {address ? (
-          <span className={cn('block truncate font-mono text-subtle-foreground', touch ? 'typography-meta' : 'typography-micro')}>{address}</span>
+        {route ? (
+          <span className={cn('block truncate font-mono text-subtle-foreground', touch ? 'typography-meta' : 'typography-micro')}>{route.address}</span>
         ) : null}
       </span>
     </>
@@ -207,44 +152,39 @@ export const ServerRow: React.FC<ServerRowProps> = ({
         touch && item.isCurrent && 'bg-[var(--interactive-selection)]/25',
       )}
     >
-      <div className={cn('flex min-w-0 flex-1 gap-2', touch ? 'items-start' : 'items-center')}>
-        {showSwitch && !item.isCurrent ? (
-          // The switch button is a full-size overlay so the route picker in
-          // mainBody stays a sibling (no nested buttons) and sits above it.
-          <div className={cn('relative flex gap-2 flex-1 min-w-0', touch ? 'items-start' : 'items-center', switchDisabled && 'opacity-70')}>
-            <button
-              type="button"
-              className="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              onClick={() => onSwitch?.(item)}
-              disabled={switchDisabled}
-              aria-label={`${switchLabel} to ${item.label}`}
-            />
+      <div className={rowClass}>
+        {onSwitch && !item.isCurrent ? (
+          <button
+            type="button"
+            className={cn(
+              rowClass,
+              'rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+              busy && 'opacity-70',
+            )}
+            onClick={() => onSwitch(item)}
+            disabled={busy}
+            aria-label={`${switchLabel} to ${item.label}`}
+          >
             {pending ? <WorkingMark className="h-4 w-4 text-muted-foreground" /> : null}
-            <span className={cn('pointer-events-none flex gap-2 flex-1 min-w-0 [&_[data-route-picker]]:pointer-events-auto [&_[data-route-picker]]:relative', touch ? 'items-start' : 'items-center')}>
-              {mainBody}
-            </span>
-          </div>
+            {mainBody}
+          </button>
         ) : (
-          <div className={cn('flex gap-2 flex-1 min-w-0', touch ? 'items-start' : 'items-center')} aria-label={item.isCurrent ? `Current server ${item.label}` : undefined}>
+          <div className={rowClass} aria-label={item.isCurrent ? `Current server ${item.label}` : undefined}>
             {mainBody}
           </div>
         )}
 
-        <div className="flex items-center gap-1 flex-shrink-0">
-          {typeof onSetDefault === 'function' && (
+        <div className="flex flex-shrink-0 items-center gap-1">
+          {onSetDefault ? (
             <button
               type="button"
               className={cn(
-                'rounded-md inline-flex items-center justify-center hover:bg-interactive-hover transition-colors',
-                // Touch layout (phones): all row targets stay at least 44px.
-                touch ? 'h-11 w-11' : 'h-8 w-8',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-                item.isDefault
-                  ? 'text-primary hover:text-primary/80'
-                  : 'text-subtle-foreground hover:text-primary/80',
-                defaultDisabled && 'opacity-40 cursor-not-allowed',
+                iconButtonClass,
+                'hover:text-primary/80',
+                item.isDefault ? 'text-primary' : 'text-subtle-foreground',
+                defaultDisabled && 'cursor-not-allowed opacity-40',
               )}
-              onClick={() => onSetDefault?.(item)}
+              onClick={() => onSetDefault(item)}
               disabled={defaultDisabled}
               aria-label={item.isDefault ? `Default server ${item.label}` : `Set ${item.label} as default server`}
               aria-pressed={item.isDefault}
@@ -252,17 +192,14 @@ export const ServerRow: React.FC<ServerRowProps> = ({
             >
               <Icon name={item.isDefault ? 'star-fill' : 'star'} className="h-4 w-4" aria-hidden="true" />
             </button>
-          )}
+          ) : null}
 
-          {hasMenu && (
+          {hasOtherActions || showRemove ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className={cn(
-                    'rounded-md inline-flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-interactive-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-40',
-                    touch ? 'h-11 w-11' : 'h-8 w-8',
-                  )}
+                  className={cn(iconButtonClass, 'text-subtle-foreground hover:text-foreground disabled:opacity-40')}
                   aria-label={`Actions for ${item.label}`}
                   disabled={busy}
                 >
@@ -270,36 +207,26 @@ export const ServerRow: React.FC<ServerRowProps> = ({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" portalToBody>
-                {showSwitch && (
-                  <DropdownMenuItem
-                    disabled={switchDisabled}
-                    onSelect={() => onSwitch?.(item)}
-                  >
+                {onSwitch ? (
+                  <DropdownMenuItem disabled={switchDisabled} onSelect={() => onSwitch(item)}>
                     {item.isCurrent ? 'Current server' : `${switchLabel} to this server`}
                   </DropdownMenuItem>
-                )}
-                {showNewWindow && (
-                  <DropdownMenuItem
-                    disabled={busy || blocked}
-                    onSelect={() => onOpenInNewWindow?.(item)}
-                  >
-                    {blocked ? 'Server unreachable' : 'Open in new window'}
+                ) : null}
+                {onOpenInNewWindow ? (
+                  <DropdownMenuItem disabled={isBlocked} onSelect={() => onOpenInNewWindow(item)}>
+                    {isBlocked ? 'Server unreachable' : 'Open in new window'}
                   </DropdownMenuItem>
-                )}
-                {showEdit && (
-                  <DropdownMenuItem disabled={busy} onSelect={() => onEdit?.(item)}>
-                    {'Edit'}
-                  </DropdownMenuItem>
-                )}
-                {showRemove && (showSwitch || showNewWindow || showEdit) && <DropdownMenuSeparator />}
-                {showRemove && (
-                  <DropdownMenuItem variant="destructive" disabled={busy} onSelect={() => setConfirmingRemove(true)}>
+                ) : null}
+                {showEdit ? <DropdownMenuItem onSelect={() => onEdit?.(item)}>{'Edit'}</DropdownMenuItem> : null}
+                {showRemove && hasOtherActions ? <DropdownMenuSeparator /> : null}
+                {showRemove ? (
+                  <DropdownMenuItem variant="destructive" onSelect={() => setConfirmingRemove(true)}>
                     {'Remove'}
                   </DropdownMenuItem>
-                )}
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -312,10 +239,8 @@ export const ServerRow: React.FC<ServerRowProps> = ({
             {`Remove ${item.label}?`}
           </span>
           <Button
-            type="button"
+            {...confirmButtonProps}
             variant="destructive"
-            size={touch ? 'sm' : 'xs'}
-            className={touch ? 'min-h-[44px]' : undefined}
             disabled={busy}
             onClick={() => {
               setConfirmingRemove(false);
@@ -326,10 +251,8 @@ export const ServerRow: React.FC<ServerRowProps> = ({
             {'Remove'}
           </Button>
           <Button
-            type="button"
+            {...confirmButtonProps}
             variant="outline"
-            size={touch ? 'sm' : 'xs'}
-            className={touch ? 'min-h-[44px]' : undefined}
             onClick={() => setConfirmingRemove(false)}
             aria-label={`Keep ${item.label}`}
           >

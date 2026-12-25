@@ -15,7 +15,6 @@ export function getAllSyncSessions(): Session[] {
 export function getSyncSessionDirectory(sessionId: string): string | null {
   const state = getPiSessionStore().getState();
   return state.catalog.byId.get(sessionId)?.directory
-    ?? state.sessions.find((item) => item.session.id === sessionId)?.session.directory
     ?? state.directory;
 }
 export function getActiveSyncSessions(): Array<{ id: string; title: string | null; directory: string }> {

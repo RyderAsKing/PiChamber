@@ -1,140 +1,61 @@
-import React from 'react';
+import { Icon } from '@/components/icon/Icon';
+import type { IconName } from '@/components/icon/icons';
 import { Button } from '@/components/ui/button';
-import { Icon } from "@/components/icon/Icon";
-import type { TerminalModifier as Modifier, TerminalQuickKey as MobileKey } from '@/lib/terminalInput';
+import type { TerminalModifier, TerminalQuickKey } from '@/lib/terminalInput';
 
-export type TerminalQuickKeysProps = {
-  isTouchTerminal: boolean;
-  activeModifier: Modifier | null;
+const MODIFIERS: Array<{ key: TerminalModifier; label: string; name: string }> = [
+  { key: 'ctrl', label: 'Ctrl', name: 'Control modifier' },
+  { key: 'alt', label: 'Alt', name: 'Alt modifier' },
+];
+
+const ARROWS_AND_ENTER: Array<{ key: TerminalQuickKey; icon: IconName; name: string }> = [
+  { key: 'arrow-up', icon: 'arrow-up', name: 'Arrow up' },
+  { key: 'arrow-left', icon: 'arrow-left', name: 'Arrow left' },
+  { key: 'arrow-down', icon: 'arrow-down', name: 'Arrow down' },
+  { key: 'arrow-right', icon: 'arrow-right', name: 'Arrow right' },
+  { key: 'enter', icon: 'arrow-go-back', name: 'Enter' },
+];
+
+type TerminalQuickKeysProps = {
+  isTouch: boolean;
+  modifier: TerminalModifier | null;
   disabled: boolean;
-  onKeyPress: (key: MobileKey) => void;
-  onModifierToggle: (modifier: Modifier) => void;
+  onKey: (key: TerminalQuickKey) => void;
+  onModifier: (modifier: TerminalModifier) => void;
 };
 
-export const TerminalQuickKeys: React.FC<TerminalQuickKeysProps> = ({
-  isTouchTerminal,
-  activeModifier,
-  disabled,
-  onKeyPress,
-  onModifierToggle,
-}) => {
-  const quickKeySize: 'lg' | 'xs' = isTouchTerminal ? 'lg' : 'xs';
-  const quickKeyIconClass = isTouchTerminal ? 'w-10 p-0' : 'w-9 p-0';
-
-  const preserveTerminalFocus = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (isTouchTerminal) event.preventDefault();
-  };
-
+/** Keys a phone's keyboard lacks. Ctrl and Alt hold for the next key. */
+export const TerminalQuickKeys = ({ isTouch, modifier, disabled, onKey, onModifier }: TerminalQuickKeysProps) => {
+  const shared = {
+    type: 'button',
+    size: isTouch ? 'lg' : 'xs',
+    disabled,
+    // A press must not take the focus from the terminal: that closes the keyboard.
+    onPointerDown: (event: React.PointerEvent) => { if (isTouch) event.preventDefault(); },
+  } as const;
+  const iconKey = ({ key, icon, name }: (typeof ARROWS_AND_ENTER)[number]) => (
+    <Button key={key} {...shared} variant="outline" className={isTouch ? 'w-10 p-0' : 'w-9 p-0'} onClick={() => onKey(key)} aria-label={name}>
+      <Icon name={icon} className="size-4" />
+    </Button>
+  );
   return (
     <>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('esc')}
-        disabled={disabled}
-      >
-        {"Esc"}
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        className={quickKeyIconClass}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('tab')}
-        disabled={disabled}
-      >
-        <Icon name="arrow-right" className="h-4 w-4" />
-        <span className="sr-only">{"Tab"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="chip"
-        aria-pressed={activeModifier === 'ctrl'}
-        className={isTouchTerminal ? 'px-3' : 'px-2'}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onModifierToggle('ctrl')}
-        disabled={disabled}
-      >
-        <span className="text-xs font-medium">{"Ctrl"}</span>
-        <span className="sr-only">{"Control modifier"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="chip"
-        aria-pressed={activeModifier === 'alt'}
-        className={isTouchTerminal ? 'px-3' : 'px-2'}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onModifierToggle('alt')}
-        disabled={disabled}
-      >
-        <span className="text-xs font-medium">{"Alt"}</span>
-        <span className="sr-only">{"Alt modifier"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        className={quickKeyIconClass}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('arrow-up')}
-        disabled={disabled}
-      >
-        <Icon name="arrow-up" />
-        <span className="sr-only">{"Arrow up"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        className={quickKeyIconClass}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('arrow-left')}
-        disabled={disabled}
-      >
-        <Icon name="arrow-left" />
-        <span className="sr-only">{"Arrow left"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        className={quickKeyIconClass}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('arrow-down')}
-        disabled={disabled}
-      >
-        <Icon name="arrow-down" />
-        <span className="sr-only">{"Arrow down"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        className={quickKeyIconClass}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('arrow-right')}
-        disabled={disabled}
-      >
-        <Icon name="arrow-right" />
-        <span className="sr-only">{"Arrow right"}</span>
-      </Button>
-      <Button
-        type="button"
-        size={quickKeySize}
-        variant="outline"
-        className={quickKeyIconClass}
-        onPointerDown={preserveTerminalFocus}
-        onClick={() => onKeyPress('enter')}
-        disabled={disabled}
-      >
-        <Icon name="arrow-go-back" />
-        <span className="sr-only">{"Enter"}</span>
-      </Button>
+      <Button {...shared} variant="outline" onClick={() => onKey('esc')}>Esc</Button>
+      {iconKey({ key: 'tab', icon: 'arrow-right', name: 'Tab' })}
+      {MODIFIERS.map(({ key, label, name }) => (
+        <Button
+          key={key}
+          {...shared}
+          variant="chip"
+          aria-pressed={modifier === key}
+          aria-label={name}
+          className={isTouch ? 'px-3' : 'px-2'}
+          onClick={() => onModifier(key)}
+        >
+          <span className="text-xs font-medium">{label}</span>
+        </Button>
+      ))}
+      {ARROWS_AND_ENTER.map(iconKey)}
     </>
   );
 };

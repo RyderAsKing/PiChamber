@@ -11,5 +11,6 @@ describe('workspace directory normalization', () => {
 
   it('keeps ordinary path resolution behavior', () => {
     expect(normalizeDirectoryPath('./workspace')).toBe(path.resolve('./workspace'));
+    expect(normalizeDirectoryPath('/repo/a ')).toBe(`${path.resolve('/repo')}${path.sep}a `);
   });
 });

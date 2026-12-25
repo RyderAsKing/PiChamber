@@ -8,7 +8,7 @@ import { toast } from '@/components/ui';
 import { useGitHubIssuesStore } from '@/stores/useGitHubIssuesStore';
 import { GitHubDetailScaffold } from '../GitHubDetailScaffold';
 import { GitHubAssigneePicker, GitHubLabelPicker, useRepoMeta } from '../GitHubMetaPickers';
-import { applyIssueTemplateBody, validateCreateIssue } from './issueLogic';
+import { titleError } from '../githubPermissions';
 
 /**
  * New issue form: title, body, labels, assignees.
@@ -33,7 +33,7 @@ export const NewIssueForm: React.FC<{
   const [templateName, setTemplateName] = React.useState('');
   const [templates, setTemplates] = React.useState<GitHubIssueTemplate[]>([]);
   const [templatesNote, setTemplatesNote] = React.useState<string | null>(null);
-  const { labels: metaLabels, assignees: metaAssignees, loading: metaLoading } = useRepoMeta(directory, repo, github);
+  const meta = useRepoMeta(directory, repo, github);
   const [saving, setSaving] = React.useState(false);
   const [errors, setErrors] = React.useState<{ title?: string; body?: string }>({});
 
@@ -59,13 +59,14 @@ export const NewIssueForm: React.FC<{
     if (!filename) return;
     const template = templates.find((entry) => entry.filename === filename);
     if (!template) return;
-    setBody((prev) => applyIssueTemplateBody(prev, template.body));
+    // A template never replaces what was typed.
+    setBody((typed) => [typed.trimEnd(), template.body].filter((part) => part.trim()).join('\n\n'));
   };
 
   const submit = async () => {
-    const validation = validateCreateIssue({ title, body });
-    setErrors(validation.errors);
-    if (!validation.ok) return;
+    const problems = { title: titleError(title, 300), body: body.length > 200_000 ? 'Body is too long' : undefined };
+    setErrors(problems);
+    if (problems.title || problems.body) return;
     setSaving(true);
     try {
       const result = await createIssue(
@@ -161,12 +162,12 @@ export const NewIssueForm: React.FC<{
 
         <div className="flex flex-col gap-1">
           <span className="typography-micro font-medium text-muted-foreground">Labels</span>
-          <GitHubLabelPicker candidates={metaLabels} loading={metaLoading} selected={labels} onChange={setLabels} />
+          <GitHubLabelPicker meta={meta} selected={labels} onChange={setLabels} />
         </div>
 
         <div className="flex flex-col gap-1">
           <span className="typography-micro font-medium text-muted-foreground">Assignees</span>
-          <GitHubAssigneePicker candidates={metaAssignees} loading={metaLoading} selected={assignees} onChange={setAssignees} />
+          <GitHubAssigneePicker meta={meta} selected={assignees} onChange={setAssignees} />
         </div>
 
         <div className="flex gap-2">

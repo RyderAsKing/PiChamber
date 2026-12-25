@@ -96,8 +96,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Dock badge",
     description: "Show a count of chats with unseen activity on the macOS dock icon.",
     keywords: ['dock', 'badge', 'unread', 'unseen', 'counter', 'count', 'notification', 'macos'],
-    // Exactly matches the render guard in PiChamberVisualSettings: any darwin
-    // Electron shell (isMac already implies isDesktopShell), local or remote host.
     isAvailable: (ctx) => ctx.isMac,
   },
   {
@@ -106,7 +104,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Install app name",
     description: "Used by PWA installation process.",
     keywords: ['pwa', 'installed app'],
-    isAvailable: (ctx) => ctx.isWeb && !ctx.isDesktop,
+    isAvailable: (ctx) => ctx.isWeb && !ctx.isDesktop && !ctx.isInstalled,
   },
   {
     id: 'appearance.pwa-orientation',
@@ -120,7 +118,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: 'appearance.mobile-keyboard-mode',
     page: 'appearance',
     title: "Mobile keyboard behavior",
-    description: "Default browser behavior is safest. Resize content asks supported browsers to shrink the app when the on-screen keyboard opens.",
+    description: "Shrink the app when the on-screen keyboard opens, or leave it to the browser.",
     keywords: ['mobile', 'keyboard', 'resize'],
     isAvailable: (ctx) => ctx.isMobile && ctx.isWeb && !ctx.isDesktop,
   },
@@ -336,13 +334,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['extension', 'extensions', 'terminal', 'tui', 'custom ui', 'dialogs', 'permission prompts', 'keyboard'],
   },
   {
-    id: 'sessions.thinking-defaults',
-    page: 'sessions',
-    title: "Thinking defaults",
-    description: "Per-model thinking for new sessions and composer model changes.",
-    keywords: ['thinking', 'reasoning', 'per model', 'default thinking'],
-  },
-  {
     id: 'sessions.deletion-dialog',
     page: 'sessions',
     title: "Show deletion dialog",
@@ -490,18 +481,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['model', 'provider', 'new chat', 'session default', 'project metadata'],
   },
   {
-    id: 'projects.worktree',
-    page: 'projects',
-    title: "Worktree",
-    keywords: ['worktree', 'branch', 'repository'],
-  },
-  {
-    id: 'projects.worktree.setup.wait',
-    page: 'projects',
-    title: "Wait for setup commands before creating or sending a session",
-    keywords: ['worktree', 'setup commands', 'bootstrap', 'wait'],
-  },
-  {
     id: 'projects.sandbox',
     page: 'projects',
     title: "Sandbox",
@@ -541,7 +520,7 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     page: 'remote-access',
     title: "Add a device",
     description: "Create a one-time QR code so the PiChamber app on another device can connect to this server.",
-    keywords: ['pairing link', 'pair', 'qr', 'device', 'devices', 'mobile', 'phone', 'remote access', 'relay', 'connect from anywhere'],
+    keywords: ['pairing link', 'pair', 'qr', 'device', 'devices', 'mobile', 'phone', 'remote access', 'connect from anywhere'],
   },
   {
     id: 'remote-access.ways',
@@ -602,18 +581,11 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     isAvailable: (ctx) => ctx.isDesktop || (ctx.isMobile && ctx.isCapacitor === true),
   },
   {
-    id: 'behavior.system-prompt',
+    id: 'behavior.global-agents',
     page: 'behavior',
     title: "Global AGENTS.md",
     description: "Global rules are combined with project rules",
     keywords: ['agents.md', 'global instructions', 'system prompt'],
-  },
-  {
-    id: 'behavior.response-style',
-    page: 'behavior',
-    title: "Response style",
-    description: "When enabled, these instructions guide how the assistant responds in each new conversation. They are sent with your first message and do not change your global AGENTS.md rules.",
-    keywords: ['tone', 'concise', 'detailed', 'custom instructions'],
   },
   {
     id: 'snippets.create',
@@ -657,12 +629,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     page: 'providers',
     title: "Authentication",
     keywords: ['api key', 'oauth', 'credentials'],
-  },
-  {
-    id: 'providers.connection-details',
-    page: 'providers',
-    title: "Connection details",
-    keywords: ['config', 'source', 'disconnect'],
   },
   {
     id: 'providers.models',
@@ -734,46 +700,6 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['quick actions', 'slash commands', 'toolbar buttons', 'triggers'],
   },
   {
-    id: 'tunnel.provider',
-    page: 'tunnel',
-    title: "Provider",
-    description: "Configure secure remote access with your own managed Cloudflare tunnel.",
-    keywords: ['managed remote', 'managed local', 'cloudflare'],
-  },
-  {
-    id: 'tunnel.type',
-    page: 'tunnel',
-    title: "Tunnel type",
-    keywords: ['managed remote', 'managed local'],
-  },
-  {
-    id: 'tunnel.ttl',
-    page: 'tunnel',
-    title: "Connect link TTL",
-    description: "Tunnel session TTL",
-    keywords: ['expiry', 'expiration', 'session ttl', 'connect link ttl'],
-  },
-  {
-    id: 'tunnel.managed-remote',
-    page: 'tunnel',
-    title: "Saved managed remote tunnels",
-    keywords: ['cloudflare', 'hostname', 'token', 'managed remote'],
-  },
-  {
-    id: 'tunnel.managed-local-config',
-    page: 'tunnel',
-    title: "Configuration file",
-    description: "Managed local tunnels use your local cloudflared configuration file.",
-    keywords: ['cloudflared', 'config', 'yaml', 'json', 'managed local'],
-  },
-  {
-    id: 'tunnel.start',
-    page: 'tunnel',
-    title: "Start tunnel",
-    description: "Connect links are one-time and are revoked when tunnel stops or connect-link TTL expires.",
-    keywords: ['connect link', 'qr code', 'public url', 'remote access'],
-  },
-  {
     id: 'notifications.delivery',
     page: 'notifications',
     title: "Notification delivery",
@@ -791,7 +717,6 @@ interface BuildSettingsSearchResultsOptions {
   query: string;
   runtimeCtx: SettingsSearchAvailabilityContext;
   visiblePageSlugs?: SettingsPageSlug[];
-  getPageTitle: (slug: SettingsPageSlug) => string;
 }
 
 function normalizeSearchText(value: string): string {
@@ -802,7 +727,6 @@ export function buildSettingsSearchResults({
   query,
   runtimeCtx,
   visiblePageSlugs,
-  getPageTitle,
 }: BuildSettingsSearchResultsOptions): SettingsSearchResult[] {
   const normalizedQuery = normalizeSearchText(query);
   if (!normalizedQuery) {
@@ -827,7 +751,7 @@ export function buildSettingsSearchResults({
     const haystack = normalizeSearchText([
       title,
       description,
-      getPageTitle(item.page),
+      pageMeta.title,
       ...(item.keywords ?? []),
     ].filter(Boolean).join(' '));
 
@@ -839,7 +763,7 @@ export function buildSettingsSearchResults({
       ...item,
       title,
       description,
-      pageTitle: getPageTitle(item.page),
+      pageTitle: pageMeta.title,
     }];
   });
 }

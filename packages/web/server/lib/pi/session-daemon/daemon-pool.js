@@ -11,9 +11,9 @@ export const MAIN_DAEMON_KEY = 'main';
  * carry no id at all, and `main` only appears where a value from the main
  * daemon sits inside a project daemon's response (a draining list row).
  */
-export const publicDaemonStreamId = (key) => (key === MAIN_DAEMON_KEY ? MAIN_DAEMON_KEY : hashDaemonKey(key));
-
-const hashDaemonKey = (key) => createHash('sha256').update(`pichamber-daemon:${key}`).digest('base64url').slice(0, 16);
+export const publicDaemonStreamId = (key) => (key === MAIN_DAEMON_KEY
+  ? MAIN_DAEMON_KEY
+  : createHash('sha256').update(`pichamber-daemon:${key}`).digest('base64url').slice(0, 16));
 
 const normalizeDirectory = (directory) => (
   typeof directory === 'string' && directory.length > 0 && path.isAbsolute(directory)
@@ -41,10 +41,10 @@ export const createPiDaemonPool = ({ getMainRuntime }) => {
   const listeners = new Set();
   const moveListeners = new Set();
 
-  const notify = () => {
-    for (const listener of [...listeners]) {
+  const notify = (to, ...args) => {
+    for (const listener of [...to]) {
       try {
-        listener();
+        listener(...args);
       } catch (error) {
         console.warn('[pi] daemon pool listener failed', error?.code ?? error);
       }
@@ -116,12 +116,12 @@ export const createPiDaemonPool = ({ getMainRuntime }) => {
       const roots = (directories ?? []).map(normalizeDirectory);
       if (roots.some((root) => root === null)) throw new TypeError('Invalid daemon directories');
       projects.set(key, { runtime, directories: roots });
-      notify();
+      notify(listeners);
     },
     /** Remove `key`; with `runtime`, only while the key still holds it. */
     unregister: (key, runtime) => {
       if (runtime && projects.get(key)?.runtime !== runtime) return;
-      if (projects.delete(key)) notify();
+      if (projects.delete(key)) notify(listeners);
     },
     /** Name the daemons still holding live sessions for `directory`; an
      *  empty list ends the drain. */
@@ -136,13 +136,7 @@ export const createPiDaemonPool = ({ getMainRuntime }) => {
      *  it from its new owner. */
     announceMove: (sessionId, directory) => {
       if (typeof sessionId !== 'string' || sessionId.length === 0 || !normalizeDirectory(directory)) return;
-      for (const listener of [...moveListeners]) {
-        try {
-          listener(sessionId, directory);
-        } catch (error) {
-          console.warn('[pi] daemon pool move listener failed', error?.code ?? error);
-        }
-      }
+      notify(moveListeners, sessionId, directory);
     },
     onMove: (listener) => {
       moveListeners.add(listener);

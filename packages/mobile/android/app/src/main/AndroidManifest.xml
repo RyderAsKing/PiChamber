@@ -3,7 +3,7 @@
     <!-- usesCleartextTraffic: PiChamber connects to user-hosted servers over
          plain http:// on the local network (LAN transport). Android blocks all
          cleartext HTTP by default (targetSdk >= 28), which silently failed every
-         LAN probe and forced Android onto relay-only. This mirrors the iOS ATS
+         LAN probe. This mirrors the iOS ATS
          exceptions (NSAllowsArbitraryLoadsInWebContent + NSAllowsLocalNetworking). -->
     <application
         android:allowBackup="true"

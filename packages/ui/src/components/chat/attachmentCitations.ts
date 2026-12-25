@@ -82,7 +82,7 @@ const splitImageFilename = (candidate: ImageAttachmentCandidate): { base: string
     };
 };
 
-export const isGenericImageFilename = (filename: string): boolean => {
+const isGenericImageFilename = (filename: string): boolean => {
     const { base } = splitImageFilename({ name: filename });
     const normalized = base
         .trim()

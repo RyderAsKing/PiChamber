@@ -3,7 +3,8 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { useGitHubSelectedRepo, useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
 import { getGitHubPrStatusKey, useEnsureGitHubPrStatus, useGitHubPrStatusStore, usePrVisualSummary } from '@/stores/useGitHubPrStatusStore';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { useSessionUIStore } from '@/sync/session-ui-store';
+import { useSessionStatus } from '@/sync/sync-context';
 import { GitHubChecksGlyph, GitHubStateGlyph } from '../github/GitHubDetailScaffold';
 import { openPullRequestInSurface } from '../github/openPullRequestInSurface';
 import { CreatePullRequestForm } from './CreatePullRequestForm';
@@ -99,10 +100,10 @@ export const GitPrSection: React.FC<{
   branch: string | null;
   hasUpstream: boolean;
 }> = ({ directory, branch, hasUpstream }) => {
-  const apis = useRuntimeAPIs();
   const repo = useGitHubSelectedRepo(directory || null);
   const scope = useGitHubScopeStore((state) => (directory ? state.entriesByDirectory[directory]?.scope ?? null : null));
-  useEnsureGitHubPrStatus(directory, branch, apis.github ?? null);
+  const status = useSessionStatus(useSessionUIStore((state) => state.currentSessionId) ?? '')?.type;
+  useEnsureGitHubPrStatus(directory, branch, status === 'busy' || status === 'retry');
   const key = React.useMemo(() => getGitHubPrStatusKey(directory, branch), [directory, branch]);
   const entry = useGitHubPrStatusStore((state) => (key ? state.results[key] ?? null : null));
   const [expanded, setExpanded] = React.useState(false);
@@ -141,12 +142,6 @@ export const GitPrSection: React.FC<{
           directory={directory}
           headBranch={branch}
           defaultBranch={entry.defaultBranch ?? selectedEntry?.defaultBranch ?? null}
-          isFork={(selectedEntry?.fork ?? false) === true}
-          // The scope entry's `parent` is `{ owner, repo }` only (see
-          // `GitHubScopedRepository` / `parseParentFullName`) — the parent's
-          // default branch is not sent, so there is nothing better to offer
-          // than the fork default until the server enriches it.
-          upstreamDefaultBranch={null}
           hasUpstream={hasUpstream}
           onCollapse={() => setExpanded(false)}
           onCreated={() => {

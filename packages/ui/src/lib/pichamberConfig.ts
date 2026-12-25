@@ -1,537 +1,114 @@
-/**
- * PiChamber project-level configuration service.
- * Stores per-project settings in the PiChamber data root's projects directory
- * (default `~/.config/pichamber/projects/<projectId>.json`, overridable via
- * `PICHAMBER_DATA_DIR`). Migrates from legacy
- * `<project>/.pichamber/pichamber.json`.
- */
-
-import type { FilesAPI } from './api/types';
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
-import { getDesktopHomeDirectory } from './desktop';
-import { getFilesystemHomeState } from './fsApi';
 import { sanitizeStarterRefs, type DraftStarterRef } from './draftStarters';
+import { getFilesystemHomeState } from './fsApi';
+import { normalizePath } from './pathNormalization';
 import { createProjectIdFromPath } from './projectId';
-import { runtimeFetch } from './runtime-fetch';
-
-type ProjectRef = { id: string; path: string };
-
-const CONFIG_FILENAME = 'pichamber.json';
-// LEGACY_PROJECT_CONFIG: legacy per-project config root inside repo.
-const LEGACY_CONFIG_DIR = '.pichamber';
-const USER_PROJECTS_DIR_SEGMENTS = ['.config', 'pichamber', 'projects'];
 
 /**
- * Get the runtime Files API if available (Desktop).
+ * PiChamber's own settings for one project: its Run actions and pinned
+ * starters, in `projects/<id from its path>.json` of the server's PiChamber
+ * data directory. Reads and writes throw when they fail. A write never follows
+ * a failed read: other settings share the file, and would be lost.
  */
-function getRuntimeFilesAPI(): FilesAPI | null {
-  const apis = getRegisteredRuntimeAPIs();
-  if (apis?.files) {
-    return apis.files;
-  }
-  return null;
-}
 
-interface PiChamberConfig {
-  projectPath?: string;
-  'setup-worktree'?: string[];
-  'setup-worktree-wait'?: boolean;
-  projectActions?: PiChamberProjectAction[];
-  projectActionsPrimaryId?: string;
-  draftStarters?: DraftStarterRef[];
-}
+export type ProjectRef = { id: string; path: string };
 
-type PiChamberProjectActionPlatform = 'macos' | 'linux' | 'windows';
-
-export interface PiChamberProjectAction {
+export interface ProjectAction {
   id: string;
   name: string;
   command: string;
-  icon?: string | null;
-  platforms?: PiChamberProjectActionPlatform[];
+  icon: string | null;
+  /** Open the first address the command prints, or `openUrl` when set. */
   autoOpenUrl?: boolean;
   openUrl?: string;
-  desktopOpenSshForward?: string;
 }
 
-export interface PiChamberProjectActionsState {
-  actions: PiChamberProjectAction[];
-  primaryActionId: string | null;
-}
+type ProjectConfig = Record<string, unknown>;
 
-const PICHAMBER_PROJECT_ACTION_NAME_MAX_LENGTH = 80;
-const PICHAMBER_PROJECT_ACTION_COMMAND_MAX_LENGTH = 4000;
-const PICHAMBER_PROJECT_ACTION_OPEN_URL_MAX_LENGTH = 2000;
-const PICHAMBER_PROJECT_ACTION_DESKTOP_FORWARD_MAX_LENGTH = 300;
-
-const PICHAMBER_ACTION_PLATFORM_SET = new Set<PiChamberProjectActionPlatform>(['macos', 'linux', 'windows']);
-
-const normalize = (value: string): string => {
-  if (!value) return '';
-  const replaced = value.replace(/\\/g, '/');
-  return replaced === '/' ? '/' : replaced.replace(/\/+$/, '');
+const configPathOf = async (projectPath: string): Promise<string> => {
+  const { home, pichamberDataDir } = await getFilesystemHomeState();
+  // A server too old to name its data directory keeps it in the usual place.
+  const dataDirectory = normalizePath(pichamberDataDir) ?? (home && `${normalizePath(home)}/.config/pichamber`);
+  if (!dataDirectory) throw new Error('The server did not answer');
+  return `${dataDirectory}/projects/${createProjectIdFromPath(projectPath)}.json`;
 };
 
-const joinPath = (base: string, segment: string): string => {
-  const normalizedBase = normalize(base);
-  const cleanSegment = segment.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
-  if (!normalizedBase || normalizedBase === '/') {
-    return `/${cleanSegment}`;
-  }
-  return `${normalizedBase}/${cleanSegment}`;
-};
-
-const getLegacyConfigPath = (projectDirectory: string): string => {
-  return joinPath(joinPath(projectDirectory, LEGACY_CONFIG_DIR), CONFIG_FILENAME);
-};
-
-const getBaseUrl = (): string => {
-  const defaultBaseUrl = import.meta.env.VITE_PICHAMBER_URL || '/api';
-  if (defaultBaseUrl.startsWith('/')) {
-    return defaultBaseUrl;
-  }
-  return defaultBaseUrl;
-};
-
-const postJson = async <T>(url: string, body: unknown): Promise<{ ok: boolean; data: T | null }> => {
+const parseConfig = (content: string): ProjectConfig | null => {
+  if (!content.trim()) return {};
   try {
-    const response = await runtimeFetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) {
-      return { ok: false, data: null };
-    }
-    const data = (await response.json().catch(() => null)) as T | null;
-    return { ok: true, data };
-  } catch {
-    return { ok: false, data: null };
-  }
-};
-
-const mkdirp = async (path: string): Promise<boolean> => {
-  const runtimeFiles = getRuntimeFilesAPI();
-  if (runtimeFiles?.createDirectory) {
-    try {
-      const result = await runtimeFiles.createDirectory(path);
-      if (result?.success) {
-        return true;
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  const res = await postJson<{ success?: boolean }>(`${getBaseUrl()}/fs/mkdir`, { path });
-  return Boolean(res.ok);
-};
-
-const readTextFile = async (path: string, directory?: string): Promise<string | null> => {
-  try {
-    const response = await runtimeFetch(`${getBaseUrl()}/fs/read`, {
-      // Configuration probes are optional; a missing file is an authoritative
-      // absence, not an exceptional 404 that should pollute browser diagnostics.
-      // Project-local legacy probes must carry their explicit workspace scope;
-      // the server process cwd is not a user-selected project authority.
-      query: { path, optional: 'true', ...(directory ? { directory } : {}) },
-      cache: 'no-store',
-    });
-    if (!response.ok) return null;
-    return await response.text();
+    const config: unknown = JSON.parse(content);
+    return config && typeof config === 'object' && !Array.isArray(config) ? config as ProjectConfig : null;
   } catch {
     return null;
   }
 };
 
-const writeTextFile = async (path: string, content: string): Promise<boolean> => {
-  const runtimeFiles = getRuntimeFilesAPI();
-  if (runtimeFiles?.writeFile) {
-    try {
-      const result = await runtimeFiles.writeFile(path, content);
-      if (result?.success) {
-        return true;
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  const res = await postJson<{ success?: boolean }>(`${getBaseUrl()}/fs/write`, { path, content });
-  return Boolean(res.ok);
+const openConfig = async ({ path }: ProjectRef) => {
+  const projectPath = normalizePath(path);
+  const files = getRegisteredRuntimeAPIs()?.files;
+  if (!projectPath || !files) throw new Error('No project open');
+  const file = await configPathOf(projectPath);
+  // The folder is named so that this never depends on which one is open.
+  const { content, revision } = await files.readFile(file, { optional: true, directory: projectPath });
+  const config = parseConfig(content);
+  if (!config) throw new Error(`${file} is damaged`);
+  return {
+    config,
+    save: (next: ProjectConfig) => files.writeFile(
+      file,
+      JSON.stringify({ ...next, projectPath }, null, 2),
+      revision === undefined ? undefined : { expectedRevision: revision },
+    ),
+  };
 };
 
-type ResolvedServerHome = {
-  home: string | null;
-  pichamberDataDir: string | null;
+let lastWrite: Promise<unknown> = Promise.resolve();
+
+/** Changes one setting from what the file holds now. Changes wait for each other. */
+const changeConfig = <T>(project: ProjectRef, key: string, read: (value: unknown) => T, change: (current: T) => T): Promise<T> => {
+  const write = lastWrite.catch(() => undefined).then(async () => {
+    const { config, save } = await openConfig(project);
+    const next = change(read(config[key]));
+    await save({ ...config, [key]: next });
+    return next;
+  });
+  lastWrite = write;
+  return write;
 };
 
-const resolveServerHome = async (): Promise<ResolvedServerHome> => {
-  // Home reads share the runtime-scoped `GET /api/fs/home` memo owned by
-  // fsApi, so the directory store and the project config readers below issue
-  // one request per runtime instead of one each. No local memo remains here.
-  // Use server-reported home as the source of truth for user config paths.
-  // In some runtimes, window.__PICHAMBER_HOME__ can be workspace/project-root
-  // scoped, which would incorrectly route writes into the project directory.
-  const state = await getFilesystemHomeState();
-  let home = state.home ? normalize(state.home) : null;
-  const pichamberDataDir = state.pichamberDataDir ? normalize(state.pichamberDataDir) : null;
+const text = (value: unknown, limit: number): string => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
 
-  // Fallback for environments where /api/fs/home is unavailable.
-  if (!home) {
-    try {
-      const desktopHome = await getDesktopHomeDirectory();
-      if (desktopHome && desktopHome.trim().length > 0) {
-        home = normalize(desktopHome);
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  return { home, pichamberDataDir };
-};
-
-const resolveHomeDirectory = async (): Promise<string | null> => {
-  const resolved = await resolveServerHome();
-  return resolved.home;
-};
-
-const resolvePiChamberDataDirectory = async (): Promise<string | null> => {
-  const resolved = await resolveServerHome();
-  return resolved.pichamberDataDir;
-};
-
-const getUserProjectsDirectory = async (): Promise<string | null> => {
-  const pichamberDataDir = await resolvePiChamberDataDirectory();
-  if (pichamberDataDir) {
-    return joinPath(pichamberDataDir, 'projects');
-  }
-  // Narrow compatibility fallback for a PiChamber runtime too old to return
-  // pichamberDataDir: honor PICHAMBER_DATA_DIR fallback relative to home.
-  // Not an PiChamber-data fallback.
-  const home = await resolveHomeDirectory();
-  if (!home) {
-    return null;
-  }
-  return USER_PROJECTS_DIR_SEGMENTS.reduce((acc, segment) => joinPath(acc, segment), home);
-};
-
-const resolveConfigProjectId = (project: ProjectRef): string | null => {
-  const projectDirectory = typeof project?.path === 'string' ? project.path.trim() : '';
-  const normalizedProject = projectDirectory ? normalize(projectDirectory) : '';
-  if (!normalizedProject) return null;
-  return createProjectIdFromPath(normalizedProject) || null;
-};
-
-const getUserConfigPath = async (project: ProjectRef): Promise<string | null> => {
-  const base = await getUserProjectsDirectory();
-  if (!base) {
-    return null;
-  }
-  const safeId = resolveConfigProjectId(project);
-  if (!safeId) {
-    return null;
-  }
-  return joinPath(base, `${safeId}.json`);
-};
-
-const trimToMaxLength = (value: string, maxLength: number): string => {
-  if (value.length <= maxLength) {
-    return value;
-  }
-  return value.slice(0, maxLength);
-};
-
-const sanitizeProjectActionPlatforms = (value: unknown): PiChamberProjectActionPlatform[] => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const unique: PiChamberProjectActionPlatform[] = [];
-  const seen = new Set<PiChamberProjectActionPlatform>();
-  for (const entry of value) {
-    if (typeof entry !== 'string') {
-      continue;
-    }
-    const normalized = entry.trim().toLowerCase() as PiChamberProjectActionPlatform;
-    if (!PICHAMBER_ACTION_PLATFORM_SET.has(normalized) || seen.has(normalized)) {
-      continue;
-    }
-    seen.add(normalized);
-    unique.push(normalized);
-  }
-
-  return unique;
-};
-
-const sanitizeProjectActions = (value: unknown): PiChamberProjectAction[] => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const sanitized: PiChamberProjectAction[] = [];
-  const seenIds = new Set<string>();
-
-  for (const entry of value) {
-    if (!entry || typeof entry !== 'object') {
-      continue;
-    }
-
-    const record = entry as {
-      id?: unknown;
-      name?: unknown;
-      command?: unknown;
-      icon?: unknown;
-      platforms?: unknown;
-      autoOpenUrl?: unknown;
-      openUrl?: unknown;
-      desktopOpenSshForward?: unknown;
-    };
-
-    const id = typeof record.id === 'string' ? record.id.trim() : '';
-    const name = trimToMaxLength(typeof record.name === 'string' ? record.name.trim() : '', PICHAMBER_PROJECT_ACTION_NAME_MAX_LENGTH);
-    const command = trimToMaxLength(typeof record.command === 'string' ? record.command.trim() : '', PICHAMBER_PROJECT_ACTION_COMMAND_MAX_LENGTH);
-
-    if (!id || !name || !command || seenIds.has(id)) {
-      continue;
-    }
-    seenIds.add(id);
-
-    const iconRaw = typeof record.icon === 'string' ? record.icon.trim() : '';
-    const platforms = sanitizeProjectActionPlatforms(record.platforms);
-    const autoOpenUrl = record.autoOpenUrl === true;
-    const openUrlRaw = typeof record.openUrl === 'string' ? record.openUrl.trim() : '';
-    const openUrl = trimToMaxLength(openUrlRaw, PICHAMBER_PROJECT_ACTION_OPEN_URL_MAX_LENGTH);
-    const desktopOpenSshForwardRaw = typeof record.desktopOpenSshForward === 'string'
-      ? record.desktopOpenSshForward.trim()
-      : '';
-    const desktopOpenSshForward = trimToMaxLength(
-      desktopOpenSshForwardRaw,
-      PICHAMBER_PROJECT_ACTION_DESKTOP_FORWARD_MAX_LENGTH
-    );
-
-    sanitized.push({
+const readActions = (value: unknown): ProjectAction[] => {
+  const actions = new Map<string, ProjectAction>();
+  for (const entry of Array.isArray(value) ? value : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = text(entry.id, 200);
+    const name = text(entry.name, 80);
+    const command = text(entry.command, 4000);
+    const openUrl = text(entry.openUrl, 2000);
+    if (!id || !name || !command || actions.has(id)) continue;
+    actions.set(id, {
       id,
       name,
       command,
-      icon: iconRaw || null,
-      ...(autoOpenUrl ? { autoOpenUrl: true } : {}),
-      ...(openUrl ? { openUrl } : {}),
-      ...(desktopOpenSshForward ? { desktopOpenSshForward } : {}),
-      ...(platforms.length > 0 ? { platforms } : {}),
+      icon: text(entry.icon, 80) || null,
+      ...(entry.autoOpenUrl === true && { autoOpenUrl: true }),
+      ...(openUrl && { openUrl }),
     });
   }
-
-  return sanitized;
+  return [...actions.values()];
 };
 
-const sanitizeProjectActionsState = (value: {
-  actions?: unknown;
-  primaryActionId?: unknown;
-} | null | undefined): PiChamberProjectActionsState => {
-  const actions = sanitizeProjectActions(value?.actions);
-  const primaryRaw = typeof value?.primaryActionId === 'string' ? value.primaryActionId.trim() : '';
-  const primaryActionId = primaryRaw && actions.some((entry) => entry.id === primaryRaw)
-    ? primaryRaw
-    : null;
+export const getProjectActions = async (project: ProjectRef): Promise<ProjectAction[]> =>
+  readActions((await openConfig(project)).config.projectActions);
 
-  return {
-    actions,
-    primaryActionId,
-  };
-};
+export const saveProjectActions = (project: ProjectRef, actions: ProjectAction[]): Promise<ProjectAction[]> =>
+  changeConfig(project, 'projectActions', readActions, () => readActions(actions));
 
-/**
- * Read the config for a project.
- * Returns null if file doesn't exist or is invalid.
- */
-async function readPiChamberConfig(project: ProjectRef): Promise<PiChamberConfig | null> {
-  const projectDirectory = typeof project?.path === 'string' ? project.path.trim() : '';
-  if (!projectDirectory) {
-    return null;
-  }
+export const getProjectDraftStarters = async (project: ProjectRef): Promise<DraftStarterRef[]> =>
+  sanitizeStarterRefs((await openConfig(project)).config.draftStarters);
 
-  const configPath = await getUserConfigPath(project);
-
-  const readText = async (path: string, directory?: string): Promise<string | null> => {
-    // Keep behavior consistent with other helpers.
-    const text = await readTextFile(path, directory);
-    if (text === null) {
-      return null;
-    }
-    return text;
-  };
-
-  const parseConfig = (text: string | null): PiChamberConfig | null => {
-    if (typeof text !== 'string') {
-      return null;
-    }
-    const trimmed = text.trim();
-    if (!trimmed) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (!parsed || typeof parsed !== 'object') {
-        return null;
-      }
-      return parsed as PiChamberConfig;
-    } catch {
-      return null;
-    }
-  };
-
-  // 1) Prefer new per-user config.
-  if (configPath) {
-    const existing = parseConfig(await readText(configPath));
-    if (existing) {
-      return existing;
-    }
-  }
-
-  // 2) Migrate legacy <project>/.pichamber/pichamber.json.
-  // LEGACY_PROJECT_CONFIG: migrate project-local pichamber.json -> ~/.config/pichamber/projects/<projectId>.json
-  const legacyPath = getLegacyConfigPath(projectDirectory);
-  const legacyConfig = parseConfig(await readText(legacyPath, projectDirectory));
-  if (!legacyConfig) {
-    return null;
-  }
-
-  // Best-effort write + delete legacy.
-  try {
-    const wrote = await writePiChamberConfig(project, legacyConfig);
-    if (wrote) {
-      await deleteLegacyPiChamberConfig(projectDirectory);
-    }
-  } catch {
-    // Ignore migration failures; still return legacy content.
-  }
-
-  return legacyConfig;
-}
-
-/**
- * Write the per-user config for a project.
- *
- * Server owns the config version; client preserves it when writing shared
- * project metadata.
- */
-async function writePiChamberConfig(
+export const changeProjectDraftStarters = (
   project: ProjectRef,
-  config: PiChamberConfig
-): Promise<boolean> {
-  const projectDirectory = typeof project?.path === 'string' ? project.path.trim() : '';
-  if (!projectDirectory) {
-    return false;
-  }
-
-  const configDir = await getUserProjectsDirectory();
-  const configPath = await getUserConfigPath(project);
-  if (!configDir || !configPath) {
-    return false;
-  }
-
-  try {
-    const okDir = await mkdirp(configDir);
-    if (!okDir) {
-      return false;
-    }
-
-    const existingRaw = await readTextFile(configPath);
-    let existing: Record<string, unknown> = {};
-    if (typeof existingRaw === 'string' && existingRaw.trim()) {
-      try {
-        const parsed = JSON.parse(existingRaw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          existing = parsed as Record<string, unknown>;
-        }
-      } catch {
-        existing = {};
-      }
-    }
-
-    const serverOwned: Record<string, unknown> = {};
-    if (existing.version !== undefined) serverOwned.version = existing.version;
-
-    const content = JSON.stringify({
-      ...existing,
-      ...config,
-      ...serverOwned,
-      projectPath: normalize(projectDirectory),
-    }, null, 2);
-    return await writeTextFile(configPath, content);
-  } catch (error) {
-    console.error('Failed to write pichamber config:', error);
-    return false;
-  }
-}
-
-/**
- * Update specific keys in the config, preserving other values.
- */
-async function updatePiChamberConfig(
-  project: ProjectRef,
-  updates: Partial<PiChamberConfig>
-): Promise<boolean> {
-  const existing = await readPiChamberConfig(project) || {};
-  const merged = { ...existing, ...updates };
-  return writePiChamberConfig(project, merged);
-}
-
-/**
- * Get this project's pinned draft welcome starters.
- */
-export async function getProjectDraftStarters(project: ProjectRef): Promise<DraftStarterRef[]> {
-  const config = await readPiChamberConfig(project);
-  return sanitizeStarterRefs(config?.draftStarters);
-}
-
-export async function saveProjectDraftStarters(project: ProjectRef, starters: DraftStarterRef[]): Promise<boolean> {
-  return updatePiChamberConfig(project, { draftStarters: sanitizeStarterRefs(starters) });
-}
-
-export async function getProjectActionsState(project: ProjectRef): Promise<PiChamberProjectActionsState> {
-  const config = await readPiChamberConfig(project);
-  return sanitizeProjectActionsState({
-    actions: config?.projectActions,
-    primaryActionId: config?.projectActionsPrimaryId,
-  });
-}
-
-export async function saveProjectActionsState(
-  project: ProjectRef,
-  value: PiChamberProjectActionsState
-): Promise<boolean> {
-  const sanitized = sanitizeProjectActionsState({
-    actions: value.actions,
-    primaryActionId: value.primaryActionId,
-  });
-
-  return updatePiChamberConfig(project, {
-    projectActions: sanitized.actions,
-    projectActionsPrimaryId: sanitized.primaryActionId ?? undefined,
-  });
-}
-
-async function deleteLegacyPiChamberConfig(projectDirectory: string): Promise<void> {
-  const legacyPath = getLegacyConfigPath(projectDirectory);
-  const runtimeFiles = getRuntimeFilesAPI();
-
-  if (runtimeFiles?.delete) {
-    try {
-      await runtimeFiles.delete(legacyPath);
-      return;
-    } catch {
-      // fall through
-    }
-  }
-
-  try {
-    await postJson(`${getBaseUrl()}/fs/delete`, { path: legacyPath });
-  } catch {
-    // ignored
-  }
-}
-
-export type { ProjectRef };
+  change: (current: DraftStarterRef[]) => DraftStarterRef[],
+): Promise<DraftStarterRef[]> => changeConfig(project, 'draftStarters', sanitizeStarterRefs, change);

@@ -38,16 +38,8 @@
     margin-block-start: 0;
   }
 
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-chat-task-entries-list] > :not(:first-child) {
-    margin-block-start: 0.0625rem;
-  }
-
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-turn-activity-rail] {
     padding-left: 0.75rem;
-  }
-
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-turn-activity-panel] > span[aria-hidden="true"] {
-    left: -0.75rem;
   }
 
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) [data-chat-activity-row] {
@@ -64,21 +56,11 @@
     padding: 0.125rem 0.125rem 0.125rem 0.5rem;
   }
 
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary {
-    padding: 0.125rem 0.125rem 0.125rem 0.375rem;
-  }
-
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary::before {
-    left: 0;
-  }
-
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body > :not(:first-child),
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary > :not(:first-child) {
+  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body > :not(:first-child) {
     margin-block-start: 0.25rem;
   }
 
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body .tool-output-surface[class~="p-2"],
-  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-task-tool-summary .tool-output-surface[class~="p-2"] {
+  :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) .oc-tool-expanded-body .tool-output-surface[class~="p-2"] {
     padding: 0.25rem;
   }
 
@@ -468,7 +450,7 @@
 /* Native (Capacitor) keyboard handling.
    The Keyboard plugin runs in `resize: 'none'` mode so the WebView keeps its full
    height; instead we shrink the app shell by the keyboard frame height. Two vars,
-   both set by useNativeMobileChrome: --oc-keyboard-inset is the keyboard's target
+   both set by nativeKeyboard.ts: --oc-keyboard-inset is the keyboard's target
    height from the moment `keyboardWillShow` fires (overlay surfaces below animate
    against it as before), while --oc-kb-layout is the same height applied to the
    shell's LAYOUT only at the choreography point where a resize is invisible.
@@ -479,7 +461,7 @@
    every frame and forces the chat's ResizeObserver to chase the bottom on each of
    those frames — the source of the visible micro-jitter on the composer/chat while
    pinned. Instead the visual rise is transform-only (compositor) — a FLIP
-   choreography driven by useNativeMobileChrome:
+   choreography driven by nativeKeyboard.ts:
 
      show: shell keeps its full height for the whole 0.25s; the composer (and, when
            pinned, the chat scroll container — see useChatAutoFollow) slides up via
@@ -547,7 +529,7 @@
 
 /* Keyboard slide choreography: the composer (and the draft title, see
    .oc-draft-center note below) are moved with INLINE transform/transition set
-   by useNativeMobileChrome — WebKit does not reliably start transitions when a
+   by nativeKeyboard.ts — WebKit does not reliably start transitions when a
    transform changes via a CSS custom property, which parked the composer until
    the keyboard finished. Only the sliding backdrop lives here. */
 :root.oc-capacitor-app.oc-kb-animating .oc-mobile-composer {
@@ -585,7 +567,7 @@
 /* WKWebView draws the text caret as a native layer that ignores CSS transforms:
    after the keyboard rise it visibly flies from the pre-keyboard position to
    the final one. Hide it during the transition (+ UIKit's reposition lag,
-   see oc-kb-caret-hold timing in useNativeMobileChrome) and pop it back in. */
+   see oc-kb-caret-hold timing in nativeKeyboard.ts) and pop it back in. */
 :root.oc-capacitor-app.oc-kb-caret-hold textarea,
 :root.oc-capacitor-app.oc-kb-caret-hold input,
 :root.oc-capacitor-app.oc-kb-caret-hold [contenteditable] {
@@ -641,16 +623,9 @@
 /* The draft title (.oc-draft-center) is vertically centered, so it has no
    scroll-pinning to compensate the keyboard like the chat does. It rides the
    keyboard choreography with an INLINE transform of half the keyboard shift
-   (exactly how far the center moves after the shell snap) — see the kb-movers
-   list in useNativeMobileChrome. No CSS rules needed here; the class only
+   (exactly how far the center moves after the shell snap) — see the
+   riders in nativeKeyboard.ts. No CSS rules needed here; the class only
    marks the element for the mover query. */
-
-/* Mobile-browser fullscreen composer (visual-viewport pinned form in
-   ChatInput): the header would otherwise paint above it — the form can't
-   out-stack it from inside the composer wrapper's z-10 context. */
-:root.oc-browser-kb-fullscreen .oc-mobile-header {
-  visibility: hidden;
-}
 
 /* Installed PWA (standalone) safe areas. In the in-browser page Safari's own
    chrome covers the home indicator and status bar, and the Capacitor shell has
@@ -676,14 +651,6 @@
 
   :root:not(.oc-capacitor-app):not(.oc-browser-keyboard-open) .oc-mobile-composer {
     padding-bottom: max(16px, var(--oc-safe-area-bottom, env(safe-area-inset-bottom, 0px))) !important;
-  }
-
-  /* Fullscreen composer: ChatInput pins the form to the visual viewport from
-     y = visualViewport.offsetTop, which is 0 in standalone (no URL bar), so the
-     form's first row lands under the status bar / Dynamic Island. Pad the
-     content down into the safe region instead. */
-  :root.oc-browser-kb-fullscreen:not(.oc-capacitor-app) .oc-mobile-composer {
-    padding-top: calc(var(--oc-safe-area-top, env(safe-area-inset-top, 0px)) + 0.5rem) !important;
   }
 
   /* iOS standalone can leave dvh keyboard-shrunk after dismissal, while

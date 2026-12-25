@@ -6,6 +6,7 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { notifyServerUpdateChannelChanged } from '@/lib/server-update-events';
 import { useUpdateStore } from '@/stores/useUpdateStore';
+import { errorMessage } from '@/lib/errorMessage';
 
 type ServerUpdateSettings = { serverUpdateChannel?: unknown };
 
@@ -71,7 +72,7 @@ export const useServerUpdateChannel = (enabled: boolean): ServerUpdateChannelSta
         }
       } catch (loadError) {
         if (operationRef.current === operation) {
-          setError(loadError instanceof Error ? loadError.message : 'Unable to load the server update channel.');
+          setError(errorMessage(loadError, 'Unable to load the server update channel.'));
         }
       } finally {
         if (operationRef.current === operation) setLoading(false);
@@ -107,7 +108,7 @@ export const useServerUpdateChannel = (enabled: boolean): ServerUpdateChannelSta
       } catch (saveError) {
         if (operationRef.current === operation) {
           setChannel(previous);
-          setError(saveError instanceof Error ? saveError.message : 'Unable to save the server update channel.');
+          setError(errorMessage(saveError, 'Unable to save the server update channel.'));
         }
       } finally {
         if (operationRef.current === operation) setSaving(false);

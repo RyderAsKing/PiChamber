@@ -9,7 +9,7 @@ import { createOpenUrlIntake } from '../../open-url/intake.js';
 import { createNonoLauncher } from '../sandbox/nono-launcher.js';
 import { prepareProjectSandbox } from '../sandbox/project-sandbox.js';
 import { getPiSessionDirectory } from './session-jsonl.js';
-import { readSessionLeaseOwner } from './session-lease.js';
+import { resolveSessionLeaseFile } from './session-lease.js';
 import { createSandboxedPiSessionDaemonSupervisor } from './supervisor.js';
 
 // Runs only where nono can sandbox: Linux or WSL2 with Landlock, or macOS,
@@ -293,9 +293,10 @@ describe.skipIf(!probe.available)('sandboxed daemon under real nono', () => {
     // The lease sits in the project's own lease folder under the real agent
     // folder, where a daemon outside the sandbox looks before it takes the
     // session.
-    await expect(readSessionLeaseOwner({ agentDir, cwd: project, sessionId: created.session.id, scope: sandbox.leaseScope }))
-      .resolves.toMatchObject({ profileKey: supervisor.paths.profileKey });
-    await expect(readSessionLeaseOwner({ agentDir, cwd: project, sessionId: created.session.id })).resolves.toBeNull();
+    const session = { agentDir, cwd: project, sessionId: created.session.id };
+    const readLease = async (scope) => JSON.parse(await readFile(resolveSessionLeaseFile({ ...session, scope }).file, 'utf8'));
+    expect(await readLease(sandbox.leaseScope)).toMatchObject({ profileKey: supervisor.paths.profileKey });
+    await expect(readLease(undefined)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(published).toContainEqual(expect.objectContaining({ url: 'https://example.test/from-sandbox' }));
   }, 120_000);
 });

@@ -1,417 +1,176 @@
 import React from 'react';
 
+import { MobileSurfaceHeader } from '@/apps/MobileSurfaceHeader';
 import { Icon } from '@/components/icon/Icon';
+import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
-import { MobileSurfaceHeader } from '@/apps/MobileSurfaceHeader';
-import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
-import { getGitRailPresentation } from '@/lib/surfaces/registry';
-import type { GitStatus } from '@/lib/api/types';
-import type { GitRemote } from '@/lib/api/types';
-import { getLanguageFromExtension, isImageFile } from '@/lib/toolHelpers';
+import { WorkingMark } from '@/components/ui/WorkingMark';
+import { useLoaded } from '@/hooks/useLoaded';
+import { errorMessage } from '@/lib/errorMessage';
 import { DiffView } from '@/lib/lazyViews';
-
-import { ChangesPanel, type ChangesGroupConfig } from './ChangesPanel';
+import { getGitRailPresentation } from '@/lib/surfaces/registry';
+import { useGitStore } from '@/stores/useGitStore';
+import { InlineDiffViewer } from '../diff/InlineDiffViewer';
+import { BranchSelector } from './BranchSelector';
+import { ChangesPanel } from './ChangesPanel';
 import { CommitSection } from './CommitSection';
 import { SyncActions } from './SyncActions';
-import { BranchSelector } from './BranchSelector';
-import { WorktreeBranchDisplay } from './WorktreeBranchDisplay';
-import { PierreDiffViewer } from '../PierreDiffViewer';
-import { WorkingMark } from '@/components/ui/WorkingMark';
+import type { GitActions } from './useGitActions';
+import { useGitIndexMoves } from './useGitIndexMoves';
+import type { GitRepository } from './useGitRepository';
 
-type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
-type CommitAction = 'commit' | 'commitAndPush' | null;
+const PAGE = 'flex h-full flex-col overflow-hidden bg-background text-foreground';
 
-type MobileGitDiff = {
-  original: string;
-  modified: string;
-  isBinary?: boolean;
-};
-
-type MobileGitChromeProps = {
-  currentDirectory: string | null;
-  status: GitStatus | null;
-  isGitRepo: boolean | null;
-  isLoadingStatus: boolean;
-  changeEntries: GitStatus['files'];
-  stagedChangeEntries: GitStatus['files'];
-  unstagedChangeEntries: GitStatus['files'];
-  effectiveRemotes: GitRemote[];
-  syncAction: SyncAction;
-  localBranches: string[];
-  remoteBranches: string[];
-  branchInfo: Record<string, { ahead?: number; behind?: number }> | undefined;
-  isWorktreeMode: boolean;
-  onCheckoutBranch: (branch: string) => void;
-  onCreateBranch: (name: string, remote?: GitRemote) => Promise<void>;
-  onRenameBranch?: (oldName: string, newName: string) => Promise<void>;
-  commitAction: CommitAction;
-  commitMessage: string;
-  hasPendingIndexMutation: boolean;
-  revertingPaths: Set<string>;
-  isRevertingAll: boolean;
-  initialDiffPath?: string | null;
-  initialDiffStaged?: boolean;
-  onSyncAction: (action: Exclude<SyncAction, null>, remote?: GitRemote) => void;
-  onMoveChangePaths: (paths: string[], direction: 'stage' | 'unstage') => void;
-  onRevertFile: (path: string) => void;
-  onRevertAll: (paths: string[]) => Promise<void> | void;
-  onCommitMessageChange: (message: string) => void;
-  onCommit: (options?: { pushAfter?: boolean }) => void;
-  onVisiblePathsChange: (paths: string[]) => void;
-  loadDiff: (path: string, staged: boolean) => Promise<MobileGitDiff>;
-};
-
-type MobileGitRoute =
-  | { type: 'list' }
-  | { type: 'diff'; path: string; staged: boolean };
-
-export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({
-  currentDirectory,
-  status,
-  isGitRepo,
-  isLoadingStatus,
-  changeEntries,
-  stagedChangeEntries,
-  unstagedChangeEntries,
-  effectiveRemotes,
-  syncAction,
-  localBranches,
-  remoteBranches,
-  branchInfo,
-  isWorktreeMode,
-  onCheckoutBranch,
-  onCreateBranch,
-  onRenameBranch,
-  commitAction,
-  commitMessage,
-  hasPendingIndexMutation,
-  revertingPaths,
-  isRevertingAll,
-  initialDiffPath,
-  initialDiffStaged = false,
-  onSyncAction,
-  onMoveChangePaths,
-  onRevertFile,
-  onRevertAll,
-  onCommitMessageChange,
-  onCommit,
-  onVisiblePathsChange,
-  loadDiff,
-}) => {
-  const [route, setRoute] = React.useState<MobileGitRoute>(() => (
-    initialDiffPath
-      ? { type: 'diff', path: initialDiffPath, staged: initialDiffStaged }
-      : { type: 'list' }
-  ));
-  const [selectedDiff, setSelectedDiff] = React.useState<MobileGitDiff | null>(null);
-  const [diffLoadError, setDiffLoadError] = React.useState<string | null>(null);
-  const [diffRetryNonce, setDiffRetryNonce] = React.useState(0);
-
-  React.useEffect(() => {
-    if (!initialDiffPath) return;
-    setRoute((current) => (
-      current.type === 'diff'
-        && current.path === initialDiffPath
-        && current.staged === initialDiffStaged
-        ? current
-        : { type: 'diff', path: initialDiffPath, staged: initialDiffStaged }
-    ));
-  }, [initialDiffPath, initialDiffStaged]);
-
-  const selectedFileExists = React.useMemo(() => (
-    route.type === 'diff' && changeEntries.some((entry) => entry.path === route.path)
-  ), [changeEntries, route]);
-
-  React.useEffect(() => {
-    if (route.type !== 'diff' || !selectedFileExists) {
-      setSelectedDiff(null);
-      setDiffLoadError(null);
-      return;
-    }
-
-    let cancelled = false;
-    setSelectedDiff(null);
-    setDiffLoadError(null);
-    void loadDiff(route.path, route.staged)
-      .then((diff) => {
-        if (!cancelled) setSelectedDiff(diff);
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setDiffLoadError(error instanceof Error ? error.message : String(error));
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [diffRetryNonce, loadDiff, route, selectedFileExists]);
-
-  const handleViewChangeDiff = React.useCallback((path: string, staged = false) => {
-    setRoute({ type: 'diff', path, staged });
-  }, []);
-
-  const changeGroups = React.useMemo<ChangesGroupConfig[]>(() => {
-    const groups: ChangesGroupConfig[] = [];
-
-    if (stagedChangeEntries.length > 0) {
-      groups.push({
-        id: 'staged',
-        title: 'Staged',
-        entries: stagedChangeEntries,
-        actionSymbol: '-',
-        actionAllLabel: 'Unstage all changes',
-        getActionLabel: (path) => `Unstage ${path}`,
-        onActionFile: (path) => onMoveChangePaths([path], 'unstage'),
-        onActionAll: (paths) => onMoveChangePaths(paths, 'unstage'),
-        onViewDiff: (path) => handleViewChangeDiff(path, true),
-        onRevertFile,
-        showRevertActions: false,
-        accent: true,
-      });
-    }
-
-    if (unstagedChangeEntries.length > 0) {
-      groups.push({
-        id: 'unstaged',
-        title: 'Changes',
-        entries: unstagedChangeEntries,
-        actionSymbol: '+',
-        actionAllLabel: 'Stage all changes',
-        getActionLabel: (path) => `Stage ${path}`,
-        onActionFile: (path) => onMoveChangePaths([path], 'stage'),
-        onActionAll: (paths) => onMoveChangePaths(paths, 'stage'),
-        onViewDiff: (path) => handleViewChangeDiff(path, false),
-        onRevertFile,
-      });
-    }
-
-    return groups;
-  }, [handleViewChangeDiff, onMoveChangePaths, onRevertFile, stagedChangeEntries, unstagedChangeEntries]);
-
-  const { label: surfaceLabel, icon: surfaceIcon } = getGitRailPresentation(isGitRepo);
-
-  const renderListState = React.useCallback((state: React.ReactNode) => (
-    <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
-      <MobileSurfaceHeader icon={surfaceIcon} title={surfaceLabel} />
-      <div className="flex shrink-0 items-center gap-2 px-3 py-2">
-        <p className="min-w-0 flex-1 truncate typography-ui-label text-muted-foreground">
-          {status?.current || currentDirectory || ''}
-        </p>
-      </div>
-      <div className="min-h-0 flex-1">{state}</div>
-    </div>
-  ), [currentDirectory, status, surfaceIcon, surfaceLabel]);
-
-  if (!currentDirectory) {
-    return renderListState(<MobileGitState message="Select a session or directory to view Git status" />);
-  }
-
-  if (isGitRepo === null || (isGitRepo === true && !status)) {
-    return renderListState(<MobileGitState loading message="Checking repository..." />);
-  }
-
-  if (isGitRepo === false) {
-    return renderListState(
-      <React.Suspense fallback={<MobileGitState loading message="Loading last turn changes..." />}>
-        <DiffView
-          diffScope="turn"
-          hideStackedFileSidebar
-          stackedDefaultCollapsedAll
-          flushContent
-        />
-      </React.Suspense>,
-    );
-  }
-
-  if (route.type === 'diff') {
-    return (
-      <MobileDiffDetail
-        path={route.path}
-        diff={selectedDiff}
-        fileExists={selectedFileExists}
-        error={diffLoadError}
-        onBack={() => setRoute({ type: 'list' })}
-        onRetry={() => setDiffRetryNonce((value) => value + 1)}
-      />
-    );
-  }
-
-  return (
-    <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
-      <MobileSurfaceHeader
-        leading={
-          <div className="min-w-0 flex-1 -ml-2">
-            {isWorktreeMode ? (
-              <WorktreeBranchDisplay
-                currentBranch={status?.current}
-                onRename={onRenameBranch}
-              />
-            ) : (
-              <BranchSelector
-                currentBranch={status?.current}
-                localBranches={localBranches}
-                remoteBranches={remoteBranches}
-                branchInfo={branchInfo}
-                onCheckout={onCheckoutBranch}
-                onCreate={onCreateBranch}
-                remotes={effectiveRemotes}
-              />
-            )}
-          </div>
-        }
-        actions={
-          <SyncActions
-            syncAction={syncAction}
-            remotes={effectiveRemotes}
-            onFetch={(remote) => onSyncAction('fetch', remote)}
-            onSync={(remote) => onSyncAction('sync', remote)}
-            disabled={commitAction !== null || isLoadingStatus}
-            aheadCount={status?.ahead ?? 0}
-            behindCount={status?.behind ?? 0}
-            trackingRemoteName={status?.tracking?.split('/')[0]}
-            hasUncommittedChanges={changeEntries.length > 0}
-          />
-        }
-      />
-      {changeEntries.length > 0 ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 overflow-hidden px-3 pt-2">
-            <ChangesPanel
-              groups={changeGroups}
-              diffStats={status?.diffStats}
-              revertingPaths={revertingPaths}
-              onRevertAll={onRevertAll}
-              isRevertingAll={isRevertingAll}
-              headerBackgroundClassName="bg-transparent"
-              onVisiblePathsChange={onVisiblePathsChange}
-            />
-          </div>
-          <div className="shrink-0 border-t border-border/40 px-3 pb-3 pt-3">
-            <CommitSection
-              stagedCount={stagedChangeEntries.length}
-              commitMessage={commitMessage}
-              onCommitMessageChange={onCommitMessageChange}
-              onCommit={() => {
-                if (!commitMessage.trim()) {
-                  toast.error('Enter a commit message');
-                  return;
-                }
-                if (stagedChangeEntries.length === 0) {
-                  toast.error('Select at least one file to commit');
-                  return;
-                }
-                onCommit({ pushAfter: false });
-              }}
-              onCommitAndPush={() => {
-                if (!commitMessage.trim()) {
-                  toast.error('Enter a commit message');
-                  return;
-                }
-                if (stagedChangeEntries.length === 0) {
-                  toast.error('Select at least one file to commit');
-                  return;
-                }
-                onCommit({ pushAfter: true });
-              }}
-              commitAction={commitAction}
-              hasPendingIndexMutation={hasPendingIndexMutation}
-            />
-          </div>
-        </div>
-      ) : (
-        <div className="min-h-0 flex-1">
-          <MobileGitState
-            icon
-            message="Working tree clean"
-            description="There are no changed files in this workspace."
-          />
-        </div>
-      )}
-    </div>
-  );
-};
-
-const MobileGitState: React.FC<{
-  message: string;
-  description?: string;
-  loading?: boolean;
-  icon?: boolean;
-}> = ({ message, description, loading = false, icon = false }) => (
+const Message: React.FC<{ title: string; children?: React.ReactNode; icon?: 'git-branch' | 'working' }> = ({ title, children, icon }) => (
   <div className="flex h-full items-center justify-center px-6 text-center">
     <div className="flex max-w-sm flex-col items-center gap-2">
-      {loading ? <WorkingMark className="size-5 text-muted-foreground" /> : null}
-      {icon ? <Icon name="git-branch" className="size-6 text-muted-foreground" /> : null}
-      <p className="typography-ui-label font-semibold text-foreground">{message}</p>
-      {description ? <p className="typography-meta text-muted-foreground">{description}</p> : null}
+      {icon === 'working' ? <WorkingMark className="size-5 text-muted-foreground" /> : null}
+      {icon === 'git-branch' ? <Icon name="git-branch" className="size-6 text-muted-foreground" /> : null}
+      <p className="typography-ui-label font-semibold text-foreground">{title}</p>
+      {children}
     </div>
   </div>
 );
 
-const MobileDiffDetail: React.FC<{
+const Detail: React.FC<{ children: React.ReactNode }> = ({ children }) => <p className="typography-meta text-muted-foreground">{children}</p>;
+
+const Failure: React.FC<{ title: string; error: string; onRetry: () => void }> = ({ title, error, onRetry }) => (
+  <Message title={title}>
+    <Detail>{error}</Detail>
+    <Button type="button" size="sm" variant="outline" onClick={onRetry}>Retry</Button>
+  </Message>
+);
+
+/** The page while there is no repository to show. */
+const PlainPage: React.FC<{ isGitRepo: boolean | null; place?: string; children: React.ReactNode }> = ({ isGitRepo, place, children }) => {
+  const { label, icon } = getGitRailPresentation(isGitRepo);
+  return (
+    <div className={PAGE}>
+      <MobileSurfaceHeader icon={icon} title={label} />
+      {place ? <p className="shrink-0 truncate px-3 py-2 typography-ui-label text-muted-foreground">{place}</p> : null}
+      <div className="min-h-0 flex-1">{children}</div>
+    </div>
+  );
+};
+
+export const MobileGitWithoutFolder = () => (
+  <PlainPage isGitRepo={null}><Message title="Select a session or directory to view Git status" /></PlainPage>
+);
+
+interface SelectedFile {
   path: string;
-  diff: MobileGitDiff | null;
-  fileExists: boolean;
-  error: string | null;
-  onBack: () => void;
-  onRetry: () => void;
-}> = ({ path, diff, fileExists, error, onBack, onRetry }) => {
-  const language = React.useMemo(() => getLanguageFromExtension(path) || 'text', [path]);
+  staged: boolean;
+}
+
+const FileDiffPage: React.FC<SelectedFile & { repository: GitRepository; onBack: () => void }> = ({ path, staged, repository, onBack }) => {
+  const { git, directory, files } = repository;
+  const isChanged = files.some((file) => file.path === path);
+  // The status is read again after each change, also one that leaves it the same.
+  const statusReadAt = useGitStore((state) => state.directories.get(directory)?.lastStatusFetch);
+  const { data: diff, error, reload } = useLoaded(React.useMemo(() => (
+    isChanged && statusReadAt ? () => git.getGitFileDiff(directory, { path, staged: staged || undefined }) : null
+  ), [directory, git, isChanged, path, staged, statusReadAt]));
+
+  const content = () => {
+    if (!isChanged) {
+      return <Message icon="git-branch" title="File is no longer changed"><Detail>Go back to Changes and refresh the list.</Detail></Message>;
+    }
+    if (error) return <Failure title="Failed to load diff" error={error} onRetry={reload} />;
+    if (!diff) return <Message icon="working" title="Loading diff..." />;
+    if (diff.isBinary) return <Message icon="git-branch" title="Content of this file cannot be viewed." />;
+    return (
+      <ScrollShadow className="h-full overflow-y-auto overflow-x-hidden p-3" data-diff-virtual-root data-diff-virtual-content>
+        <InlineDiffViewer filePath={path} diff={diff} renderSideBySide={false} wrapLines />
+      </ScrollShadow>
+    );
+  };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
+    <div className={PAGE}>
       <MobileSurfaceHeader
-        leading={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Back"
-            onClick={onBack}
-          >
-            <Icon name="arrow-left" className="size-4" />
-          </Button>
-        }
+        leading={<Button type="button" variant="ghost" size="icon" aria-label="Back" onClick={onBack}><Icon name="arrow-left" className="size-4" /></Button>}
         icon={<FileTypeIcon filePath={path} className="size-4 shrink-0" />}
         title={path}
       />
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {!fileExists ? (
-          <MobileGitState icon message="File is no longer changed" description="Go back to Changes and refresh the list." />
-        ) : error ? (
-          <div className="flex h-full items-center justify-center px-6 text-center">
-            <div className="flex max-w-sm flex-col items-center gap-3">
-              <p className="typography-ui-label font-semibold text-foreground">Failed to load diff</p>
-              <p className="typography-meta text-muted-foreground">{error}</p>
-              <Button type="button" size="sm" variant="outline" onClick={onRetry}>Retry</Button>
-            </div>
-          </div>
-        ) : !diff ? (
-          <MobileGitState loading message="Loading diff..." />
-        ) : diff.isBinary ? (
-          <MobileGitState icon message="Content of this file cannot be viewed." />
-        ) : isImageFile(path) ? (
-          <MobileGitState icon message="Image diffs are not available in mobile Changes yet." />
-        ) : (
-          <ScrollShadow
-            className="h-full overflow-y-auto overflow-x-hidden p-3"
-            data-diff-virtual-root
-            data-diff-virtual-content
-          >
-            <PierreDiffViewer
-              original={diff.original}
-              modified={diff.modified}
-              language={language}
-              fileName={path}
-              renderSideBySide={false}
-              wrapLines
-              layout="inline"
+      <div className="min-h-0 flex-1 overflow-hidden">{content()}</div>
+    </div>
+  );
+};
+
+interface MobileGitChromeProps {
+  repository: GitRepository;
+  actions: GitActions;
+  initialFile: SelectedFile | null;
+}
+
+/** The Git panel on a phone: the changed files with a commit box, or one file's diff. */
+export const MobileGitChrome: React.FC<MobileGitChromeProps> = ({ repository, actions, initialFile }) => {
+  const { git, directory, isGitRepo, status, statusError, files, staged, working, refresh } = repository;
+  const { move, isMoving } = useGitIndexMoves(repository);
+  const [selected, setSelected] = React.useState(initialFile);
+  const [reverting, setReverting] = React.useState<ReadonlySet<string>>(new Set());
+
+  const revert = async (paths: string[], scope: 'working' | 'all') => {
+    setReverting((last) => new Set([...last, ...paths]));
+    const failures: string[] = [];
+    await Promise.all(paths.map((path) => git.revertGitFile(directory, path, { scope }).catch((error) => { failures.push(errorMessage(error)); })));
+    await refresh();
+    const count = paths.length - failures.length;
+    const reverted = `Reverted ${scope === 'working' ? paths[0] : `${count} ${count === 1 ? 'file' : 'files'}`}`;
+    if (failures.length === 0) toast.success(reverted);
+    else if (count === 0) toast.error(failures[0]);
+    else toast.warning(`${reverted}, ${failures.length} failed`);
+    setReverting((last) => new Set([...last].filter((path) => !paths.includes(path))));
+  };
+
+  if (isGitRepo === false) {
+    return (
+      <PlainPage isGitRepo={false} place={directory}>
+        <React.Suspense fallback={<Message icon="working" title="Loading last turn changes..." />}>
+          <DiffView diffScope="turn" />
+        </React.Suspense>
+      </PlainPage>
+    );
+  }
+  if (!status && statusError) {
+    return <PlainPage isGitRepo={isGitRepo} place={directory}><Failure title="Failed to load repository" error={statusError} onRetry={() => void refresh()} /></PlainPage>;
+  }
+  if (!isGitRepo || !status) {
+    return <PlainPage isGitRepo={isGitRepo} place={directory}><Message icon="working" title="Checking repository..." /></PlainPage>;
+  }
+  if (selected) return <FileDiffPage {...selected} repository={repository} onBack={() => setSelected(null)} />;
+
+  return (
+    <div className={PAGE}>
+      <MobileSurfaceHeader
+        leading={<div className="-ml-2 min-w-0 flex-1"><BranchSelector repository={repository} actions={actions} /></div>}
+        actions={<SyncActions repository={repository} actions={actions} />}
+      />
+      {files.length > 0 ? (
+        <>
+          <div className="min-h-0 flex-1 overflow-hidden px-3 pt-2">
+            <ChangesPanel
+              staged={staged}
+              working={working}
+              diffStats={status.diffStats}
+              reverting={reverting}
+              onMove={move}
+              onViewDiff={(path, isStaged) => setSelected({ path, staged: isStaged })}
+              onRevert={(path) => void revert([path], 'working')}
+              onRevertAll={(paths) => revert(paths, 'all')}
             />
-          </ScrollShadow>
-        )}
-      </div>
+          </div>
+          <div className="shrink-0 border-t border-border/40 px-3 pb-3 pt-3">
+            <CommitSection stagedCount={staged.length} actions={actions} isMoving={isMoving} />
+          </div>
+        </>
+      ) : (
+        <div className="min-h-0 flex-1">
+          <Message icon="git-branch" title="Working tree clean"><Detail>There are no changed files in this workspace.</Detail></Message>
+        </div>
+      )}
     </div>
   );
 };

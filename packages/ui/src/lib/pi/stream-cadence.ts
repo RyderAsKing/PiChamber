@@ -1,136 +1,93 @@
 import type { PiSessionEvent } from './protocol';
-import { applyAssistantTextDelta } from './text-delta';
-
-const STREAM_FRAME_EVENT_NAMES = new Set([
-  'assistant.message.delta',
-  'assistant.thinking.delta',
-  'session.tool.update',
-]);
-
-export const isStreamFrameEvent = (event: PiSessionEvent): boolean => STREAM_FRAME_EVENT_NAMES.has(event.name);
 
 type PiDeltaEvent = Extract<PiSessionEvent, { name: 'assistant.message.delta' | 'assistant.thinking.delta' }>;
 
-const asDeltaEvent = (event: PiSessionEvent): PiDeltaEvent | null => (
-  event.name === 'assistant.message.delta' || event.name === 'assistant.thinking.delta' ? event : null
+const isDelta = (event: PiSessionEvent): event is PiDeltaEvent => (
+  event.name === 'assistant.message.delta' || event.name === 'assistant.thinking.delta'
 );
 
-const canFoldDeltas = (left: PiSessionEvent, right: PiSessionEvent): boolean => {
-  const previous = asDeltaEvent(left);
-  const next = asDeltaEvent(right);
-  if (!previous || !next || previous.name !== next.name || previous.sessionId !== next.sessionId) {
-    return false;
+/** The one event that two adjacent stream frames amount to, or null when both must be seen. */
+const foldPair = (left: PiSessionEvent, right: PiSessionEvent): PiSessionEvent | null => {
+  if (left.sessionId !== right.sessionId) return null;
+  if (isDelta(left) && isDelta(right)) {
+    const isSamePart = left.name === right.name
+      && left.payload.messageId === right.payload.messageId
+      && left.payload.contentIndex === right.payload.contentIndex
+      && (left.payload.partId ?? '') === (right.payload.partId ?? '');
+    return isSamePart
+      ? { ...right, payload: { ...right.payload, delta: left.payload.delta + right.payload.delta } }
+      : null;
   }
-  return previous.payload.messageId === next.payload.messageId
-    && previous.payload.contentIndex === next.payload.contentIndex
-    && (previous.payload.partId ?? '') === (next.payload.partId ?? '');
+  if (left.name === 'session.tool.update' && right.name === 'session.tool.update') {
+    const isSameTool = left.payload.toolCallId === right.payload.toolCallId
+      && left.payload.partId === right.payload.partId
+      && left.payload.messageId === right.payload.messageId;
+    // Tool updates carry everything so far, so the newest replaces the one before.
+    return isSameTool ? right : null;
+  }
+  return null;
 };
 
-const foldDeltas = (left: PiSessionEvent, right: PiSessionEvent): PiSessionEvent => {
-  const previous = asDeltaEvent(left);
-  const next = asDeltaEvent(right);
-  if (!previous || !next || previous.name !== next.name) return right;
-  return {
-    ...next,
-    payload: {
-      ...next.payload,
-      delta: applyAssistantTextDelta(previous.payload.delta, next.payload.delta),
-    },
-  };
-};
-
-const canFoldToolUpdates = (left: PiSessionEvent, right: PiSessionEvent): boolean => (
-  left.name === 'session.tool.update'
-  && right.name === 'session.tool.update'
-  && left.sessionId === right.sessionId
-  && left.payload.toolCallId === right.payload.toolCallId
-  && left.payload.partId === right.payload.partId
-  && left.payload.messageId === right.payload.messageId
-);
-
-/** Fold adjacent same-part deltas and cumulative tool snapshots. Preserves interleaving with other sessions/parts. */
-export const foldConsecutiveStreamDeltas = (events: readonly PiSessionEvent[]): PiSessionEvent[] => {
+/** Fold adjacent frames of one part or tool; frames of others in between keep their place. */
+const foldFrames = (events: readonly PiSessionEvent[]): PiSessionEvent[] => {
   const folded: PiSessionEvent[] = [];
   for (const event of events) {
     const previous = folded[folded.length - 1];
-    if (previous && canFoldDeltas(previous, event)) {
-      folded[folded.length - 1] = foldDeltas(previous, event);
-    } else if (previous && canFoldToolUpdates(previous, event)) {
-      // Tool updates carry cumulative snapshots, so only the newest adjacent
-      // update for a tool is observable at this frame boundary.
-      folded[folded.length - 1] = event;
-    } else {
-      folded.push(event);
-    }
+    const pair = previous && foldPair(previous, event);
+    if (pair) folded[folded.length - 1] = pair;
+    else folded.push(event);
   }
   return folded;
 };
 
 /**
- * DeepSeek-style cadence: token deltas and live tool output flush once per
+ * Token deltas and live tool output flush once per
  * animation frame. Boundary events (start/end/lifecycle) flush any pending
  * stream frames first, then publish immediately so ordering and terminal
  * events stay intact.
  */
 export class PiStreamCadence {
   private buffer: PiSessionEvent[] = [];
-  private scheduled: 'none' | 'frame' | 'microtask' = 'none';
+  /** Tells a flush whose events were taken before it ran that it has nothing to do. */
   private generation = 0;
   private rafId = 0;
 
   constructor(private readonly publish: (events: readonly PiSessionEvent[]) => void) {}
 
   push(event: PiSessionEvent): void {
-    if (!isStreamFrameEvent(event)) {
-      const pending = this.takeBuffer();
-      this.publish(foldConsecutiveStreamDeltas([...pending, event]));
+    if (!isDelta(event) && event.name !== 'session.tool.update') {
+      this.publish(foldFrames([...this.takeBuffer(), event]));
       return;
     }
     this.buffer.push(event);
-    this.schedule();
+    if (this.buffer.length === 1) this.schedule();
   }
 
   flush(): void {
     const pending = this.takeBuffer();
-    if (pending.length === 0) return;
-    this.publish(foldConsecutiveStreamDeltas(pending));
+    if (pending.length > 0) this.publish(foldFrames(pending));
   }
 
-  dispose(): void {
-    this.flush();
+  /** Forget what waits: it belongs to a connection that is gone. */
+  drop(): void {
+    this.takeBuffer();
   }
 
   private takeBuffer(): PiSessionEvent[] {
     this.generation += 1;
-    this.scheduled = 'none';
-    if (this.rafId && typeof globalThis.cancelAnimationFrame === 'function') {
-      globalThis.cancelAnimationFrame(this.rafId);
-    }
+    if (this.rafId) globalThis.cancelAnimationFrame?.(this.rafId);
     this.rafId = 0;
-    if (this.buffer.length === 0) return [];
     const events = this.buffer;
     this.buffer = [];
     return events;
   }
 
   private schedule(): void {
-    if (this.scheduled !== 'none') return;
-    const generation = ++this.generation;
-    const publish = () => {
-      if (generation !== this.generation) return;
-      this.scheduled = 'none';
-      this.rafId = 0;
-      const pending = this.buffer;
-      this.buffer = [];
-      if (pending.length === 0) return;
-      this.publish(foldConsecutiveStreamDeltas(pending));
+    const { generation } = this;
+    const flush = () => {
+      if (generation === this.generation) this.flush();
     };
-    if (typeof globalThis.requestAnimationFrame === 'function') {
-      this.scheduled = 'frame';
-      this.rafId = globalThis.requestAnimationFrame(publish);
-      return;
-    }
-    this.scheduled = 'microtask';
-    queueMicrotask(publish);
+    if (typeof globalThis.requestAnimationFrame === 'function') this.rafId = globalThis.requestAnimationFrame(flush);
+    else queueMicrotask(flush);
   }
 }

@@ -4,10 +4,7 @@ import { persist } from 'zustand/middleware';
 type SessionDisplayStore = {
   /** Project/recent zone headers stick to the top while their zone scrolls. */
   stickyZoneHeaders: boolean;
-  toggleStickyZoneHeaders: () => void;
   showRecentSection: boolean;
-  setShowRecentSection: (show: boolean) => void;
-  toggleRecentSection: () => void;
 };
 
 export const migrateSessionDisplayState = (
@@ -34,12 +31,9 @@ export const migrateSessionDisplayState = (
 
 export const useSessionDisplayStore = create<SessionDisplayStore>()(
   persist(
-    (set) => ({
+    (): SessionDisplayStore => ({
       stickyZoneHeaders: true,
-      toggleStickyZoneHeaders: () => set((state) => ({ stickyZoneHeaders: !state.stickyZoneHeaders })),
       showRecentSection: true,
-      setShowRecentSection: (show) => set({ showRecentSection: show }),
-      toggleRecentSection: () => set((state) => ({ showRecentSection: !state.showRecentSection })),
     }),
     {
       name: 'pichamber:session-display-settings',

@@ -1,23 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 import type { PairingConnectionPayload } from '@/lib/connectionPayload';
 import { createBrowserUuid } from '@/lib/uuid';
-import type { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 
 export const MOBILE_CONNECTIONS_STORAGE_KEY = 'pichamber.mobile.connections.v1';
 export const MOBILE_SECURE_STORAGE_PREFIX = 'pichamber.mobile.';
-export const MOBILE_DEVICE_ID_STORAGE_KEY = 'pichamber.mobile.deviceId';
+const MOBILE_DEVICE_ID_STORAGE_KEY = 'pichamber.mobile.deviceId';
 
 export const MOBILE_CONNECTIONS_LIMIT = 12;
 export const MOBILE_CONNECT_TIMEOUT_MS = 8000;
 export const MOBILE_NATIVE_HTTP_TIMEOUT_MS = 2500;
 export const MOBILE_SECURE_TIMEOUT_MS = 5000;
 export const MOBILE_FAST_PROBE_TIMEOUT_MS = 2500;
-export const RELAY_CONNECT_TIMEOUT_MS = 15_000;
-// A fast relay probe still pays for a fresh relay WebSocket, the E2EE
-// handshake, and one tunneled round trip; the direct LAN budget is too short.
-export const RELAY_FAST_PROBE_TIMEOUT_MS = 8_000;
-export const RELAY_RACE_HEADSTART_MS = 1_500;
-export const CANDIDATE_REFRESH_DELAY_MS = 5_000;
 
 export const getMobileDeviceId = (): string => {
   try {
@@ -42,29 +35,30 @@ export const mobileDevicePlatform = (): string | undefined => {
   }
 };
 
-export const createMobilePasswordOperationTracker = () => {
-  let current = 0;
-  return {
-    begin: (): number => {
-      current += 1;
-      return current;
-    },
-    cancel: (): void => {
-      current += 1;
-    },
-    isCurrent: (operation: number): boolean => operation === current,
-  };
+/** The operation's answer, or null when it fails or takes longer than this. */
+export const raceWithTimeout = async <T,>(
+  timeoutMs: number,
+  operation: Promise<T | null>,
+  onTimeout?: () => void
+): Promise<T | null> => {
+  let timeoutId: number | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timeoutId = window.setTimeout(() => {
+      onTimeout?.();
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([operation, timeout]);
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 };
 
-export type MobileRelayConfig = {
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-};
-
-export type MobileTransportCandidate =
-  | { kind: 'direct'; url: string }
-  | { kind: 'relay'; relay: MobileRelayConfig };
+/** One address of a server. Rows of older versions can hold other kinds, which are dropped when read. */
+export type MobileTransportCandidate = { kind: 'direct'; url: string };
 
 export type MobileSavedConnection = {
   id: string;
@@ -89,8 +83,6 @@ export type MobilePendingConnection = {
   id: string;
   label: string;
   candidates: MobileTransportCandidate[];
-  relay?: MobileRelayConfig;
-  relayGrant?: string;
   pinnedServerId?: string;
 };
 
@@ -100,57 +92,21 @@ export type MobileConnectInput = {
   candidates?: MobileTransportCandidate[];
   clientToken?: string;
   label?: string;
-  relay?: MobileRelayConfig;
-  relayGrant?: string;
 };
 
 export type MobileFetchResponse = {
   ok: boolean;
   status: number;
-  source: 'native-http' | 'browser-fetch';
   json: () => Promise<unknown>;
 };
 
-export type MobileSessionStatus = {
-  authenticated?: boolean;
-  disabled?: boolean;
-  scope?: string;
-};
-
-export type PairingRedeemResponse = {
-  ok?: boolean;
-  clientToken?: unknown;
-  client?: { label?: unknown } | null;
-  server?: { label?: unknown; url?: unknown } | null;
-};
-
-export type ChosenTransport =
-  | { kind: 'direct'; url: string; serverId?: string }
-  | {
-      kind: 'relay';
-      relay: MobileRelayConfig;
-      tunnel?: ReturnType<typeof createRelayTunnelClient>;
-    };
-
-export type RelayProbeOutcome = 'ok' | 'needs-login' | 'auth-failed' | 'unreachable';
-
-export type RelayProbeResult = {
-  outcome: RelayProbeOutcome;
-  tunnel?: ReturnType<typeof createRelayTunnelClient>;
-};
-
 export type ProbeResult =
-  | { status: 'ok'; transport: ChosenTransport; serverId?: string }
+  | { status: 'ok'; transport: LiveTransport }
   | { status: 'needs-login' }
   | { status: 'unreachable'; reason?: 'wrong-server' };
 
-export type LiveTransport =
-  | { kind: 'direct'; url: string; serverId?: string }
-  | {
-      kind: 'relay';
-      relay: MobileRelayConfig;
-      tunnel: ReturnType<typeof createRelayTunnelClient>;
-    };
+/** A server that just answered; `serverId` is what its /health says it is. */
+export type LiveTransport = { url: string; serverId?: string };
 
 export type AutoConnectOutcome =
   | { status: 'connected' }
@@ -163,9 +119,10 @@ export type ReprobeOutcome =
   | 'unchanged'
   | 'unreachable'
   | 'needs-login'
-  | 'no-connection';
-
-export type CandidateRefreshResult = 'updated' | 'unchanged' | 'skipped';
+  /** No saved server belongs to the open one. */
+  | 'no-connection'
+  /** The open server or its saved addresses changed before the answer came, so it says nothing. */
+  | 'superseded';
 
 export type SecureTokenReadResult =
   | { status: 'present'; token: string }

@@ -9,7 +9,6 @@ import { ProvidersPage } from '@/components/sections/providers/ProvidersPage';
 import { SnippetsPage } from '@/components/sections/snippets/SnippetsPage';
 import { PromptTemplatesPage } from '@/components/sections/prompt-templates/PromptTemplatesPage';
 import { GitSettings } from '@/components/sections/pichamber/GitSettings';
-import type { PiChamberSection } from '@/components/sections/pichamber/types';
 import { PiChamberPage } from '@/components/sections/pichamber/PiChamberPage';
 import { AboutSettings } from '@/components/sections/pichamber/AboutSettings';
 import { DictationSettings } from '@/components/sections/pichamber/DictationSettings';
@@ -22,7 +21,7 @@ import {
 } from '@/lib/settings/metadata';
 import { isPageAvailable } from './settingsViewHelpers';
 
-export function SettingsUnavailableView(): React.ReactNode {
+function SettingsUnavailableView(): React.ReactNode {
   return (
     <div className="flex h-full items-center justify-center px-6">
       <div className="max-w-md text-center">
@@ -39,7 +38,6 @@ export type SettingsPageContentProps = {
   slug: SettingsPageSlug;
   isMobile: boolean;
   runtimeCtx: SettingsRuntimeContext;
-  openChamberSectionBySlug: Record<string, PiChamberSection>;
   /** Capacitor shell: deleting the active/last server leaves to connect. */
   onActiveConnectionDeleted?: () => void;
 };
@@ -48,7 +46,6 @@ export function SettingsPageContent({
   slug,
   isMobile,
   runtimeCtx,
-  openChamberSectionBySlug,
   onActiveConnectionDeleted,
 }: SettingsPageContentProps): React.ReactNode {
   const meta = getSettingsPageMeta(slug);
@@ -100,10 +97,7 @@ export function SettingsPageContent({
     case 'shortcuts':
     case 'sessions':
     case 'notifications':
-    case 'tunnel': {
-      const section = openChamberSectionBySlug[slug] ?? 'visual';
-      return <PiChamberPage section={section} />;
-    }
+      return <PiChamberPage page={slug} />;
     case 'home':
     default:
       return null;

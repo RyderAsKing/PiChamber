@@ -1,5 +1,5 @@
-import path from 'node:path';
 
+import { isPathInside } from '../path-inside.js';
 import { createImpactCache } from './impact.js';
 import { loadBundledPlugins } from './registry.js';
 import {
@@ -11,11 +11,6 @@ import {
   resolvePluginState,
   resolveSessionOverrides,
 } from './store.js';
-
-const isAtOrBelow = (directory, root) => {
-  const relative = path.relative(root, directory);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-};
 
 const pluginNotFound = () => new PluginStoreError('PLUGIN_NOT_FOUND', 'No plugin has that id.');
 
@@ -32,12 +27,10 @@ export const createPluginService = ({
   // not cached, so the next request retries.
   let pluginsPromise = null;
   const plugins = () => {
-    if (!pluginsPromise) {
-      pluginsPromise = loadPlugins().catch((error) => {
-        pluginsPromise = null;
-        throw error;
-      });
-    }
+    pluginsPromise ??= loadPlugins().catch((error) => {
+      pluginsPromise = null;
+      throw error;
+    });
     return pluginsPromise;
   };
 
@@ -55,7 +48,7 @@ export const createPluginService = ({
       description: manifest.description,
       icon: manifest.icon,
       version: manifest.version,
-      keywords: manifest.keywords ?? [],
+      keywords: manifest.keywords,
       bundled: manifest.bundled,
       enabled: isPluginEnabled(manifest, snapshot),
       state: resolvePluginState(manifest, snapshot, directory),
@@ -143,7 +136,7 @@ export const createPluginService = ({
    */
   const daemonConfig = async ({ roots } = {}) => {
     const keep = Array.isArray(roots)
-      ? (directory) => roots.some((root) => isAtOrBelow(path.resolve(directory), path.resolve(root)))
+      ? (directory) => roots.some((root) => isPathInside(root, directory))
       : () => true;
     const [manifests, snapshot] = await Promise.all([plugins(), store.read()]);
     const configured = [];

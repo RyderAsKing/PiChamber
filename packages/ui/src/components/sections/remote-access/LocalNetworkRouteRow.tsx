@@ -1,128 +1,64 @@
 import * as React from 'react';
 
-import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
+import { cn } from '@/lib/utils';
 import type { DesktopLanAccessState } from './useDesktopLanAccessState';
 import { DesktopLanToggleFields } from './DesktopLanAccessSettings';
 import { RouteAddress, RouteRow, RouteStatusPill } from './RouteRow';
+import type { TailscaleTone } from './tailscaleViewModel';
 import type { PairingTransportsState } from './usePairingTransportsState';
 
+const LocalRow: React.FC<{ target: string; tone: TailscaleTone; pill: string; children: React.ReactNode }> = ({ target, tone, pill, children }) => (
+  <RouteRow
+    id="remote-access-lan-row"
+    icon="home"
+    title="Local network"
+    pill={<RouteStatusPill tone={tone}>{pill}</RouteStatusPill>}
+    description={`Phones and computers on your Wi-Fi reach this ${target} directly.`}
+    settingsItem="remote-access.lan"
+  >
+    {children}
+  </RouteRow>
+);
+
+/** Read-only: how the server was started decides it. */
+const WebLocalRow: React.FC<{ state: PairingTransportsState }> = ({ state: { transports, loading } }) => {
+  const row = (pill: string, text: string, isError = false) => (
+    <LocalRow target="server" tone="neutral" pill={pill}>
+      <p className={cn('typography-meta text-pretty', isError ? 'text-[var(--status-error)]' : 'text-muted-foreground')}>{text}</p>
+    </LocalRow>
+  );
+  if (loading) return row('Checking…', 'Checking whether this server is exposed on your network…');
+  if (!transports) return row('Unknown', "Couldn't check local network status. Check your connection and try again.", true);
+  if (transports.lan) {
+    return (
+      <LocalRow target="server" tone="success" pill="On">
+        <RouteAddress url={transports.lan} copyLabel="Copy local network address" />
+      </LocalRow>
+    );
+  }
+  if (!transports.inContainer) {
+    return row('Off', 'Not exposed on your network. Start the server with --lan and a UI password to allow local devices.');
+  }
+  return transports.publicUrl
+    ? row('Not used', 'PiChamber runs in a container, so devices connect through the public address.')
+    : row('Not detected', "PiChamber runs in a container and can't see the address your network uses. Set PICHAMBER_PUBLIC_URL to the address other devices use, such as http://192.168.1.10:32145, then restart it.");
+};
+
 /**
- * Local-network route row.
- *
- * Desktop (local origin): toggle wired to the desktop LAN setting with the
- * same restart-required flow as before. Web: read-only status from the
- * pairing transports endpoint.
+ * Local-network route row. The desktop app on its own server has the switch,
+ * which takes a restart; elsewhere the row says what the server reports.
  */
 export const LocalNetworkRouteRow: React.FC<{
   lan: DesktopLanAccessState;
   transportsState: PairingTransportsState;
 }> = ({ lan, transportsState }) => {
-  const isDesktopLocal = isDesktopShell() && isDesktopLocalOriginActive();
-
-  if (isDesktopLocal) {
-    const pill = lan.lanUrl
-      ? <RouteStatusPill tone="success">{'On'}</RouteStatusPill>
-      : lan.draftLanEnabled
-        ? <RouteStatusPill tone="warning">{'Restart needed'}</RouteStatusPill>
-        : <RouteStatusPill tone="neutral">{'Off'}</RouteStatusPill>;
-    return (
-      <RouteRow
-        id="remote-access-lan-row"
-        icon="home"
-        title={'Local network'}
-        pill={pill}
-        description={'Phones and computers on your Wi-Fi reach this computer directly.'}
-        settingsItem="remote-access.lan"
-      >
-        <DesktopLanToggleFields lan={lan} />
-      </RouteRow>
-    );
-  }
-
-  return <WebLocalNetworkRouteRow state={transportsState} />;
-};
-
-const WebLocalNetworkRouteRow: React.FC<{ state: PairingTransportsState }> = ({ state }) => {
-  const { transports, loading, failed } = state;
-
-  if (loading) {
-    return (
-      <RouteRow
-        id="remote-access-lan-row"
-        icon="home"
-        title={'Local network'}
-        pill={<RouteStatusPill tone="neutral">{'Checking…'}</RouteStatusPill>}
-        description={'Phones and computers on your Wi-Fi reach this server directly.'}
-        settingsItem="remote-access.lan"
-      >
-        <p className="typography-meta text-muted-foreground">{'Checking whether this server is exposed on your network…'}</p>
-      </RouteRow>
-    );
-  }
-
-  if (failed || !transports) {
-    return (
-      <RouteRow
-        id="remote-access-lan-row"
-        icon="home"
-        title={'Local network'}
-        pill={<RouteStatusPill tone="neutral">{'Unknown'}</RouteStatusPill>}
-        description={'Phones and computers on your Wi-Fi reach this server directly.'}
-        settingsItem="remote-access.lan"
-      >
-        <p className="typography-meta text-[var(--status-error)]">
-          {"Couldn't check local network status. Check your connection and try again."}
-        </p>
-      </RouteRow>
-    );
-  }
-
-  if (!transports.lan && transports.inContainer) {
-    return (
-      <RouteRow
-        id="remote-access-lan-row"
-        icon="home"
-        title={'Local network'}
-        pill={<RouteStatusPill tone="neutral">{transports.publicUrl ? 'Not used' : 'Not detected'}</RouteStatusPill>}
-        description={'Phones and computers on your Wi-Fi reach this server directly.'}
-        settingsItem="remote-access.lan"
-      >
-        <p className="typography-meta text-muted-foreground text-pretty">
-          {transports.publicUrl
-            ? 'PiChamber runs in a container, so devices connect through the public address.'
-            : "PiChamber runs in a container and can't see the address your network uses. Set PICHAMBER_PUBLIC_URL to the address other devices use, such as http://192.168.1.10:32145, then restart it."}
-        </p>
-      </RouteRow>
-    );
-  }
-
-  if (!transports.lan) {
-    return (
-      <RouteRow
-        id="remote-access-lan-row"
-        icon="home"
-        title={'Local network'}
-        pill={<RouteStatusPill tone="neutral">{'Off'}</RouteStatusPill>}
-        description={'Phones and computers on your Wi-Fi reach this server directly.'}
-        settingsItem="remote-access.lan"
-      >
-        <p className="typography-meta text-muted-foreground">
-          {'Not exposed on your network. Start the server with --lan and a UI password to allow local devices.'}
-        </p>
-      </RouteRow>
-    );
-  }
-
+  if (!lan.isLocalDesktop) return <WebLocalRow state={transportsState} />;
+  const [tone, pill] = lan.lanUrl
+    ? ['success', 'On'] as const
+    : lan.draftLanEnabled ? ['warning', 'Restart needed'] as const : ['neutral', 'Off'] as const;
   return (
-    <RouteRow
-      id="remote-access-lan-row"
-      icon="home"
-      title={'Local network'}
-      pill={<RouteStatusPill tone="success">{'On'}</RouteStatusPill>}
-      description={'Phones and computers on your Wi-Fi reach this server directly.'}
-      settingsItem="remote-access.lan"
-    >
-      <RouteAddress url={transports.lan} copyLabel="Copy local network address" />
-    </RouteRow>
+    <LocalRow target="computer" tone={tone} pill={pill}>
+      <DesktopLanToggleFields lan={lan} />
+    </LocalRow>
   );
 };

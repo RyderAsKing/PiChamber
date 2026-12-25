@@ -112,7 +112,6 @@ const withSettledKept = (shelf, stored, dropSessionId) => {
  */
 export const createPiSessionShelfStore = ({
   file = join(resolvePiChamberDataDir(), 'pi', 'session-shelf.json'),
-  now = () => Date.now(),
   archiveStore,
 } = {}) => {
   let writeChain = Promise.resolve();
@@ -228,7 +227,7 @@ export const createPiSessionShelfStore = ({
 
     return mutate(sessionId, () => (patch.snoozedUntil === null
       ? null
-      : { snoozedUntil: patch.snoozedUntil, snoozedAt: now() }));
+      : { snoozedUntil: patch.snoozedUntil, snoozedAt: Date.now() }));
   };
 
   // Whether the file holds anything for this session: a snooze or an

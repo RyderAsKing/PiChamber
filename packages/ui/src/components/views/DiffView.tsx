@@ -11,16 +11,11 @@ import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { DiffViewToggle } from '@/components/chat/message/DiffViewToggle';
 import { Icon } from "@/components/icon/Icon";
 import { ChangeScopeSelector } from './diff/ChangeScopeSelector';
-import { FileList } from './diff/FileList';
 import { getFileDiffSelection, getFileStageLabel, isPartlyStaged } from './diff/diffSource';
 import { MultiFileDiffEntry } from './diff/MultiFileDiffEntry';
 import type { DiffScope } from './diff/diffTypes';
 import { useDiffViewState } from './diff/useDiffViewState';
 import { WorkingMark } from '@/components/ui/WorkingMark';
-
-export type { DiffScope };
-
-export type DiffHeaderScope = Extract<DiffScope, 'all' | 'working' | 'staged' | 'turn' | 'branch'>;
 
 /**
  * Live toolbar state a host's unified header needs when the inline diff
@@ -44,32 +39,19 @@ export interface DiffHeaderControlsState {
 }
 
 interface DiffViewProps {
-  hideStackedFileSidebar?: boolean;
-  stackedDefaultCollapsedAll?: boolean;
-  pinSelectedFileHeaderToTopOnNavigate?: boolean;
   showOpenInEditorAction?: boolean;
   diffScope?: DiffScope;
-  onDiffScopeChange?: (scope: DiffHeaderScope) => void;
   branchBase?: string | null;
   branchHead?: string | null;
-  targetFilePath?: string | null;
-  /** Render diff content flush with the container edges (no outer padding). */
-  flushContent?: boolean;
   /**
-   * Hide the inline toolbar row. The host renders the scope picker and view
-   * options in its own header and receives live state via
-   * onHeaderControlsStateChange; scope changes that originate inside (pending
-   * file navigation) are mirrored back through onDiffScopeChange.
+   * For a host that draws the scope picker and view options in its own header:
+   * hides the toolbar row and reports what that header needs. Scope changes
+   * that start inside (a pending file) come back through onDiffScopeChange.
    */
   hideToolbar?: boolean;
   onHeaderControlsStateChange?: (state: DiffHeaderControlsState) => void;
-  /**
-   * Panel host only: element in the host header that owns the toolbar
-   * controls. When provided, the scope picker plus view actions portal there
-   * instead of rendering the inline toolbar row (terminal/git pattern), so
-   * the panel keeps a single header row. Hosts without panel chrome omit it
-   * and keep the inline row.
-   */
+  onDiffScopeChange?: (scope: DiffScope) => void;
+  /** Element in the host's header to draw the toolbar in, so a panel keeps a single header row. */
   toolbarSlot?: HTMLDivElement | null;
   /**
    * Show only this file (repo-relative path) in the stacked list. Ignored when
@@ -78,17 +60,19 @@ interface DiffViewProps {
   onlyFilePath?: string | null;
 }
 
+const DiffMessage: React.FC<{ working?: boolean; children: React.ReactNode }> = ({ working, children }) => (
+  <div className="flex flex-1 items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground">
+    {working ? <WorkingMark className="size-4" /> : null}
+    {children}
+  </div>
+);
+
 export const DiffView: React.FC<DiffViewProps> = ({
-  hideStackedFileSidebar = false,
-  stackedDefaultCollapsedAll = false,
-  pinSelectedFileHeaderToTopOnNavigate = false,
   showOpenInEditorAction = false,
   diffScope = 'all',
   onDiffScopeChange,
   branchBase = null,
   branchHead = null,
-  targetFilePath = null,
-  flushContent = false,
   hideToolbar = false,
   onHeaderControlsStateChange,
   toolbarSlot = null,
@@ -107,13 +91,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
     setDiffWrapLines,
     displayFileStaged,
     displayFile,
-    pinnedStackedTarget,
     expandedFiles,
     mountedStackedFiles,
     loadFullFiles,
     setLoadFullFiles,
     fileDiffRefreshNonce,
-    showFileSidebar,
     diffScrollRef,
     lastTurnDiffData,
     branchDiffData,
@@ -128,31 +110,14 @@ export const DiffView: React.FC<DiffViewProps> = ({
     registerSectionRef,
     handleStackedEntryExpandedChange,
     handleExpandOrCollapseAll,
-    handleSelectFile,
-    handleSelectFileAndScroll,
     handleHeaderLayoutChange,
     openFileInEditorAtChange,
     getLayoutForFile,
-  } = useDiffViewState({
-    hideStackedFileSidebar,
-    stackedDefaultCollapsedAll,
-    pinSelectedFileHeaderToTopOnNavigate,
-    diffScope,
-    branchBase,
-    branchHead,
-    targetFilePath,
-  });
+  } = useDiffViewState({ diffScope, branchBase, branchHead });
 
-  // Embedded mode (git panel header owns the controls): mirror scope changes
-  // that originate inside — pending-file navigation, target file effects —
-  // back to the host so its picker stays in sync. The parent only writes back
-  // when its own state actually changes, so identical values converge.
   React.useEffect(() => {
-    if (!hideToolbar) {
-      return;
-    }
     onDiffScopeChange?.(activeDiffScope);
-  }, [activeDiffScope, hideToolbar, onDiffScopeChange]);
+  }, [activeDiffScope, onDiffScopeChange]);
 
   const handleToggleLoadFullFiles = React.useCallback(() => {
     setLoadFullFiles((value) => !value);
@@ -168,7 +133,9 @@ export const DiffView: React.FC<DiffViewProps> = ({
 
   const expandedCount = expandedFiles.size;
 
-  const onlyFile = onlyFilePath && activeDiffScope !== 'turn' && activeDiffScope !== 'branch'
+  // A turn or a branch diff is history: nothing in it can be staged, reverted or edited in place.
+  const isWorkingTreeScope = activeDiffScope !== 'turn' && activeDiffScope !== 'branch';
+  const onlyFile = onlyFilePath && isWorkingTreeScope
     ? changedFiles.find((file) => file.path === onlyFilePath) ?? null
     : null;
   const visibleChangedFiles = onlyFile ? [onlyFile] : changedFiles;
@@ -203,33 +170,14 @@ export const DiffView: React.FC<DiffViewProps> = ({
   ]);
 
   React.useEffect(() => {
-    if (!hideToolbar) {
-      return;
-    }
     onHeaderControlsStateChange?.(headerControlsState);
-  }, [hideToolbar, headerControlsState, onHeaderControlsStateChange]);
+  }, [headerControlsState, onHeaderControlsStateChange]);
 
-  const renderStackedDiffView = () => {
-    if (!effectiveDirectory) return null;
-
+  const renderStackedDiffView = (directory: string) => {
     const focusedFile = { path: displayFile, staged: displayFileStaged };
 
     return (
-      <div className={cn('flex min-w-0 flex-1 min-h-0 h-full', flushContent ? 'gap-0' : 'gap-3 px-3 pb-3 pt-2')}>
-        {showFileSidebar && (
-          <section className="hidden lg:flex w-72 flex-col rounded-xl border border-border/60 bg-background/70 overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/40">
-              <span className="typography-ui-header font-semibold text-foreground">{"Files"}</span>
-              <span className="typography-meta text-muted-foreground">{changedFiles.length}</span>
-            </div>
-            <FileList
-              changedFiles={changedFiles}
-              selectedFile={null}
-              onSelectFile={handleSelectFileAndScroll}
-            />
-          </section>
-        )}
-        <div className="relative flex-1 min-w-0 min-h-0 h-full">
+      <div className="relative h-full min-h-0 min-w-0 flex-1">
           <ScrollableOverlay
             ref={diffScrollRef}
             outerClassName="min-h-0 h-full"
@@ -245,17 +193,15 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 return (
                 <MultiFileDiffEntry
                   key={`${file.path}:${fileDiffRefreshNonce.get(file.path) ?? 0}`}
-                  directory={effectiveDirectory}
+                  directory={directory}
                   file={file}
                   layout={getLayoutForFile(file)}
                   wrapLines={diffWrapLines}
-                  isSelected={false}
                   isExpanded={expandedFiles.has(file.path)}
-                  isMounted={mountedStackedFiles.has(file.path) || file.path === pinnedStackedTarget}
-                  onSelect={handleSelectFile}
+                  isMounted={mountedStackedFiles.has(file.path)}
                   onExpandedChange={handleStackedEntryExpandedChange}
                   registerSectionRef={registerSectionRef}
-                  showOpenInEditorAction={showOpenInEditorAction && activeDiffScope !== 'turn' && activeDiffScope !== 'branch'}
+                  showOpenInEditorAction={showOpenInEditorAction && isWorkingTreeScope}
                   isOpeningInEditor={openingEditorFilePath === file.path}
                   onOpenInEditor={(filePath, diffData) => {
                     void openFileInEditorAtChange(filePath, diffData);
@@ -264,7 +210,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
                   staged={diffSelection.staged}
                   stageLabel={getFileStageLabel(activeDiffScope, file)}
                   partlyStaged={isPartlyStaged(activeDiffScope, file)}
-                  showFileActions={activeDiffScope !== 'turn' && activeDiffScope !== 'branch'}
+                  showFileActions={isWorkingTreeScope}
                   loadFullFiles={loadFullFiles}
                   initialDiffData={
                     activeDiffScope === 'turn'
@@ -282,63 +228,32 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 file's sticky horizontal scrollbar above the pane edge. */}
             <div aria-hidden="true" className="h-16 shrink-0" />
           </ScrollableOverlay>
-        </div>
       </div>
     );
   };
 
   const renderContent = () => {
-    if (!effectiveDirectory) {
-      return (
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          {"Select a session directory to view diffs"}
-        </div>
-      );
-    }
-
+    if (!effectiveDirectory) return <DiffMessage>Select a session directory to view diffs</DiffMessage>;
     if (activeDiffScope !== 'turn' && isLoadingStatus && !status) {
-      return (
-        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <WorkingMark className="size-4" />
-          {"Loading repository status..."}
-        </div>
-      );
+      return <DiffMessage working>Loading repository status...</DiffMessage>;
     }
-
-    if (activeDiffScope !== 'turn' && activeDiffScope !== 'branch' && isGitRepo === false) {
-      return (
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          {"Not a git repository. Use the Git tab to initialize or change directories."}
-        </div>
-      );
+    if (isWorkingTreeScope && isGitRepo === false) {
+      return <DiffMessage>Not a git repository. Use the Git tab to initialize or change directories.</DiffMessage>;
     }
-
     if (activeDiffScope === 'branch' && branchDiffLoading) {
-      return (
-        <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <WorkingMark className="size-4" />
-          {"Loading branch changes..."}
-        </div>
-      );
+      return <DiffMessage working>Loading branch changes...</DiffMessage>;
     }
-
     if (activeDiffScope === 'branch' && branchDiffError) {
-      return (
-        <div className="flex flex-1 items-center justify-center px-4 text-center text-sm text-muted-foreground">
-          {`Failed to load branch changes: ${branchDiffError}`}
-        </div>
-      );
+      return <DiffMessage>{`Failed to load branch changes: ${branchDiffError}`}</DiffMessage>;
     }
-
     if (changedFiles.length === 0) {
       return (
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          {activeDiffScope === 'turn' ? "No last turn changes to display" : "Working tree clean, no changes to display"}
-        </div>
+        <DiffMessage>
+          {activeDiffScope === 'turn' ? 'No last turn changes to display' : 'Working tree clean, no changes to display'}
+        </DiffMessage>
       );
     }
-
-    return renderStackedDiffView();
+    return renderStackedDiffView(effectiveDirectory);
   };
 
   // Single header row: the scope picker plus view actions. Hosts with their
@@ -352,47 +267,22 @@ export const DiffView: React.FC<DiffViewProps> = ({
             : '@container/diff-toolbar flex min-w-0 items-center gap-2 px-3 py-2 bg-background'
         }
       >
-        {(isGitRepo !== false || activeDiffScope === 'turn') &&
-        (activeDiffScope === 'all' ||
-          activeDiffScope === 'working' ||
-          activeDiffScope === 'staged' ||
-          activeDiffScope === 'turn' ||
-          activeDiffScope === 'branch') ? (
-          <ChangeScopeSelector
-            scope={activeDiffScope}
-            isGitRepo={isGitRepo}
-            branchAvailable={Boolean(branchBase && branchHead)}
-            allCount={allFileCount}
-            workingCount={workingFileCount}
-            stagedCount={stagedFileCount}
-            turnCount={turnFileCount}
-            branchCount={branchFileCount}
-            focusedFilePath={onlyFile?.path ?? null}
-            onScopeChange={(scope) => {
-              setActiveDiffScope(scope);
-              onDiffScopeChange?.(scope);
-            }}
-          />
-        ) : (
-          <div className="flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground shrink-0">
-            <span className="typography-ui-label font-medium text-foreground">
-              {isLoadingStatus && !status
-                ? "Loading changes..."
-                : changedFiles.length === 1
-                ? `${changedFiles.length} file changed`
-                : `${changedFiles.length} files changed`}
-            </span>
-          </div>
-        )}
+        <ChangeScopeSelector
+          scope={activeDiffScope}
+          counts={{
+            ...(isGitRepo !== false && { all: allFileCount, working: workingFileCount, staged: stagedFileCount }),
+            turn: turnFileCount,
+            ...(branchBase && branchHead && { branch: branchFileCount }),
+          }}
+          focusedFilePath={onlyFile?.path ?? null}
+          onScopeChange={setActiveDiffScope}
+        />
         {changedFiles.length > 0 && (
           <Button
             variant="ghost"
             size="sm"
             onClick={handleExpandOrCollapseAll}
-            className={cn(
-              'diff-toolbar__expand-button h-7 flex-shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground',
-              'ml-auto'
-            )}
+            className="diff-toolbar__expand-button ml-auto h-7 flex-shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground"
             title={expandedFiles.size > 0 ? "Collapse all" : "Expand all"}
           >
             <Icon name="expand-up-down" className="size-4" />
@@ -401,13 +291,13 @@ export const DiffView: React.FC<DiffViewProps> = ({
             </span>
           </Button>
         )}
-        {changedFiles.length > 0 && activeDiffScope !== 'turn' && activeDiffScope !== 'branch' && (
+        {changedFiles.length > 0 && isWorkingTreeScope && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setLoadFullFiles((value) => !value)}
+                onClick={handleToggleLoadFullFiles}
                 aria-pressed={loadFullFiles}
                 aria-label={loadFullFiles ? "Unload full files" : "Load full files"}
                 className={cn(
@@ -427,7 +317,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setDiffWrapLines(!diffWrapLines)}
+            onClick={handleToggleWrapLines}
             className={cn(
               'h-5 w-5 p-0 transition-opacity',
               diffWrapLines ? 'text-foreground opacity-100' : 'text-muted-foreground opacity-60 hover:opacity-100'

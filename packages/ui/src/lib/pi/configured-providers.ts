@@ -1,5 +1,5 @@
 /** Selection catalogs only include providers with working credentials and models. */
-export const isConfiguredProvider = (provider: {
+const isConfiguredProvider = (provider: {
   authenticated?: boolean;
   models?: unknown;
 }): boolean => {

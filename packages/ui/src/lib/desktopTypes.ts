@@ -5,12 +5,6 @@ import type { MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 import type { Wallpaper } from '@/lib/wallpaper';
 
-export type ManagedRemoteTunnelPreset = {
-  id: string;
-  name: string;
-  hostname: string;
-};
-
 export type UpdateInfo = {
   available: boolean;
   version?: string;
@@ -53,7 +47,6 @@ export type DesktopSettings = {
   desktopUiPassword?: string;
   projects?: ProjectEntry[];
   activeProjectId?: string;
-  securityScopedBookmarks?: string[];
   pinnedDirectories?: string[];
   /** Folder on the server that Add folder starts in; null for its home folder. */
   defaultProjectsDir?: string | null;
@@ -63,27 +56,10 @@ export type DesktopSettings = {
   notifyOnCompletion?: boolean;
   notifyOnError?: boolean;
   notifyOnInputNeeded?: boolean;
-
-  summarizeLastMessage?: boolean;
-  summaryThreshold?: number;
-  summaryLength?: number;
-  maxLastMessageLength?: number;
-
   autoDeleteEnabled?: boolean;
   autoSaveEnabled?: boolean;
   autoDeleteAfterDays?: number;
   sessionRetentionAction?: 'archive' | 'delete';
-  tunnelProvider?: string;
-  tunnelMode?: 'managed-remote' | 'managed-local';
-  tunnelBootstrapTtlMs?: number | null;
-  tunnelSessionTtlMs?: number;
-  managedLocalTunnelConfigPath?: string | null;
-  managedRemoteTunnelHostname?: string;
-  managedRemoteTunnelToken?: string | null;
-  hasManagedRemoteTunnelToken?: boolean;
-  managedRemoteTunnelPresets?: ManagedRemoteTunnelPreset[];
-  managedRemoteTunnelSelectedPresetId?: string;
-  managedRemoteTunnelPresetTokens?: Record<string, string>;
   defaultModel?: string;
   defaultVariant?: string;
   smallModelUseDefault?: boolean;
@@ -91,9 +67,6 @@ export type DesktopSettings = {
   openInAppId?: string;
   followUpBehavior?: 'steer' | 'queue';
   queueModeEnabled?: boolean;
-  zenModel?: string;
-  gitProviderId?: string;
-  gitModelId?: string;
   pwaAppName?: string;
   pwaOrientation?: 'system' | 'portrait' | 'landscape';
   mobileKeyboardMode?: MobileKeyboardMode;
@@ -114,26 +87,19 @@ export type DesktopSettings = {
   uiFont?: string;
   monoFont?: string;
   padding?: number;
-  cornerRadius?: number;
   inputBarOffset?: number;
   shortcutOverrides?: Record<string, string>;
   commandTriggers?: CommandTrigger[];
 
   favoriteModels?: Array<{ providerID: string; modelID: string }>;
   hiddenModels?: Array<{ providerID: string; modelID: string }>;
-  collapsedModelProviders?: string[];
   recentModels?: Array<{ providerID: string; modelID: string }>;
-  recentAgents?: string[];
-  recentEfforts?: Record<string, string[]>;
   diffLayoutPreference?: 'dynamic' | 'inline' | 'side-by-side';
   /** True also renders a turn's mid-turn agent responses above its final reply. */
   showAllAgentResponses?: boolean;
   gitChangesViewMode?: 'flat' | 'tree';
   filesViewShowGitignored?: boolean;
 
-  responseStyleEnabled?: boolean;
-  responseStylePreset?: 'concise' | 'detailed' | 'mentor' | 'pushback' | 'noFiller' | 'matchEnergy' | 'warmPeer' | 'custom';
-  responseStyleCustomInstructions?: string;
   draftStarters?: DraftStarterRef[];
   draftStartersVisible?: boolean;
   /** Wallpaper behind the new-session screen. */

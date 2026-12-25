@@ -45,15 +45,14 @@ export const RepositoryPicker: React.FC<{
   entries: RepositoryPickerEntry[];
   value: string | null;
   onChange: (ref: string) => void;
-  ariaLabel?: string;
-}> = ({ entries, value, onChange, ariaLabel }) => {
+}> = ({ entries, value, onChange }) => {
   const selected = entries.find((entry) => entry.ref === value) ?? null;
   return (
     <Select value={value ?? ''} onValueChange={onChange}>
       <SelectTrigger
         size="sm"
         className="min-w-0 max-w-56"
-        aria-label={ariaLabel ?? 'Select repository'}
+        aria-label="Select repository"
       >
         <SelectValue placeholder="Select repository">
           {(current) => {

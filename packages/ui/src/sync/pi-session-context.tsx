@@ -1,8 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { getPiSessionStore, type PiSessionStore, type PiSessionStoreState, type PiSessionTopic } from '@/apps/pi-session-store';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-
 import { parseRoute } from '@/lib/router';
 import { isNewSessionDraftActive } from '@/lib/router/session-intent';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -25,87 +24,39 @@ export const PiSessionProvider = ({ children, directory }: { children: ReactNode
   ));
   const targetDirectory = directory?.trim() || activeProjectDirectory;
 
-  // The cluster belongs to the connected runtime, not the focused project.
-  // `start` itself routes to `focusProject` once the cluster is attached, so
-  // we don't need a separate ref to remember which folder the cluster
-  // bootstrap covered — later folder changes focus in place. With no
-  // project selected we clear the focus pointer but never the resident
-  // session cluster, so background busy runs keep streaming.
+  // The store belongs to the connected runtime, not to the project in view:
+  // once attached, `start` only moves the focus, and background runs of other
+  // folders keep streaming.
   useEffect(() => {
-    const route = parseRoute();
-    const ui = useSessionUIStore.getState();
-    const draftIsActive = isNewSessionDraftActive(ui.newSessionDraft, ui.currentSessionId);
-    if (route.sessionId && !draftIsActive) {
-      const state = store.getState();
-      if (state.selectedSessionId === route.sessionId && state.connection === 'ready') return;
-      void store.start({ directory: targetDirectory ?? undefined, sessionId: route.sessionId });
+    const { newSessionDraft, currentSessionId } = useSessionUIStore.getState();
+    const isDraft = isNewSessionDraftActive(newSessionDraft, currentSessionId);
+    const directory = targetDirectory ?? undefined;
+    const { sessionId: routed } = parseRoute();
+    if (routed && !isDraft) {
+      const { selectedSessionId, connection } = store.getState();
+      if (selectedSessionId !== routed || connection !== 'ready') void store.start({ directory, sessionId: routed });
       return;
     }
-    if (!targetDirectory) {
-      // Even with no project, a persisted last session on this runtime
-      // (e.g. a global ~ session) should be re-opened on reload instead
-      // of showing the empty project picker. Native mobile has its own
-      // restore flow with snapshot validation, so skip the shortcut there.
-      if (!draftIsActive && !isCapacitorMobileApp()) {
-        const persisted = readLastActiveSession(getRuntimeKey());
-        if (persisted?.sessionId) {
-          void store.start({
-            sessionId: persisted.sessionId,
-            sessionDirectoryKnown: false,
-          });
-          return;
-        }
-      }
-      void store.connectWithoutProject();
-      return;
-    }
-    // Remembered session hint: warm folder switches can skip the chat
-    // loader by pre-selecting the last session the cluster attached for
-    // that directory. The hint is internal — explicit route / caller
-    // hints still win.
-    const remembered = draftIsActive ? null : store.lastSelectedSessionForDirectory(targetDirectory);
-    if (remembered) {
-      void store.start({
-        directory: targetDirectory,
-        sessionId: remembered,
-        sessionDirectoryKnown: true,
-      });
-      return;
-    }
-    // Full reload: in-memory LRU is empty but the last active session
-    // is persisted per runtime (see last-session-cache). Using it here
-    // keeps Ctrl+R on the same chat instead of showing the project's
-    // first session. Native mobile's restore does its own snapshot
-    // validation, so keep this path for web/desktop only.
-    if (!draftIsActive && !isCapacitorMobileApp()) {
-      const persisted = readLastActiveSession(getRuntimeKey());
-      if (persisted?.sessionId) {
-        void store.start({
-          directory: targetDirectory,
-          sessionId: persisted.sessionId,
-          sessionDirectoryKnown: false,
-        });
-        return;
-      }
-    }
-    void store.start({
-      directory: targetDirectory,
-    });
+    // A folder visited before opens on its last session. After a full reload
+    // only the last session overall is known, and its folder is a guess.
+    // Native mobile restores that one itself, once it is in a list.
+    const visited = isDraft ? null : store.lastSelectedSessionForDirectory(targetDirectory);
+    const saved = isDraft || visited || isCapacitorMobileApp() ? null : readLastActiveSession(getRuntimeKey());
+    if (saved) void store.start({ directory, sessionId: saved.sessionId, sessionDirectoryKnown: false });
+    else if (directory) void store.start({ directory, sessionId: visited ?? undefined });
+    else void store.connectWithoutProject();
   }, [store, targetDirectory]);
   return <PiSessionContext.Provider value={store}>{children}</PiSessionContext.Provider>;
 };
 
-const identitySnapshot = (state: PiSessionStoreState) => state;
-
-export function usePiSessionSnapshot(): PiSessionStoreState;
+/**
+ * A value from the session store, read again when `topic` changes. The value is
+ * cached per store state, not per selector: a selector that uses an id needs a
+ * topic with that id (`session:<id>`) or that id as `cacheKey`, or it returns
+ * the previous id's value.
+ */
 export function usePiSessionSnapshot<T>(
   selector: (state: PiSessionStoreState) => T,
-  isEqual?: (a: T, b: T) => boolean,
-  topic?: PiSessionTopic,
-  cacheKey?: string,
-): T;
-export function usePiSessionSnapshot<T>(
-  selector?: (state: PiSessionStoreState) => T,
   isEqual?: (a: T, b: T) => boolean,
   topic: PiSessionTopic = '*',
   cacheKey = '',
@@ -119,27 +70,17 @@ export function usePiSessionSnapshot<T>(
     key: string;
     select: ReturnType<typeof createSnapshotSelectorCache<PiSessionStoreState, T>>;
   } | null>(null);
-
-  // The cache keys on store snapshot identity, not selector identity, so it is
-  // rebuilt whenever the topic or `cacheKey` changes. A selector that closes
-  // over an id must carry that id in its topic (`session:${id}`) or `cacheKey`;
-  // otherwise switching ids without a store commit returns the previous entity.
-  const fullCacheKey = `${topic}\u0000${cacheKey}`;
-  if (cacheRef.current?.key !== fullCacheKey) {
-    cacheRef.current = { key: fullCacheKey, select: createSnapshotSelectorCache<PiSessionStoreState, T>() };
+  const key = `${topic}\u0000${cacheKey}`;
+  if (cacheRef.current?.key !== key) {
+    cacheRef.current = { key, select: createSnapshotSelectorCache<PiSessionStoreState, T>() };
   }
 
-  const getSelection = useCallback(() => {
-    const select = (selectorRef.current ?? identitySnapshot) as (state: PiSessionStoreState) => T;
-    const equal = typeof isEqualRef.current === 'function' ? isEqualRef.current : Object.is;
-    return cacheRef.current!.select(store.getState(), select, equal);
-  }, [store]);
-
-  // `useSyncExternalStore` requires a stable `subscribe` reference per
-  // topic. Without `useMemo` keyed on `topic`, every render would
-  // re-subscribe (and re-run the snapshot read on the next store commit).
-  const subscribe = useMemo(
-    () => (listener: () => void) => store.subscribe(listener, topic),
+  const getSelection = useCallback(
+    () => cacheRef.current!.select(store.getState(), selectorRef.current, isEqualRef.current),
+    [store],
+  );
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribe(listener, topic),
     [store, topic],
   );
 

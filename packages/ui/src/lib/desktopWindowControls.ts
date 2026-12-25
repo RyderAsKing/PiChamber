@@ -1,8 +1,8 @@
-import { getElectronPlatform, invokeDesktop, isDesktopShell, isElectronShell } from './desktopBridge';
+import { getElectronPlatform, invokeDesktop, isDesktopShell } from './desktopBridge';
 
 /** Windows and Linux use frameless windows with fixed right-side classic controls. */
 export const usesFramelessElectronChrome = (): boolean => {
-  if (!isElectronShell()) return false;
+  if (!isDesktopShell()) return false;
   const platform = getElectronPlatform();
   return platform === 'win32' || platform === 'linux';
 };

@@ -4,654 +4,382 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
-import type {
-  GitHubAPI,
-  GitHubPullRequestFile,
-  GitHubReviewThread,
-} from '@/lib/api/types';
-import { GitHubDiffStat, GitHubMarkdownBody } from '../GitHubDetailScaffold';
-import { PierreDiffViewer } from '../../PierreDiffViewer';
-import { useGitHubPullRequestsStore } from '@/stores/useGitHubPullRequestsStore';
-import {
-  useGitHubPendingReviewStore,
-  usePendingReviewComments,
-  type PendingReviewLineComment,
-} from '@/stores/github/useGitHubPendingReviewStore';
-import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
-import {
-  gatePullComment,
-  gatePullThreadReply,
-  gatePullThreadResolve,
-  languageForFile,
-  mapPatchLinesToSynthetic,
-  synthesizeOriginalModifiedFromPatch,
-  type ViewerAccess,
-} from './pullLogic';
+import type { GitHubAPI, GitHubPullRequestFile, GitHubReviewThread } from '@/lib/api/types';
+import { fileDiffFromPatch } from '@/lib/diff/patchFileDiff';
+import { getLanguageFromExtension } from '@/lib/fileTypes';
+import { isIMECompositionEvent } from '@/lib/ime';
+import { onSubmitChord } from '@/lib/submitChord';
 import { cn } from '@/lib/utils';
-import {
-  changedLinesForFile,
-  isLargeFile,
-  splitFilePath,
-  statusIconForFile,
-  statusKindForFile,
-  statusLetterForFile,
-  statusTintForFile,
-} from './pullFilesLogic';
+import { createBrowserUuid } from '@/lib/uuid';
+import { updatePendingReview, usePendingReview, type PendingReviewLineComment } from '@/stores/github/useGitHubPendingReviewStore';
+import { useGitHubPullRequestsStore } from '@/stores/useGitHubPullRequestsStore';
+import { GitHubDiffStat, GitHubMarkdownBody } from '../GitHubDetailScaffold';
+import { gate, gateComment, needsPush, type ActionGate, type ViewerAccess } from '../githubPermissions';
+import { PierreDiffViewer } from '../../PierreDiffViewer';
+import { changedLines, fileStatus, isLargeFile, splitFilePath } from './pullFilesLogic';
+import { useSendGitHubContextToComposer } from './useSendGitHubContextToComposer';
 
-/** One diff line's conversations: server threads, pending comments, and the open draft box. */
-type PullLineAnnotationData = {
-  threads: GitHubReviewThread[];
-  pendings: PendingReviewLineComment[];
-  draft: { realLine: number; realSide: 'LEFT' | 'RIGHT' } | null;
-};
+/** A line of the diff: a removed line is counted in the old file, any other in the new one. */
+type DiffLine = { side: 'deletions' | 'additions'; lineNumber: number };
 
-type PullLineAnnotation = DiffLineAnnotation<PullLineAnnotationData>;
+/** What one diff line carries: conversations on GitHub, comments not sent yet, and the open draft. */
+type LineTalk = { threads: GitHubReviewThread[]; pendings: PendingReviewLineComment[]; isDrafting: boolean };
 
-/** A comment waiting to be sent with the rest of the review. */
-const PendingReviewCommentCard: React.FC<{
-  comment: PendingReviewLineComment;
-  onRemove: () => void;
-}> = ({ comment, onRemove }) => (
-  <div
-    className="rounded-md border border-dashed border-border p-2.5 typography-ui text-foreground"
-    contentEditable={false}
-    onPointerDown={(event) => event.stopPropagation()}
-  >
+const CARD = 'rounded-md border border-border/60 bg-[var(--surface-elevated)] p-2.5 typography-ui text-foreground';
+
+/** A comment being written. Ctrl/Cmd+Enter submits it and Escape gives it up. */
+const CommentField: React.FC<Omit<React.ComponentProps<'textarea'>, 'onSubmit' | 'onChange'> & {
+  onChange: (text: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+}> = ({ onChange, onSubmit, onCancel, ...props }) => (
+  <textarea
+    // Focus must not scroll the diff: the field opens beside the line just clicked.
+    ref={React.useCallback((field: HTMLTextAreaElement | null) => field?.focus({ preventScroll: true }), [])}
+    {...props}
+    onChange={(event) => onChange(event.target.value)}
+    onKeyDown={(event) => {
+      onSubmitChord(event, onSubmit);
+      if (event.key !== 'Escape' || isIMECompositionEvent(event)) return;
+      event.preventDefault();
+      onCancel();
+    }}
+    className="min-h-12 w-full rounded-md border border-border bg-[var(--surface-elevated)] p-2 typography-ui text-foreground"
+  />
+);
+
+const PendingComment: React.FC<{ body: string; onDiscard: () => void }> = ({ body, onDiscard }) => (
+  <div className="rounded-md border border-dashed border-border p-2.5 typography-ui text-foreground">
     <div className="flex items-center gap-1.5 typography-micro text-muted-foreground">
-      <Icon name="chat-1" className="size-3.5 shrink-0" aria-hidden="true" />
+      <Icon name="chat-1" className="size-3.5 shrink-0" />
       <span>Pending — sent when you submit the review</span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label="Discard this comment"
-        title="Discard this comment"
-        onClick={onRemove}
-        className="ml-auto size-6"
-      >
+      <Button type="button" variant="ghost" size="icon" aria-label="Discard this comment" title="Discard this comment" onClick={onDiscard} className="ml-auto size-6">
         <Icon name="delete-bin" className="size-3.5" />
       </Button>
     </div>
-    <p className="mt-1.5 whitespace-pre-wrap break-words">{comment.body}</p>
+    <p className="mt-1.5 whitespace-pre-wrap break-words">{body}</p>
   </div>
 );
 
-/** A conversation already on the host, with reply and resolve controls. */
-const ReviewThreadCard: React.FC<{
+/** A conversation on GitHub. A resolved one is finished work, so it starts as one line. */
+const ReviewThread: React.FC<{
   thread: GitHubReviewThread;
-  replyAllowed: boolean;
-  replyDisabledReason: string | null;
-  resolveAllowed: boolean;
-  resolveDisabledReason: string | null;
-  busy: boolean;
-  /** Resolves to whether the host took the reply, so a failed reply keeps its text. */
+  replyGate: ActionGate;
+  resolveGate: ActionGate;
+  /** Both say whether GitHub took it: a failed reply keeps its text. */
   onReply: (body: string) => Promise<boolean>;
-  onToggleResolved: () => void;
-}> = ({ thread, replyAllowed, replyDisabledReason, resolveAllowed, resolveDisabledReason, busy, onReply, onToggleResolved }) => {
-  // A resolved thread is finished work: it opens collapsed and stays one line until asked for.
-  const [expanded, setExpanded] = React.useState(!thread.resolved);
-  const [replying, setReplying] = React.useState(false);
-  const [reply, setReply] = React.useState('');
-  const [sending, setSending] = React.useState(false);
-  const commentCount = thread.comments.length;
-
+  onToggleResolved: () => Promise<boolean>;
+}> = ({ thread, replyGate, resolveGate, onReply, onToggleResolved }) => {
+  const { resolved, comments } = thread;
+  const [isOpen, setIsOpen] = React.useState(!resolved);
+  const [reply, setReply] = React.useState<string | null>(null);
+  const [isBusy, setIsBusy] = React.useState(false);
+  const body = reply?.trim() ?? '';
   const send = async () => {
-    const trimmed = reply.trim();
-    if (trimmed.length === 0 || sending || busy) return;
-    setSending(true);
-    try {
-      // Cleared only once the host has it; otherwise a failed reply leaves an
-      // error toast and an empty box, and the words must be written again.
-      if (await onReply(trimmed)) {
-        setReply('');
-        setReplying(false);
-      }
-    } finally {
-      setSending(false);
-    }
+    if (!body || isBusy) return;
+    setIsBusy(true);
+    if (await onReply(body)) setReply(null);
+    setIsBusy(false);
+  };
+  const toggleResolved = async () => {
+    setIsBusy(true);
+    await onToggleResolved();
+    setIsBusy(false);
   };
 
   return (
-    <div
-      className="rounded-md border border-border/60 bg-[var(--surface-elevated)] p-2.5 typography-ui text-foreground"
-      contentEditable={false}
-      onPointerDown={(event) => event.stopPropagation()}
-    >
+    <div className={CARD}>
       <div className="flex items-center gap-1.5 typography-micro text-muted-foreground">
-        <Icon
-          name={thread.resolved ? 'check' : 'chat-1'}
-          className={cn('size-3.5 shrink-0', thread.resolved ? 'text-[var(--status-success)]' : '')}
-          aria-hidden="true"
-        />
-        <button
-          type="button"
-          className="hover:text-foreground"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((current) => !current)}
-        >
-          {thread.resolved ? 'Resolved' : 'Open'} · {commentCount} {commentCount === 1 ? 'comment' : 'comments'}
+        <Icon name={resolved ? 'check' : 'chat-1'} className={cn('size-3.5 shrink-0', resolved && 'text-[var(--status-success)]')} />
+        <button type="button" className="hover:text-foreground" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}>
+          {resolved ? 'Resolved' : 'Open'} · {comments.length} {comments.length === 1 ? 'comment' : 'comments'}
         </button>
         <Button
           type="button"
           variant="ghost"
           size="xs"
           className="ml-auto"
-          disabled={!resolveAllowed || busy}
-          title={resolveDisabledReason ?? (thread.resolved ? 'Reopen this conversation' : 'Resolve this conversation')}
-          aria-label={thread.resolved ? 'Reopen conversation' : 'Resolve conversation'}
-          onClick={onToggleResolved}
+          disabled={!resolveGate.allowed || isBusy}
+          title={resolveGate.reason ?? undefined}
+          aria-label={resolved ? 'Reopen conversation' : 'Resolve conversation'}
+          onClick={() => void toggleResolved()}
         >
-          {thread.resolved ? 'Unresolve' : 'Resolve'}
+          {resolved ? 'Unresolve' : 'Resolve'}
         </Button>
       </div>
-
-      {expanded ? (
+      {isOpen ? (
         <>
-          <div className="mt-2 flex flex-col gap-2">
-            {thread.comments.map((comment, index) => (
-              <div key={comment.id ?? `${thread.id}-${index}`} className="min-w-0">
+          <div className="my-2 flex flex-col gap-2">
+            {comments.map((comment, index) => (
+              <div key={comment.id ?? index} className="min-w-0">
                 <p className="typography-micro text-muted-foreground">{comment.author?.login ?? 'ghost'}</p>
                 <GitHubMarkdownBody markdown={comment.body} html={comment.bodyHtml ?? null} fallbackUrl={comment.url} />
               </div>
             ))}
           </div>
-          {replyAllowed ? (
-            replying ? (
-              <div className="mt-2">
-                <textarea
-                  autoFocus
+          {!replyGate.allowed ? <p className="typography-micro text-muted-foreground">{replyGate.reason}</p>
+            : reply === null ? <Button type="button" variant="ghost" size="xs" onClick={() => setReply('')}>Reply</Button>
+            : (
+              <>
+                <CommentField
                   value={reply}
                   rows={2}
                   placeholder="Reply"
                   aria-label="Reply to this conversation"
-                  disabled={sending || busy}
-                  onChange={(event) => setReply(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing) return;
-                    if (event.key === 'Escape') {
-                      event.preventDefault();
-                      setReplying(false);
-                    }
-                    if (
-                      event.key === 'Enter' &&
-                      (event.metaKey || event.ctrlKey) &&
-                      !event.shiftKey &&
-                      !event.altKey &&
-                      !event.repeat
-                    ) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      void send();
-                    }
-                  }}
-                  className="min-h-12 w-full rounded-md border border-border bg-[var(--surface-elevated)] p-2 typography-ui text-foreground"
+                  disabled={isBusy}
+                  onChange={setReply}
+                  onSubmit={() => void send()}
+                  onCancel={() => setReply(null)}
                 />
                 <div className="mt-1.5 flex justify-end gap-1.5">
-                  <Button type="button" variant="ghost" size="xs" onClick={() => setReplying(false)}>
-                    Cancel
-                  </Button>
-                  <Button type="button" variant="default" size="xs" disabled={sending || busy || reply.trim().length === 0} onClick={() => void send()}>
-                    {sending ? 'Replying…' : 'Reply'}
-                  </Button>
+                  <Button type="button" variant="ghost" size="xs" onClick={() => setReply(null)}>Cancel</Button>
+                  <Button type="button" size="xs" disabled={isBusy || !body} onClick={() => void send()}>Reply</Button>
                 </div>
-              </div>
-            ) : (
-              <Button type="button" variant="ghost" size="xs" className="mt-2" onClick={() => setReplying(true)}>
-                Reply
-              </Button>
-            )
-          ) : replyDisabledReason ? (
-            <p className="mt-2 typography-micro text-muted-foreground" title={replyDisabledReason}>
-              Reply unavailable — {replyDisabledReason.charAt(0).toLowerCase() + replyDisabledReason.slice(1)}
-            </p>
-          ) : null}
+              </>
+            )}
         </>
       ) : null}
     </div>
   );
 };
 
-/** The inline draft box opened from a diff line's gutter control. */
-const InlineDraftBox: React.FC<{
-  path: string;
-  line: number;
-  sendingToAgent: boolean;
+/** The comment opened from a diff line. */
+const LineDraft: React.FC<{
+  place: string;
+  isSending: boolean;
   onCancel: () => void;
-  onAddToReview: (body: string) => void;
+  onAdd: (body: string) => void;
   onSendToAgent: (body: string) => void;
-}> = ({ path, line, sendingToAgent, onCancel, onAddToReview, onSendToAgent }) => {
+}> = ({ place, isSending, onCancel, onAdd, onSendToAgent }) => {
   const [text, setText] = React.useState('');
-  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const trimmed = text.trim();
-
-  React.useLayoutEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      textareaRef.current?.focus({ preventScroll: true });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
-
-  const submit = () => {
-    if (!trimmed) return;
-    onAddToReview(trimmed);
-  };
-
+  const body = text.trim();
+  const add = () => { if (body) onAdd(body); };
   return (
-    <div
-      className="rounded-md border border-border/60 bg-[var(--surface-elevated)] p-2.5"
-      contentEditable={false}
-      onPointerDown={(event) => event.stopPropagation()}
-    >
-      <p className="truncate font-mono typography-micro text-muted-foreground" title={`${path}:${line}`}>
-        {path}:{line}
-      </p>
-      <textarea
-        ref={textareaRef}
-        value={text}
-        rows={3}
-        placeholder="Add a comment…"
-        aria-label={`Comment on ${path} line ${line}`}
-        onChange={(event) => setText(event.target.value)}
-        onFocus={(event) => {
-          const end = event.currentTarget.value.length;
-          event.currentTarget.setSelectionRange(end, end);
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            onCancel();
-          }
-          if (
-            event.key === 'Enter' &&
-            (event.metaKey || event.ctrlKey) &&
-            !event.shiftKey &&
-            !event.altKey &&
-            !event.repeat
-          ) {
-            event.preventDefault();
-            event.stopPropagation();
-            submit();
-          }
-        }}
-        className="mt-1.5 min-h-16 w-full rounded-md border border-border bg-[var(--surface-elevated)] p-2 typography-ui text-foreground"
-      />
+    <div className={CARD}>
+      <p className="mb-1.5 truncate font-mono typography-micro text-muted-foreground" title={place}>{place}</p>
+      <CommentField value={text} rows={3} placeholder="Add a comment…" aria-label={`Comment on ${place}`} onChange={setText} onSubmit={add} onCancel={onCancel} />
       <div className="mt-1.5 flex items-center gap-1.5">
         <span className="mr-auto typography-micro text-muted-foreground">Ctrl/Cmd+Enter to add</span>
-        <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
-          Cancel
+        <Button type="button" variant="ghost" size="xs" onClick={onCancel}>Cancel</Button>
+        <Button type="button" variant="outline" size="xs" disabled={!body || isSending} title="Send this line to the agent" onClick={() => onSendToAgent(body)}>
+          {isSending ? 'Sending…' : 'Send to agent'}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={!trimmed || sendingToAgent}
-          title="Send this line to the agent"
-          onClick={() => onSendToAgent(trimmed)}
-        >
-          {sendingToAgent ? 'Sending…' : 'Send to agent'}
-        </Button>
-        <Button type="button" variant="default" size="xs" disabled={!trimmed} onClick={submit}>
-          Add to review
-        </Button>
+        <Button type="button" size="xs" disabled={!body} onClick={add}>Add to review</Button>
       </div>
     </div>
   );
 };
 
-type DraftAnchor = {
-  synthLine: number;
-  side: 'additions' | 'deletions';
-  realLine: number;
-  realSide: 'LEFT' | 'RIGHT';
-};
+/** Stands where a diff would be, and says why it is not there. */
+const NoDiff: React.FC<{ text: string; children?: React.ReactNode }> = ({ text, children }) => (
+  <div className="flex items-center gap-2 rounded-md bg-[var(--surface-muted)] px-3 py-3 typography-ui">
+    <Icon name="file" className="size-4 shrink-0 text-muted-foreground" />
+    <p className="min-w-0 flex-1 text-muted-foreground">{text}</p>
+    {children}
+  </div>
+);
 
+/** One changed file: its header, its diff, and the conversations on the diff's lines. */
 const FileCardInner: React.FC<{
   file: GitHubPullRequestFile;
-  collapsed: boolean;
-  onToggleCollapse: (filename: string) => void;
-  viewed: boolean;
-  onToggleViewed: (filename: string, viewed: boolean) => void;
-  blobUrl?: string | null;
+  isCollapsed: boolean;
+  onCollapse: (filename: string, isCollapsed: boolean) => void;
+  isViewed: boolean;
+  onViewed: (filename: string, isViewed: boolean) => void;
+  url: string | null;
   threads: GitHubReviewThread[];
   directory: string;
   repo: string;
   number: number;
   github: GitHubAPI;
   access: ViewerAccess;
-  onThreadsChanged: () => void;
-}> = ({ file, collapsed, onToggleCollapse, viewed, onToggleViewed, blobUrl, threads, directory, repo, number, github, access, onThreadsChanged }) => {
-  const threadAction = useGitHubPullRequestsStore((state) => state.threadAction);
-  // Actions only (stable references): subscribing to the whole store would
-  // re-render every FileCard on each keystroke/draft change elsewhere.
-  const removePendingComment = useGitHubPendingReviewStore((state) => state.removeComment);
-  const addPendingComment = useGitHubPendingReviewStore((state) => state.addComment);
-  const pendingComments = usePendingReviewComments(repo, number);
-  const [draft, setDraft] = React.useState<DraftAnchor | null>(null);
-  const [threadBusy, setThreadBusy] = React.useState(false);
-  const { send, sendingKey } = useSendGitHubContextToComposer();
-  const { original, modified } = React.useMemo(() => synthesizeOriginalModifiedFromPatch(file.patch), [file.patch]);
-  const lineMaps = React.useMemo(() => mapPatchLinesToSynthetic(file.patch), [file.patch]);
-  const fileKey = `pr-${number}-file-${file.filename}`;
+}> = ({ file, isCollapsed, onCollapse, isViewed, onViewed, url, threads, directory, repo, number, github, access }) => {
+  const { filename, patch } = file;
+  const pendingComments = usePendingReview(repo, number, 'comments');
+  const pendings = React.useMemo(() => pendingComments.filter(({ path }) => path === filename), [pendingComments, filename]);
+  const [draft, setDraft] = React.useState<DiffLine | null>(null);
+  const [showsLarge, setShowsLarge] = React.useState(false);
+  const { send, isSending } = useSendGitHubContextToComposer({ directory, repo, number, github });
+  const fileDiff = React.useMemo(() => (patch ? fileDiffFromPatch(filename, patch) : null), [filename, patch]);
+  const commentGate = React.useMemo(() => gateComment(access), [access]);
+  const resolveGate = React.useMemo(() => gate(needsPush(access, 'resolve threads')), [access]);
 
-  const commentGate = gatePullComment(access);
-  const replyGate = gatePullThreadReply(access);
-  const resolveGate = gatePullThreadResolve(access);
-  // A range collapses to its last line: the review API takes one line per
-  // comment, so a multi-line selection anchors to where it ends.
-  const beginCommentFromRange = React.useCallback(
-    (range: SelectedLineRange | null) => {
-      if (!range || !commentGate.allowed) return;
-      const side = range.endSide ?? range.side ?? 'additions';
-      const anchorSide: 'additions' | 'deletions' = side === 'deletions' ? 'deletions' : 'additions';
-      const realLine =
-        anchorSide === 'deletions' ? lineMaps.syntheticToOld.get(range.end) : lineMaps.syntheticToNew.get(range.end);
-      if (realLine == null) {
-        toast.error('That line is outside the rendered hunks');
-        return;
-      }
-      setDraft({
-        synthLine: range.end,
-        side: anchorSide,
-        realLine,
-        realSide: anchorSide === 'deletions' ? 'LEFT' : 'RIGHT',
-      });
-    },
-    [commentGate.allowed, lineMaps],
-  );
+  const canDraft = commentGate.allowed && draft === null;
+  // GitHub takes one line for each comment, so a selection stands for its last line.
+  const draftAt = React.useCallback((range: SelectedLineRange | null) => {
+    if (range) setDraft({ side: range.endSide ?? range.side ?? 'additions', lineNumber: range.end });
+  }, []);
 
-  const statusKind = statusKindForFile(file.status);
-  const { dir, base } = splitFilePath(file.filename);
-  const large = isLargeFile(file);
-  const [largeLoaded, setLargeLoaded] = React.useState(false);
-  // A file marked viewed after its large diff loaded keeps the diff visible
-  // until the next collapse toggle; fresh large files gate behind the loader.
-  const showLargeGate = large && !largeLoaded && !viewed && file.patch != null;
-  const openThreadCount = threads.filter((thread) => !thread.resolved).length;
-
-  const filePendings = React.useMemo(
-    () => pendingComments.filter((comment) => comment.path === file.filename),
-    [pendingComments, file.filename],
-  );
-
-  const { annotations, orphans } = React.useMemo(() => {
-    const groups = new Map<string, { side: 'additions' | 'deletions'; synthLine: number; threads: GitHubReviewThread[]; pendings: PendingReviewLineComment[] }>();
-    const orphans: GitHubReviewThread[] = [];
-    const groupFor = (side: 'additions' | 'deletions', synthLine: number) => {
-      const key = `${side}:${synthLine}`;
-      let group = groups.get(key);
-      if (!group) {
-        group = { side, synthLine, threads: [], pendings: [] };
-        groups.set(key, group);
-      }
-      return group;
+  const { annotations, lost } = React.useMemo(() => {
+    const talks = new Map<string, DiffLineAnnotation<LineTalk>>();
+    const talkAt = ({ side, lineNumber }: DiffLine): LineTalk => {
+      const key = `${side}:${lineNumber}`;
+      let talk = talks.get(key);
+      if (!talk) talks.set(key, talk = { side, lineNumber, metadata: { threads: [], pendings: [], isDrafting: false } });
+      return talk.metadata;
     };
+    const isInDiff = ({ side, lineNumber }: DiffLine) => fileDiff?.hunks.some((hunk) => (side === 'deletions'
+      ? lineNumber >= hunk.deletionStart && lineNumber < hunk.deletionStart + hunk.deletionCount
+      : lineNumber >= hunk.additionStart && lineNumber < hunk.additionStart + hunk.additionCount));
+    const lost: GitHubReviewThread[] = [];
     for (const thread of threads) {
-      const line = thread.line ?? thread.originalLine ?? null;
-      if (line == null) {
-        orphans.push(thread);
-        continue;
-      }
-      // Threads whose line cannot be located in the rendered hunks (outdated
-      // or unanchored) surface in Other conversations instead of a line.
-      let synth: number | undefined;
-      let side: 'additions' | 'deletions';
-      if (thread.diffSide === 'LEFT') {
-        side = 'deletions';
-        synth = lineMaps.oldToSynthetic.get(line);
-      } else if (thread.diffSide === 'RIGHT') {
-        side = 'additions';
-        synth = lineMaps.newToSynthetic.get(line);
-      } else {
-        synth = lineMaps.newToSynthetic.get(line);
-        side = 'additions';
-        if (synth == null) {
-          synth = lineMaps.oldToSynthetic.get(line);
-          side = 'deletions';
-        }
-      }
-      if (synth == null) {
-        orphans.push(thread);
-        continue;
-      }
-      groupFor(side, synth).threads.push(thread);
+      const lineNumber = thread.line ?? thread.originalLine ?? 0;
+      const sides = thread.diffSide === 'LEFT' ? ['deletions'] as const : thread.diffSide === 'RIGHT' ? ['additions'] as const : ['additions', 'deletions'] as const;
+      const side = sides.find((candidate) => isInDiff({ side: candidate, lineNumber }));
+      if (side) talkAt({ side, lineNumber }).threads.push(thread);
+      else lost.push(thread);
     }
-    for (const pending of filePendings) {
-      if (pending.line == null) continue;
-      const side: 'additions' | 'deletions' = pending.side === 'LEFT' ? 'deletions' : 'additions';
-      const synth = side === 'deletions' ? lineMaps.oldToSynthetic.get(pending.line) : lineMaps.newToSynthetic.get(pending.line);
-      if (synth == null) continue;
-      groupFor(side, synth).pendings.push(pending);
+    for (const pending of pendings) {
+      talkAt({ side: pending.side === 'LEFT' ? 'deletions' : 'additions', lineNumber: pending.line }).pendings.push(pending);
     }
-    if (draft) {
-      groupFor(draft.side, draft.synthLine);
-    }
-    const annotations: PullLineAnnotation[] = [...groups.values()]
-      .sort((a, b) => a.synthLine - b.synthLine)
-      .map((group) => ({
-        side: group.side,
-        lineNumber: group.synthLine,
-        metadata: {
-          threads: group.threads,
-          pendings: group.pendings,
-          draft:
-            draft && draft.side === group.side && draft.synthLine === group.synthLine
-              ? { realLine: draft.realLine, realSide: draft.realSide }
-              : null,
-        },
-      }));
-    return { annotations, orphans };
-  }, [threads, filePendings, draft, lineMaps]);
+    if (draft) talkAt(draft).isDrafting = true;
+    return { annotations: [...talks.values()], lost };
+  }, [threads, pendings, draft, fileDiff]);
 
-  const handleReply = React.useCallback(
-    async (thread: GitHubReviewThread, body: string): Promise<boolean> => {
-      const commentId = thread.comments[thread.comments.length - 1]?.id ?? null;
-      if (typeof commentId !== 'number') {
+  const actOnThread = React.useCallback(async (
+    thread: GitHubReviewThread,
+    action: Parameters<GitHubAPI['pullThread']>[4],
+    done: string,
+    failed: string,
+  ): Promise<boolean> => {
+    const { ok } = await useGitHubPullRequestsStore.getState().threadAction(directory, repo, number, thread.id, action, github);
+    if (ok) toast.success(done);
+    else toast.error(failed);
+    return ok;
+  }, [directory, repo, number, github]);
+
+  const renderThread = React.useCallback((thread: GitHubReviewThread) => (
+    <ReviewThread
+      key={thread.id}
+      thread={thread}
+      replyGate={commentGate}
+      resolveGate={resolveGate}
+      onReply={async (body) => {
+        const commentId = thread.comments.at(-1)?.id;
+        if (typeof commentId === 'number') return actOnThread(thread, { action: 'reply', body, commentId }, 'Reply posted', 'Failed to post reply');
         toast.error('Cannot reply to this thread yet');
         return false;
-      }
-      if (threadBusy) return false;
-      setThreadBusy(true);
-      try {
-        const result = await threadAction(directory, repo, number, thread.id, { action: 'reply', body, commentId }, github);
-        if (!result.ok) {
-          toast.error('Failed to post reply');
-          return false;
-        }
-        toast.success('Reply posted');
-        onThreadsChanged();
-        return true;
-      } finally {
-        setThreadBusy(false);
-      }
-    },
-    [directory, repo, number, github, threadAction, threadBusy, onThreadsChanged],
-  );
+      }}
+      onToggleResolved={() => actOnThread(
+        thread,
+        { action: thread.resolved ? 'unresolve' : 'resolve' },
+        thread.resolved ? 'Thread reopened' : 'Thread resolved',
+        'Failed to update thread',
+      )}
+    />
+  ), [commentGate, resolveGate, actOnThread]);
 
-  const handleToggleResolved = React.useCallback(
-    (thread: GitHubReviewThread) => {
-      if (threadBusy) return;
-      setThreadBusy(true);
-      void threadAction(directory, repo, number, thread.id, thread.resolved ? { action: 'unresolve' } : { action: 'resolve' }, github)
-        .then((result) => {
-          if (!result.ok) toast.error('Failed to update thread');
-          else {
-            toast.success(thread.resolved ? 'Thread reopened' : 'Thread resolved');
-            onThreadsChanged();
-          }
-        })
-        .finally(() => setThreadBusy(false));
-    },
-    [directory, repo, number, github, threadAction, threadBusy, onThreadsChanged],
-  );
+  const renderAnnotation = React.useCallback(({ side, lineNumber, metadata }: DiffLineAnnotation<LineTalk>) => (
+    <div className="flex flex-col gap-1.5 px-3 py-2 font-sans" contentEditable={false} onPointerDown={(event) => event.stopPropagation()}>
+      {metadata.threads.map(renderThread)}
+      {metadata.pendings.map(({ id, body }) => (
+        <PendingComment
+          key={id}
+          body={body}
+          onDiscard={() => updatePendingReview(repo, number, ({ comments }) => ({ comments: comments.filter((comment) => comment.id !== id) }))}
+        />
+      ))}
+      {metadata.isDrafting ? (
+        <LineDraft
+          place={`${filename}:${lineNumber}`}
+          isSending={isSending}
+          onCancel={() => setDraft(null)}
+          onAdd={(body) => {
+            const comment = { id: createBrowserUuid(), path: filename, body, line: lineNumber, side: side === 'deletions' ? 'LEFT' as const : 'RIGHT' as const };
+            updatePendingReview(repo, number, ({ comments }) => ({ comments: [...comments, comment] }));
+            setDraft(null);
+            toast.success('Added to review');
+          }}
+          onSendToAgent={(body) => void send('lines', `${filename} line ${lineNumber} ("${body}")`)}
+        />
+      ) : null}
+    </div>
+  ), [renderThread, repo, number, filename, isSending, send]);
 
-  const renderAnnotation = React.useCallback(
-    (annotation: PullLineAnnotation): React.ReactNode => (
-      <div className="flex flex-col gap-1.5 px-3 py-2" contentEditable={false} onPointerDown={(event) => event.stopPropagation()}>
-        {annotation.metadata.threads.map((thread) => (
-          <ReviewThreadCard
-            key={thread.id}
-            thread={thread}
-            replyAllowed={replyGate.allowed}
-            replyDisabledReason={replyGate.reason}
-            resolveAllowed={resolveGate.allowed}
-            resolveDisabledReason={resolveGate.reason}
-            busy={threadBusy}
-            onReply={(body) => handleReply(thread, body)}
-            onToggleResolved={() => handleToggleResolved(thread)}
-          />
-        ))}
-        {annotation.metadata.pendings.map((pending) => (
-          <PendingReviewCommentCard
-            key={pending.id}
-            comment={pending}
-            onRemove={() => removePendingComment(repo, number, pending.id)}
-          />
-        ))}
-        {annotation.metadata.draft ? (
-          <InlineDraftBox
-            path={file.filename}
-            line={annotation.metadata.draft.realLine}
-            sendingToAgent={sendingKey === `${fileKey}-draft-agent`}
-            onCancel={() => setDraft(null)}
-            onAddToReview={(body) => {
-              const target = annotation.metadata.draft;
-              if (!target) return;
-              addPendingComment(repo, number, {
-                path: file.filename,
-                body,
-                line: target.realLine,
-                side: target.realSide,
-              });
-              setDraft(null);
-              toast.success('Added to review');
-            }}
-            onSendToAgent={(body) => {
-              const target = annotation.metadata.draft;
-              if (!target) return;
-              void send({
-                key: `${fileKey}-draft-agent`,
-                kind: 'lines',
-                directory,
-                repo,
-                number,
-                contextType: 'pr',
-                contextOptions: { includeDiff: true },
-                detail: `${file.filename} line ${target.realLine} ("${body.trim()}")`,
-              });
-            }}
-          />
-        ) : null}
-      </div>
-    ),
-    [replyGate.allowed, replyGate.reason, resolveGate.allowed, resolveGate.reason, threadBusy, handleReply, handleToggleResolved, removePendingComment, addPendingComment, repo, number, file.filename, fileKey, sendingKey, directory, send],
-  );
+  const status = fileStatus(file);
+  const { dir, base } = splitFilePath(filename);
+  const openThreads = threads.filter((thread) => !thread.resolved).length;
+  const talkTitle = [
+    threads.length > 0 && `${threads.length} ${threads.length === 1 ? 'conversation' : 'conversations'}`,
+    pendings.length > 0 && `${pendings.length} pending`,
+  ].filter(Boolean).join(', ');
 
   return (
-    <article className="overflow-hidden rounded-md border border-border/60">
+    <article className="overflow-clip rounded-md border border-border/60">
       <div className="sticky top-8 z-[5] flex items-center gap-1.5 bg-[var(--surface-muted)] px-2 py-1.5">
-        <Button type="button" variant="ghost" size="icon" onClick={() => onToggleCollapse(file.filename)} aria-label={collapsed ? `Expand ${file.filename}` : `Collapse ${file.filename}`} title={collapsed ? 'Expand' : 'Collapse'} className="size-6">
-          <Icon name={collapsed ? 'arrow-right-s' : 'arrow-down-s'} className="size-4" />
-        </Button>
-        <Icon name={statusIconForFile(statusKind)} className={cn('size-3.5 shrink-0', statusTintForFile(statusKind))} aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate font-mono typography-micro" title={file.filename}>
-          {dir ? <span className="text-muted-foreground">{dir}/</span> : null}
-          <span className="text-foreground">{base}</span>
-        </span>
-        {statusKind !== 'other' ? (
-          <span className={cn('shrink-0 rounded px-1 font-mono typography-micro', statusTintForFile(statusKind))} title={file.status ?? undefined}>
-            {statusLetterForFile(statusKind)}
-          </span>
-        ) : null}
-        <GitHubDiffStat additions={file.additions} deletions={file.deletions} className="typography-micro" />
-        {threads.length > 0 || filePendings.length > 0 ? (
-          <span className="inline-flex shrink-0 items-center gap-1 typography-micro text-muted-foreground" title={`${threads.length} ${threads.length === 1 ? 'conversation' : 'conversations'}${filePendings.length > 0 ? `, ${filePendings.length} pending` : ''}`}>
-            <Icon name="chat-1" className="size-3.5" aria-hidden="true" />
-            {threads.length > 0 ? <span className="tabular-nums">{openThreadCount > 0 ? openThreadCount : threads.length}</span> : null}
-            {filePendings.length > 0 ? <span className="tabular-nums">+{filePendings.length}</span> : null}
-          </span>
-        ) : null}
-        <span className="inline-flex shrink-0 items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
-          <Checkbox
-            checked={viewed}
-            onChange={(next) => onToggleViewed(file.filename, next)}
-            ariaLabel={viewed ? `Mark ${file.filename} as not viewed` : `Mark ${file.filename} as viewed`}
-          />
-          <span className="typography-micro text-muted-foreground">Viewed</span>
-        </span>
         <Button
           type="button"
           variant="ghost"
-          size="xs"
-          onClick={() =>
-            void send({ key: `${fileKey}-agent`, kind: 'file', directory, repo, number, contextType: 'pr', contextOptions: { includeDiff: true }, detail: file.filename })
-          }
-          disabled={sendingKey === `${fileKey}-agent`}
-          aria-label={`Send ${file.filename} to agent`}
+          size="icon"
+          onClick={() => onCollapse(filename, !isCollapsed)}
+          aria-label={isCollapsed ? `Expand ${filename}` : `Collapse ${filename}`}
+          title={isCollapsed ? 'Expand' : 'Collapse'}
+          className="size-6"
         >
+          <Icon name={isCollapsed ? 'arrow-right-s' : 'arrow-down-s'} className="size-4" />
+        </Button>
+        <Icon name={status.icon} className={cn('size-3.5 shrink-0', status.tint)} />
+        <span className="min-w-0 flex-1 truncate font-mono typography-micro" title={filename}>
+          {dir ? <span className="text-muted-foreground">{dir}/</span> : null}
+          <span className="text-foreground">{base}</span>
+        </span>
+        {status.letter ? <span className={cn('shrink-0 rounded px-1 font-mono typography-micro', status.tint)} title={file.status ?? undefined}>{status.letter}</span> : null}
+        <GitHubDiffStat additions={file.additions} deletions={file.deletions} className="typography-micro" />
+        {talkTitle ? (
+          <span className="inline-flex shrink-0 items-center gap-1 typography-micro tabular-nums text-muted-foreground" title={talkTitle}>
+            <Icon name="chat-1" className="size-3.5" />
+            {threads.length > 0 ? <span>{openThreads || threads.length}</span> : null}
+            {pendings.length > 0 ? <span>+{pendings.length}</span> : null}
+          </span>
+        ) : null}
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <Checkbox
+            checked={isViewed}
+            onChange={(next) => onViewed(filename, next)}
+            ariaLabel={isViewed ? `Mark ${filename} as not viewed` : `Mark ${filename} as viewed`}
+          />
+          <span className="typography-micro text-muted-foreground">Viewed</span>
+        </span>
+        <Button type="button" variant="ghost" size="xs" onClick={() => void send('file', filename)} disabled={isSending} aria-label={`Send ${filename} to agent`}>
           Send to agent
         </Button>
       </div>
-      {!collapsed ? (
+      {!isCollapsed ? (
         <div className="flex flex-col gap-2 p-2">
-          {orphans.length > 0 ? (
+          {lost.length > 0 ? (
             <div className="flex flex-col gap-1.5 rounded-md bg-[var(--surface-muted)] px-2 py-2">
               <p className="typography-micro text-muted-foreground">
-                Other conversations ({orphans.length}) — {orphans.length === 1 ? 'this line is' : 'these lines are'} no longer in the diff
+                Other conversations ({lost.length}) — {lost.length === 1 ? 'this line is' : 'these lines are'} no longer in the diff
               </p>
-              {orphans.map((thread) => (
-                <ReviewThreadCard
-                  key={thread.id}
-                  thread={thread}
-                  replyAllowed={replyGate.allowed}
-                  replyDisabledReason={replyGate.reason}
-                  resolveAllowed={resolveGate.allowed}
-                  resolveDisabledReason={resolveGate.reason}
-                  busy={threadBusy}
-                  onReply={(body) => handleReply(thread, body)}
-                  onToggleResolved={() => handleToggleResolved(thread)}
-                />
-              ))}
+              {lost.map(renderThread)}
             </div>
           ) : null}
-          {showLargeGate ? (
-            <div className="flex items-center gap-2 rounded-md bg-[var(--surface-muted)] px-3 py-3 typography-ui">
-              <Icon name="file" className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <p className="min-w-0 flex-1 truncate text-muted-foreground">
-                Large diff — {changedLinesForFile(file)} changed lines
-              </p>
-              <Button type="button" variant="outline" size="sm" onClick={() => setLargeLoaded(true)}>
-                Load diff
-              </Button>
-            </div>
-          ) : file.patch ? (
-            <div className="min-h-24 overflow-hidden">
-              <PierreDiffViewer
-                original={original}
-                modified={modified}
-                language={languageForFile(file.filename)}
-                fileName={file.filename}
-                renderSideBySide={false}
-                layout="inline"
-                enableGutterUtility={commentGate.allowed && draft === null}
-                enableLineSelection={commentGate.allowed && draft === null}
-                onGutterUtilityClick={beginCommentFromRange}
-                onLineSelectionEnd={beginCommentFromRange}
-                lineAnnotations={annotations as unknown as DiffLineAnnotation<React.ReactNode>[]}
-                renderAnnotation={(annotation) => renderAnnotation(annotation as unknown as PullLineAnnotation)}
-              />
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 rounded-md bg-[var(--surface-muted)] px-3 py-3 typography-ui">
-              <Icon name="file" className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <p className="min-w-0 flex-1 text-muted-foreground">Diff not available for this file.</p>
-              {blobUrl ? (
+          {!fileDiff ? (
+            <NoDiff text="Diff not available for this file.">
+              {url ? (
                 <Button type="button" variant="link" size="sm" asChild>
-                  <a href={blobUrl} target="_blank" rel="noreferrer">
-                    Open on GitHub
-                  </a>
+                  <a href={url} target="_blank" rel="noreferrer">Open on GitHub</a>
                 </Button>
               ) : null}
+            </NoDiff>
+          ) : isLargeFile(file) && !showsLarge && !isViewed ? (
+            <NoDiff text={`Large diff — ${changedLines(file)} changed lines`}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowsLarge(true)}>Load diff</Button>
+            </NoDiff>
+          ) : (
+            <div className="min-h-24 overflow-clip">
+              <PierreDiffViewer
+                fileDiff={fileDiff}
+                language={getLanguageFromExtension(filename) ?? 'text'}
+                fileName={filename}
+                renderSideBySide={false}
+                enableGutterUtility={canDraft}
+                enableLineSelection={canDraft}
+                onGutterUtilityClick={draftAt}
+                onLineSelectionEnd={draftAt}
+                lineAnnotations={annotations}
+                renderAnnotation={renderAnnotation}
+              />
             </div>
           )}
         </div>
@@ -660,10 +388,5 @@ const FileCardInner: React.FC<{
   );
 };
 
-/**
- * Memoized so toggling one file's collapse/viewed state (or typing in the
- * jump-list filter) does not re-render every other file's diff card. Props
- * are per-file values plus stable parent callbacks; `threads` arrays keep
- * their reference from the parent's memoized path map.
- */
+/** Memoized: collapsing or marking one file must not draw every other diff again. */
 export const FileCard = React.memo(FileCardInner);

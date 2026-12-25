@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parseUpdateManifest } from './verify-update-manifest.mjs';
 
 const dir = process.env.LATEST_YML_DIR;
 const repo = process.env.GH_REPO;
@@ -11,45 +12,6 @@ if (!dir) throw new Error('LATEST_YML_DIR is required');
 if (!repo) throw new Error('GH_REPO is required');
 if (!version) throw new Error('PICHAMBER_VERSION is required');
 if (!['stable', 'rc'].includes(releaseChannel)) throw new Error('PICHAMBER_RELEASE_CHANNEL must be stable or rc');
-
-const parse = (content) => {
-  const lines = content.split('\n');
-  let releaseDate = '';
-  let parsedVersion = '';
-  const files = [];
-  let current;
-
-  const flush = () => {
-    if (current?.url && current?.sha512 && current?.size) {
-      files.push(current);
-    }
-    current = undefined;
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const indented = line.startsWith('    ') || line.startsWith('  -');
-    if (line.startsWith('version:')) {
-      parsedVersion = line.slice('version:'.length).trim();
-    } else if (line.startsWith('releaseDate:')) {
-      releaseDate = line.slice('releaseDate:'.length).trim().replace(/^'|'$/g, '');
-    } else if (trimmed.startsWith('- url:')) {
-      flush();
-      current = { url: trimmed.slice('- url:'.length).trim() };
-    } else if (indented && current && trimmed.startsWith('sha512:')) {
-      current.sha512 = trimmed.slice('sha512:'.length).trim();
-    } else if (indented && current && trimmed.startsWith('size:')) {
-      current.size = Number(trimmed.slice('size:'.length).trim());
-    } else if (indented && current && trimmed.startsWith('blockMapSize:')) {
-      current.blockMapSize = Number(trimmed.slice('blockMapSize:'.length).trim());
-    } else if (!indented && current) {
-      flush();
-    }
-  }
-
-  flush();
-  return { version: parsedVersion, releaseDate, files };
-};
 
 const serialize = (data) => {
   const lines = [`version: ${data.version}`, 'files:'];
@@ -68,7 +30,7 @@ const serialize = (data) => {
 const read = async (subdir, filename) => {
   const filePath = path.join(dir, subdir, filename);
   try {
-    return parse(await fs.readFile(filePath, 'utf8'));
+    return parseUpdateManifest(await fs.readFile(filePath, 'utf8'));
   } catch {
     return null;
   }

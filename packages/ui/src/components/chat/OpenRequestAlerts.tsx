@@ -1,9 +1,9 @@
 import React from 'react';
 
-import { subscribeOpenRequests } from '@/apps/pi-session-store';
+import { getPiSessionStore } from '@/apps/pi-session-store';
 import { toast } from '@/components/ui';
 import { decideOpenRequest, describeOpenRequestPrompt, describeOpenRequestUrl } from '@/lib/pi/open-request';
-import type { PiSessionOpenUrlEvent } from '@/lib/pi/protocol';
+import type { PiEvent } from '@/lib/pi/protocol';
 import { useUIStore } from '@/stores/useUIStore';
 import { getDeviceDirectory, openRequestOnDevice } from './openRequestActions';
 
@@ -20,7 +20,7 @@ import { getDeviceDirectory, openRequestOnDevice } from './openRequestActions';
 const SEEN_LIMIT = 200;
 const INFO_ONLY_DURATION_MS = 15_000;
 
-const handleOpenRequest = (event: PiSessionOpenUrlEvent): void => {
+const handleOpenRequest = (event: PiEvent<'session.openUrl'>): void => {
   const { id, url } = event.payload;
   const decision = decideOpenRequest(event.payload);
   if (!decision.showNotice) return;
@@ -59,7 +59,7 @@ export const OpenRequestAlerts: React.FC = () => {
   React.useEffect(() => {
     // The replay log can resend a request after a reconnect; show each once.
     const seen = new Set<string>();
-    return subscribeOpenRequests((event) => {
+    return getPiSessionStore().subscribeOpenRequests((event) => {
       if (seen.has(event.payload.id)) return;
       seen.add(event.payload.id);
       if (seen.size > SEEN_LIMIT) {

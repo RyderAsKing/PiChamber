@@ -1,3 +1,4 @@
+import { RecentMap } from '@/lib/recentMap';
 import { relativeLuminance } from '@/lib/theme/contrast';
 
 /**
@@ -35,9 +36,8 @@ export function classifyIconTone(pixels: ArrayLike<number>): ProjectIconTone {
   return 'mixed';
 }
 
-// Keyed by object URL; bounded because refreshed icons get new URLs.
-const TONE_CACHE_CAPACITY = 400;
-const tones = new Map<string, ProjectIconTone>();
+// By object URL; refreshed icons get new ones.
+const tones = new RecentMap<ProjectIconTone>(400);
 
 export function getCachedIconTone(url: string): ProjectIconTone | undefined {
   return tones.get(url);
@@ -49,8 +49,10 @@ export function getCachedIconTone(url: string): ProjectIconTone | undefined {
  * and renders as before.
  */
 export function measureIconTone(image: HTMLImageElement, url: string): ProjectIconTone {
-  const cached = tones.get(url);
-  if (cached) return cached;
+  return tones.getOrMake(url, () => toneOf(image));
+}
+
+function toneOf(image: HTMLImageElement): ProjectIconTone {
   let tone: ProjectIconTone = 'mixed';
   try {
     const canvas = document.createElement('canvas');
@@ -63,11 +65,6 @@ export function measureIconTone(image: HTMLImageElement, url: string): ProjectIc
     }
   } catch {
     tone = 'mixed';
-  }
-  tones.set(url, tone);
-  if (tones.size > TONE_CACHE_CAPACITY) {
-    const oldest = tones.keys().next().value;
-    if (oldest !== undefined) tones.delete(oldest);
   }
   return tone;
 }

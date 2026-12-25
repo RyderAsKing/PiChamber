@@ -1,4 +1,4 @@
-import type { GitStatusFile } from './gitStatusPredicates';
+import { isConflictedStatusFile, type GitStatusFile } from './gitStatusPredicates';
 
 export type GitChangeDescriptor = {
   code: string;
@@ -15,7 +15,10 @@ const CHANGE_DESCRIPTORS: Record<string, GitChangeDescriptor> = {
   M: { code: 'M', color: 'var(--status-warning)', description: 'Modified file' },
 };
 
+const CONFLICT: GitChangeDescriptor = { code: '!', color: 'var(--status-error)', description: 'File in conflict' };
+
 export function describeGitChange(file: GitStatusFile): GitChangeDescriptor {
+  if (isConflictedStatusFile(file)) return CONFLICT;
   const index = file.index?.trim();
   const working = file.working_dir?.trim();
   const symbol = index && index !== '?'

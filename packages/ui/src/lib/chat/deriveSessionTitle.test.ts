@@ -25,5 +25,7 @@ describe('deriveSessionTitle', () => {
     const result = deriveSessionTitle(longPrompt, 50);
     expect(result.length <= 51).toBe(true); // 50 chars + ellipsis
     expect(result.endsWith('…')).toBe(true);
+    // Never half of an emoji, which would show as a replacement mark.
+    expect(deriveSessionTitle(`${'a'.repeat(49)}😀 and more`)).toBe(`${'a'.repeat(49)}…`);
   });
 });

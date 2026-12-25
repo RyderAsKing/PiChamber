@@ -1,36 +1,24 @@
-// GitHub link parsing: shorthand, scoped refs, and URLs against the scope allow-list.
 import { describe, expect, test } from 'bun:test';
+
 import { parseGitHubLinkInput } from './issueLogic';
 
-const scopeRepos = [
-  { owner: 'octocat', repo: 'hello-world', ref: 'github.com/octocat/hello-world' },
-  { owner: 'octocat', repo: 'other', ref: 'github.com/octocat/other' },
-];
+const HELLO = 'github.com/octocat/hello-world';
+const OTHER = 'github.com/Octocat/other';
 
 describe('parseGitHubLinkInput', () => {
-  test('parses shorthand, scoped refs, and URLs in one table', () => {
-    expect(parseGitHubLinkInput('#123', scopeRepos)).toEqual({
-      link: { kind: 'issue', number: 123, owner: '', repo: '' },
-      outOfScope: false,
-    });
-    expect(parseGitHubLinkInput('octocat/hello-world#7', scopeRepos).link?.number).toBe(7);
-    expect(parseGitHubLinkInput('evil/repo#7', scopeRepos)).toEqual({ link: null, outOfScope: true });
-    expect(parseGitHubLinkInput('https://github.com/octocat/other/issues/42', scopeRepos).link).toMatchObject({
-      kind: 'issue',
-      number: 42,
-      owner: 'octocat',
-      repo: 'other',
-    });
-    expect(parseGitHubLinkInput('https://github.com/octocat/hello-world/pull/9', scopeRepos).link).toMatchObject({
-      kind: 'pr',
-      number: 9,
-    });
-    expect(parseGitHubLinkInput('https://github.com/octocat/hello-world/pull/9/files', scopeRepos).link).toMatchObject({
-      kind: 'pr',
-      number: 9,
-    });
-    expect(parseGitHubLinkInput('https://github.com/evil/repo/issues/1', scopeRepos).outOfScope).toBe(true);
-    expect(parseGitHubLinkInput('some search text', scopeRepos)).toEqual({ link: null, outOfScope: false });
-    expect(parseGitHubLinkInput('', scopeRepos)).toEqual({ link: null, outOfScope: false });
+  test.each([
+    ['#123', { number: 123, ref: null, kind: null }],
+    ['octocat/hello-world#7', { number: 7, ref: HELLO, kind: null }],
+    ['https://github.com/octocat/other/issues/42', { number: 42, ref: OTHER, kind: 'issue' }],
+    ['https://github.com/octocat/hello-world/pull/9/files', { number: 9, ref: HELLO, kind: 'pr' }],
+    ['evil/repo#7', 'out of scope'],
+    ['https://github.com/evil/repo/issues/1', 'out of scope'],
+    ['https://evil.example/octocat/other/issues/1', 'out of scope'],
+    ['some search text', null],
+    ['', null],
+  ] as const)('%s', (input, expected) => {
+    expect(parseGitHubLinkInput(input, [HELLO, OTHER])).toEqual(
+      expected === 'out of scope' ? { link: null, outOfScope: true } : { link: expected, outOfScope: false },
+    );
   });
 });

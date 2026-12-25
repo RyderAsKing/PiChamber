@@ -1,3 +1,4 @@
+import { errorMessage } from '@/lib/errorMessage';
 export type ClipboardCopyResult =
   | { ok: true; method: 'clipboard' | 'execCommand' }
   | { ok: false; error: string };
@@ -10,7 +11,7 @@ export async function copyTextToClipboard(text: string): Promise<ClipboardCopyRe
       await navigator.clipboard.writeText(text);
       return { ok: true, method: 'clipboard' };
     } catch (error) {
-      clipboardError = error instanceof Error ? error.message : String(error);
+      clipboardError = errorMessage(error);
     }
   }
 

@@ -1,27 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { createSnapshotSelectorCache, stringArrayEqual } from './select-snapshot';
-import { isPiSessionLive, piLiveSessionIdsKey, piLiveStatusSignature } from './pi-session-live';
-import type { PiReducerSessionState } from '@/lib/pi/event-reducer';
-import { createReducerPartMap } from '@/lib/pi/event-reducer';
-
-const session = (overrides: Partial<PiReducerSessionState> & Pick<PiReducerSessionState, 'sessionId'>): PiReducerSessionState => ({
-  directory: '/work',
-  lastSequence: 1,
-  lifecycle: 'idle',
-  messages: new Map(),
-  partOrder: new Map(),
-  parts: createReducerPartMap(),
-  toolsByCallId: new Map(),
-  streamingMessages: new Set(),
-      extensionStatuses: new Map(),
-      extensionWidgets: new Map(),
-      extensionDialogs: [],
-      extensionNotices: [],
-      extensionErrors: [],
-  queue: { steering: 0, followUp: 0 },
-  ...overrides,
-});
+import { createSnapshotSelectorCache } from './select-snapshot';
 
 describe('createSnapshotSelectorCache', () => {
   test('keeps the previous selection when the store snapshot identity is unchanged, even if the selector allocates', () => {
@@ -70,36 +49,5 @@ describe('createSnapshotSelectorCache', () => {
     const getSelection = createSnapshotSelectorCache<{ n: number }, number>();
     expect(getSelection({ n: 1 }, (snapshot) => snapshot.n, '/repo' as never)).toBe(1);
     expect(getSelection({ n: 1 }, (snapshot) => snapshot.n, undefined)).toBe(1);
-  });
-});
-
-describe('stringArrayEqual', () => {
-  test('treats equal contents as equal without requiring the same array', () => {
-    expect(stringArrayEqual(['a', 'b'], ['a', 'b'])).toBe(true);
-    expect(stringArrayEqual(['a'], ['b'])).toBe(false);
-  });
-});
-
-describe('pi live session signatures', () => {
-  test('ignore idle sessions and stay stable across equivalent maps', () => {
-    const idle = session({ sessionId: 'idle' });
-    const busy = session({ sessionId: 'busy', lifecycle: 'busy' });
-    const bySession = new Map<string, PiReducerSessionState>([
-      ['idle', idle],
-      ['busy', busy],
-    ]);
-    expect(isPiSessionLive(idle)).toBe(false);
-    expect(isPiSessionLive(busy)).toBe(true);
-    expect(piLiveStatusSignature(bySession)).toBe('busy:busy');
-    expect(piLiveSessionIdsKey(bySession)).toBe('busy');
-  });
-
-  test('include retry sessions as live and ignore idle leftover streaming flags', () => {
-    const streaming = session({ sessionId: 's1', streamingMessages: new Set(['m1']) });
-    expect(isPiSessionLive(streaming)).toBe(false);
-    expect(piLiveStatusSignature(new Map([['s1', streaming]]))).toBe('');
-    const retrying = session({ sessionId: 's2', lifecycle: 'retry' });
-    expect(isPiSessionLive(retrying)).toBe(true);
-    expect(piLiveStatusSignature(new Map([['s2', retrying]]))).toBe('s2:retry');
   });
 });

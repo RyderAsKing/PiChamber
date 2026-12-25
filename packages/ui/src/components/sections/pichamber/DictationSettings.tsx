@@ -9,7 +9,7 @@ import {
   SettingsStackedField,
   SETTINGS_CONTROL_CLUSTER_CLASS,
   SETTINGS_ICON_BUTTON_CLASS,
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
 } from '@/components/sections/shared/SettingsSection';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,7 @@ import { reportSettingsSaveState } from '@/lib/persistence';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { fetchSttStatus, type SttModelStatus, type SttStatus, type SttConfigState as SttConfig } from '@/lib/dictation/stt-status';
 import { cn } from '@/lib/utils';
+import { errorMessage } from '@/lib/errorMessage';
 
 const REMOTE_ID = 'openai-compatible';
 const megabytes = (bytes: number): string => `${Math.round(bytes / 1024 / 1024)} MB`;
@@ -184,7 +185,7 @@ export function DictationSettings() {
         : await runtimeFetch(`${path}/${action}`, { method: 'POST' });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Model action failed');
       await refresh({ fresh: true });
-    } catch (error) { setLoadError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setLoadError(errorMessage(error)); }
     finally { setBusyModel(null); }
   };
 
@@ -196,7 +197,7 @@ export function DictationSettings() {
         providerConfigId: REMOTE_ID,
       });
       setRemoteApiKey('');
-    } catch (error) { setLoadError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setLoadError(errorMessage(error)); }
     finally { setSavingRemote(false); }
   };
 
@@ -212,12 +213,11 @@ export function DictationSettings() {
           checked={status.config.enabled}
           onChange={(enabled) => void update({ enabled }).catch((error) => setLoadError(error.message))}
           label="Enable dictation"
-          ariaLabel="Enable dictation"
           info="Audio streams to the active PiChamber server. PiChamber inserts text only after you choose Done and never sends it automatically."
         />
         <SettingsFieldRow label="Transcription provider" settingsItem="dictation.provider">
           <Select value={status.config.providerConfigId} onValueChange={(providerConfigId) => void update({ providerConfigId }).catch((error) => setLoadError(error.message))}>
-            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label="Transcription provider">
+            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label="Transcription provider">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

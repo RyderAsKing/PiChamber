@@ -1,192 +1,96 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { getFilesystemHome, getFilesystemHomeState, listLocalDirectory, resetFilesystemHomeCache } from "./fsApi"
-import { getProjectActionsState, getProjectDraftStarters } from "./pichamberConfig"
-import { resolveFreshFilesystemHome } from "@/components/session/directoryExplorerTypes"
+import { deferred, setGlobal, settle } from '@/test-kit/page';
+import { pass } from '@/test-kit/clock';
+import { beforeEach, expect, test } from 'bun:test';
+import { getFilesystemHome, getFilesystemHomeState, pickLocalDirectory, resetFilesystemCaches, searchFiles } from './fsApi';
+import { switchRuntimeEndpoint } from './runtime-switch';
 
-// Self-contained: real fsApi/pichamberConfig modules with only the network
-// stubbed (globalThis.fetch), mirroring lib/pi/client.test.ts. No mock.module
-// usage, so this file is safe under `bun test --isolate`.
+let asked: string[];
+let answer: () => Response | Promise<Response>;
+const homeIs = (home: string | null, pichamberDataDir?: string) => { answer = () => Response.json({ home, pichamberDataDir }); };
+const breaks = () => { answer = () => new Response(null, { status: 500 }); };
 
-const originalFetch = globalThis.fetch
-const originalWindow = (globalThis as { window?: unknown }).window
+beforeEach(() => {
+  resetFilesystemCaches();
+  asked = [];
+  homeIs('/home/me', '/data');
+  setGlobal('fetch', async (url: string) => {
+    asked.push(decodeURIComponent(String(url)));
+    return answer();
+  });
+});
 
-let homeCalls = 0
-let readCalls = 0
-let listResponder: () => Response = () => jsonResponse({ entries: [] })
-let homeResponder: () => Response = () =>
-  jsonResponse({ home: "/home/tester", pichamberDataDir: "/home/tester/.config/pichamber" })
+test('startup asks for the home once, with the data folder in the same answer', async () => {
+  expect(await Promise.all([getFilesystemHome(), getFilesystemHome()])).toEqual(['/home/me', '/home/me']);
+  expect(await getFilesystemHomeState()).toEqual({ home: '/home/me', pichamberDataDir: '/data' });
+  expect(asked).toHaveLength(1);
+});
 
-const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-    ...init,
-  })
+test('no answer, or one without a home, is asked for again', async () => {
+  breaks();
+  expect(await getFilesystemHome()).toBeNull();
+  homeIs(null);
+  expect(await getFilesystemHome()).toBeNull();
+  homeIs('/home/me');
+  expect(await getFilesystemHome()).toBe('/home/me');
+  expect(asked).toHaveLength(3);
+});
 
-const installFetchMock = (): void => {
-  homeCalls = 0
-  readCalls = 0
-  globalThis.fetch = mock(async (url: string) => {
-    const parsed = new URL(String(url), "http://localhost")
-    if (parsed.pathname === "/api/fs/home") {
-      homeCalls += 1
-      return homeResponder()
-    }
-    if (parsed.pathname === "/api/fs/read") {
-      readCalls += 1
-      return new Response(null, { status: 404 })
-    }
-    if (parsed.pathname === "/api/fs/list") {
-      return listResponder()
-    }
-    return new Response(null, { status: 500 })
-  }) as unknown as typeof fetch
-}
+test('a fresh read leaves the shared answer alone', async () => {
+  await getFilesystemHome();
+  homeIs('/home/other');
+  expect(await getFilesystemHome({ fresh: true })).toBe('/home/other');
+  breaks();
+  expect(await getFilesystemHome({ fresh: true })).toBeNull();
+  expect(await getFilesystemHome()).toBe('/home/me');
+});
 
-const setFakeRuntime = (apiBaseUrl: string): void => {
-  (globalThis as Record<string, unknown>).window = {
-    __PICHAMBER_API_BASE_URL__: apiBaseUrl,
-    location: { protocol: "https:", origin: apiBaseUrl, href: `${apiBaseUrl}/` },
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  }
-}
+test('each server has its own home and searches, forgotten on the way out', async () => {
+  await getFilesystemHome();
+  switchRuntimeEndpoint({ apiBaseUrl: 'https://other.example', clientToken: null });
+  homeIs('/home/other');
+  expect(await getFilesystemHome()).toBe('/home/other');
+  resetFilesystemCaches();
+  homeIs('/home/new');
+  expect(await getFilesystemHome()).toBe('/home/new');
+});
 
-const restoreWindow = (): void => {
-  if (originalWindow === undefined) {
-    delete (globalThis as Record<string, unknown>).window
-  } else {
-    (globalThis as Record<string, unknown>).window = originalWindow
-  }
-}
+const search = (text: string, directory = '/repo') =>
+  searchFiles(text, { directory, limit: 10, includeHidden: false, respectGitignore: true, type: 'file' });
+const finds = (name: string) => { answer = () => Response.json({ files: [{ name, path: `/repo/${name}`, relativePath: name }] }); };
 
-describe("getFilesystemHome boot dedup", () => {
-  beforeEach(() => {
-    resetFilesystemHomeCache()
-    homeResponder = () =>
-      jsonResponse({ home: "/home/tester", pichamberDataDir: "/home/tester/.config/pichamber" })
-    installFetchMock()
-  })
+test('the same search is asked once in half a minute, a failed one again at once', async () => {
+  breaks();
+  await expect(search('a')).rejects.toThrow('File search failed');
+  finds('a.ts');
+  expect((await search('a')).map(({ name }) => name)).toEqual(['a.ts']);
+  finds('b.ts');
+  expect((await search(' a '))[0].name).toBe('a.ts');
+  expect((await search('a', '/elsewhere'))[0].name).toBe('b.ts');
+  await pass(31_000);
+  expect((await search('a'))[0].name).toBe('b.ts');
+  expect(asked).toHaveLength(4);
+  expect(asked[1]).toContain('directory=/repo&limit=10&includeHidden=false&respectGitignore=true&type=file&query=a');
+});
 
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-    restoreWindow()
-    resetFilesystemHomeCache()
-  })
+test('a search from before the caches were cleared does not come back', async () => {
+  const slow = deferred<Response>();
+  answer = () => slow.promise;
+  const before = search('a');
+  resetFilesystemCaches();
+  finds('new.ts');
+  await search('a');
+  await settle(() => slow.resolve(new Response(null, { status: 500 })));
+  await expect(before).rejects.toThrow();
+  expect((await search('a'))[0].name).toBe('new.ts');
+  expect(asked).toHaveLength(2);
+});
 
-  test("concurrent calls share one request", async () => {
-    const results = await Promise.all([getFilesystemHome(), getFilesystemHome(), getFilesystemHome()])
-    expect(results).toEqual(["/home/tester", "/home/tester", "/home/tester"])
-    expect(homeCalls).toBe(1)
-  })
-
-  test("sequential calls within the runtime reuse the settled memo", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(1)
-  })
-
-  test("failure never populates the memo", async () => {
-    homeResponder = () => new Response(null, { status: 500 })
-    expect(await getFilesystemHome()).toBeNull()
-    homeResponder = () => jsonResponse({ home: "/home/tester" })
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(2)
-  })
-
-  test("null home never populates the memo", async () => {
-    homeResponder = () => jsonResponse({})
-    expect(await getFilesystemHome()).toBeNull()
-    homeResponder = () => jsonResponse({ home: "/home/tester" })
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(2)
-  })
-
-  test("fresh bypasses the memo without poisoning it", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    homeResponder = () => jsonResponse({ home: "/home/elsewhere" })
-    expect(await getFilesystemHome({ fresh: true })).toBe("/home/elsewhere")
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(2)
-  })
-
-  test("fresh failure leaves the settled memo intact", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    homeResponder = () => new Response(null, { status: 500 })
-    expect(await getFilesystemHome({ fresh: true })).toBeNull()
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(2)
-  })
-
-  test("reset clears the memo for a runtime switch", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    resetFilesystemHomeCache()
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(2)
-  })
-
-  test("a runtime switch misses the previous runtime's memo", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    setFakeRuntime("https://other-runtime.example")
-    homeResponder = () => jsonResponse({ home: "/home/other" })
-    expect(await getFilesystemHome()).toBe("/home/other")
-    expect(homeCalls).toBe(2)
-  })
-
-  test("project config readers reuse the directory store's home request", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    const project = { id: "proj", path: "/work/proj" }
-    expect(await getProjectDraftStarters(project)).toEqual([])
-    expect(await getProjectActionsState(project)).toEqual({ actions: [], primaryActionId: null })
-    expect(homeCalls).toBe(1)
-    // One user-config probe plus one legacy-config probe per reader.
-    expect(readCalls).toBe(4)
-  })
-
-  test("the shared state carries pichamberDataDir for project config paths", async () => {
-    const state = await getFilesystemHomeState()
-    expect(state).toEqual({
-      home: "/home/tester",
-      pichamberDataDir: "/home/tester/.config/pichamber",
-    })
-    expect(homeCalls).toBe(1)
-  })
-
-  test("the explicit fresh resolver always hits the network", async () => {
-    expect(await getFilesystemHome()).toBe("/home/tester")
-    expect(await resolveFreshFilesystemHome()).toBe("/home/tester")
-    expect(await resolveFreshFilesystemHome()).toBe("/home/tester")
-    expect(homeCalls).toBe(3)
-  })
-})
-
-describe("listLocalDirectory error handling", () => {
-  beforeEach(() => {
-    listResponder = () => jsonResponse({ entries: [] })
-    installFetchMock()
-  })
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch
-    restoreWindow()
-  })
-
-  test("returns an empty array on HTTP failure by default and throws FilesystemError when throwOnError is set", async () => {
-    listResponder = () => jsonResponse({ error: "Directory not found", reason: "not-found" }, { status: 404 })
-    expect(await listLocalDirectory("/missing")).toEqual([])
-    const missingErr = await listLocalDirectory("/missing", { throwOnError: true }).catch((error) => error)
-    expect(missingErr).toMatchObject({
-      name: "FilesystemError",
-      reason: "not-found",
-      status: 404,
-    })
-
-    listResponder = () => jsonResponse({ error: "Access denied", reason: "os-permission" }, { status: 403 })
-    const deniedErr = await listLocalDirectory("/denied", { throwOnError: true }).catch((error) => error)
-    expect(deniedErr).toMatchObject({
-      name: "FilesystemError",
-      reason: "os-permission",
-      status: 403,
-    })
-  })
-})
+test.each([
+  ['a folder', { path: ' /srv/app ' }, 200, '/srv/app'],
+  ['nothing', { cancelled: true }, 200, null],
+  ['no dialog there', { error: 'No screen' }, 501, 'No screen'],
+  ['an empty answer', {}, 200, 'Failed to select directory.'],
+])('the server’s folder dialog: %s', async (_, body, status, result) => {
+  answer = () => Response.json(body, { status });
+  expect(await pickLocalDirectory('/srv').catch((error: Error) => error.message)).toBe(result);
+});

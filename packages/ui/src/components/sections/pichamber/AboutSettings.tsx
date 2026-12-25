@@ -6,7 +6,7 @@ import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
 import { runtimeFetch } from '@/lib/runtime-fetch';
-import { isDesktopLocalOriginActive, isElectronShell } from '@/lib/desktop';
+import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
 import { isCapacitorApp } from '@/lib/platform';
 import type { UpdateInfo } from '@/lib/desktop';
 import { InstanceServiceUrls } from './InstanceServiceUrls';
@@ -52,7 +52,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     downloadUpdate: s.downloadUpdate,
     restartToUpdate: s.restartToUpdate,
   })));
-  const isRemoteDesktop = isElectronShell() && !isDesktopLocalOriginActive();
+  const isRemoteDesktop = isDesktopShell() && !isDesktopLocalOriginActive();
   // The native app is its own bundle, connected to a separately versioned
   // server. Hosted mobile is served by that server, so it has one version.
   const isNativeMobile = React.useMemo(() => isCapacitorApp(), []);

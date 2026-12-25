@@ -2,17 +2,18 @@ import React from 'react';
 import { cn } from '@/lib/utils';
 import { ShimmerGlint } from '@/components/chat/ShimmerGlint';
 
-const MAX_BUSY_DURATION_MS = 5 * 60 * 1000; // 5 minutes cap
+const MAX_BUSY_MS = 5 * 60 * 1000;
 
 interface MinDurationShineTextProps {
     active: boolean;
     minDurationMs?: number;
     className?: string;
-    children: React.ReactNode;
+    children: string;
     style?: React.CSSProperties;
     title?: string;
 }
 
+/** A row's title, which shimmers while its work runs: long enough to be seen, and five minutes at most. */
 export const MinDurationShineText: React.FC<MinDurationShineTextProps> = ({
     active,
     minDurationMs = 300,
@@ -21,96 +22,28 @@ export const MinDurationShineText: React.FC<MinDurationShineTextProps> = ({
     style,
     title,
 }) => {
-    const busyStartRef = React.useRef<number | null>(active ? Date.now() : null);
     const [isBusy, setIsBusy] = React.useState(active);
-    const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    if (active && busyStartRef.current === null) {
-        busyStartRef.current = Date.now();
-    }
+    const startedAt = React.useRef(0);
 
     React.useEffect(() => {
         if (active) {
-            if (timerRef.current !== null) {
-                clearTimeout(timerRef.current);
-                timerRef.current = null;
-            }
-            if (busyStartRef.current === null) {
-                busyStartRef.current = Date.now();
-            }
-
-            const elapsed = Date.now() - busyStartRef.current;
-            if (elapsed >= MAX_BUSY_DURATION_MS) {
-                setIsBusy(false);
-                busyStartRef.current = null;
-                return;
-            }
-
+            startedAt.current = Date.now();
             setIsBusy(true);
-            return;
         }
-
-        if (!isBusy) {
-            busyStartRef.current = null;
-            return;
-        }
-
-        const startedAt = busyStartRef.current ?? Date.now();
-        const elapsed = Date.now() - startedAt;
-
-        if (elapsed >= MAX_BUSY_DURATION_MS) {
-            setIsBusy(false);
-            busyStartRef.current = null;
-            return;
-        }
-
-        const remaining = Math.max(0, minDurationMs - elapsed);
-
-        timerRef.current = setTimeout(() => {
-            setIsBusy(false);
-            busyStartRef.current = null;
-            timerRef.current = null;
-        }, remaining);
-
-        return () => {
-            if (timerRef.current !== null) {
-                clearTimeout(timerRef.current);
-                timerRef.current = null;
-            }
-        };
-    }, [active, minDurationMs, isBusy]);
-
-    // While busy the shimmer class owns the base text color and
-    // `ShimmerGlint` sweeps the highlight (same as the AgentThinkingLoader
-    // label). The caller's inline title color is dropped so the shimmer base
-    // and the reduced-motion static fallback apply.
-    // Settled rows keep their inline dimmed color untouched.
-    const busyStyle = React.useMemo(() => {
-        if (!isBusy) {
-            return style;
-        }
-        if (!style) {
-            return undefined;
-        }
-        const rest = { ...style };
-        delete rest.color;
-        return rest;
-    }, [isBusy, style]);
+        const wait = active ? MAX_BUSY_MS : startedAt.current + minDurationMs - Date.now();
+        const timer = setTimeout(() => setIsBusy(false), Math.max(0, wait));
+        return () => clearTimeout(timer);
+    }, [active, minDurationMs]);
 
     return (
         <span
-            // Running verbs shimmer exactly like the agent working label
-            // (`oc-shimmer-verb`). Applied in render so the first paint
-            // already carries it (no flash-visible frame); the busy cap
-            // above bounds the infinite sweep like the single status line.
             className={cn('transition-opacity duration-200', isBusy && 'oc-shimmer-verb', className)}
-            style={busyStyle}
+            // The shimmer sets the text colour, and a static one for reduced motion.
+            style={isBusy ? { ...style, color: undefined } : style}
             title={title}
         >
             {children}
-            {/* The highlight copy is drawn from a string; non-text children
-                keep the static dimmed base. */}
-            {isBusy && typeof children === 'string' ? <ShimmerGlint text={children} /> : null}
+            {isBusy ? <ShimmerGlint text={children} /> : null}
         </span>
     );
 };

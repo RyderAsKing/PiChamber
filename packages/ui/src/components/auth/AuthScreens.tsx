@@ -28,7 +28,7 @@ const resolveServerLabel = (): string => {
   return '';
 };
 
-export const AuthShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const AuthShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const titlebarDragStyle = React.useMemo<React.CSSProperties>(() => {
     return {
       height: 'var(--oc-wco-titlebar-height, 0px)',
@@ -83,7 +83,7 @@ export const LoadingScreen: React.FC = () => (
   </div>
 );
 
-export interface ErrorScreenProps {
+interface ErrorScreenProps {
   onRetry: () => void;
   errorType?: 'network' | 'rate-limit';
   retryAfter?: number;
@@ -121,7 +121,7 @@ export const ErrorScreen: React.FC<ErrorScreenProps> = ({ onRetry, errorType = '
   );
 };
 
-export interface AuthLockCardProps {
+interface AuthLockCardProps {
   isTunnelLocked: boolean;
   password: string;
   setPassword: (password: string) => void;

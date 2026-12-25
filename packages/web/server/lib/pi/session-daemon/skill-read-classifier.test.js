@@ -1,41 +1,17 @@
-import { describe, expect, it } from 'vitest';
-import { join } from 'node:path';
+import { expect, it } from 'vitest';
 
 import { createSkillReadClassifier } from './skill-read-classifier.js';
 
-describe('skill read classifier', () => {
-  it('matches absolute and cwd-relative reads using Pi skill names', () => {
-    const cwd = join('/workspace', 'project');
-    const skillPath = join(cwd, '.agents', 'skills', 'directory-name', 'SKILL.md');
-    const classify = createSkillReadClassifier({
-      cwd,
-      skills: [{ name: 'frontmatter-name', filePath: skillPath }],
-      platform: 'linux',
-    });
+const linux = createSkillReadClassifier({ cwd: '/work', platform: 'linux', skills: [{ name: 'review', filePath: '/work/skills/folder-name/SKILL.md' }] });
+const windows = createSkillReadClassifier({ cwd: 'C:\\Work', platform: 'win32', skills: [{ name: 'review', filePath: 'C:\\Work\\skills\\review\\SKILL.md' }] });
 
-    expect(classify('read', { path: skillPath })).toEqual({ name: 'frontmatter-name' });
-    expect(classify('read', { path: join('.agents', 'skills', 'directory-name', 'SKILL.md') })).toEqual({ name: 'frontmatter-name' });
-  });
-
-  it('does not infer skills from filenames or classify other tools', () => {
-    const cwd = join('/workspace', 'project');
-    const classify = createSkillReadClassifier({
-      cwd,
-      skills: [{ name: 'known', filePath: join(cwd, '.agents', 'skills', 'known', 'SKILL.md') }],
-      platform: 'linux',
-    });
-
-    expect(classify('read', { path: join(cwd, 'notes', 'SKILL.md') })).toBeUndefined();
-    expect(classify('write', { path: join(cwd, '.agents', 'skills', 'known', 'SKILL.md') })).toBeUndefined();
-  });
-
-  it('normalizes Windows path casing', () => {
-    const classify = createSkillReadClassifier({
-      cwd: 'C:\\Workspace',
-      skills: [{ name: 'review', filePath: 'C:\\Workspace\\skills\\review\\SKILL.md' }],
-      platform: 'win32',
-    });
-
-    expect(classify('READ', { file_path: 'c:\\workspace\\SKILLS\\review\\skill.md' })).toEqual({ name: 'review' });
-  });
+it.each([
+  ['the skill\'s file', linux, 'read', { path: '/work/skills/folder-name/SKILL.md' }, 'review'],
+  ['a path from the working folder', linux, 'read', { path: 'skills/folder-name/SKILL.md' }, 'review'],
+  ['other letter case on Windows', windows, 'READ', { file_path: 'c:\\work\\SKILLS\\review\\skill.md' }, 'review'],
+  ['a SKILL.md Pi did not load', linux, 'read', { path: '/work/notes/SKILL.md' }, undefined],
+  ['another tool', linux, 'write', { path: '/work/skills/folder-name/SKILL.md' }, undefined],
+  ['no path', linux, 'read', {}, undefined],
+])('names the skill a read loads: %s', (_case, classify, tool, args, name) => {
+  expect(classify(tool, args)?.name).toBe(name);
 });

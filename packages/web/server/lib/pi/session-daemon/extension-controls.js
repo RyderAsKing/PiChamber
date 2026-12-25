@@ -18,19 +18,21 @@
 // entries; an item can be `disabled`). A menu has no value: picking an item
 // runs its command, like an action.
 
-// Command names and arguments follow the rule every extension surface shares.
+import { ICON_PATTERN, PANEL_ID_PATTERN as ID_PATTERN, cleanLine } from '../extension-blocks.js';
 import { parseExtensionCommandText } from '../extension-commands.js';
 
-const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
-const ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const KINDS = new Set(['toggle', 'cycle', 'action', 'menu']);
 export const MAX_CONTROLS_PER_SESSION = 16;
 const MAX_OPTIONS = 12;
 const MAX_MENU_ITEMS = 12;
 
-const cleanText = (value, max) => (typeof value === 'string'
-  ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
-  : '');
+/** The same label, description and id rules for a control and a menu item. */
+const parseEntry = (raw) => {
+  const label = cleanLine(raw?.label, 40);
+  if (typeof raw?.id !== 'string' || !ID_PATTERN.test(raw.id) || !label) return null;
+  const description = cleanLine(raw.description, 200);
+  return { id: raw.id, label, ...(description ? { description } : {}) };
+};
 
 /**
  * A menu's entries: items (`id`, `label`, `command`, optional `description`
@@ -40,24 +42,21 @@ const cleanText = (value, max) => (typeof value === 'string'
  */
 const parseMenuItems = (raw) => {
   if (!Array.isArray(raw)) return null;
-  const items = [];
-  let count = 0;
+  const entries = [];
+  const ids = new Set();
   for (const entry of raw) {
     if (entry?.separator === true) {
-      if (items.length > 0 && !items[items.length - 1].separator) items.push({ separator: true });
+      if (entries.length > 0 && !entries.at(-1).separator) entries.push({ separator: true });
       continue;
     }
-    const id = typeof entry?.id === 'string' && ID_PATTERN.test(entry.id) ? entry.id : null;
-    const label = cleanText(entry?.label, 40);
+    const item = parseEntry(entry);
     const command = parseExtensionCommandText(entry?.command);
-    if (!id || !label || !command || items.some((item) => item.id === id)) return null;
-    count += 1;
-    if (count > MAX_MENU_ITEMS) return null;
-    const description = cleanText(entry.description, 200);
-    items.push({ id, label, command, ...(description ? { description } : {}), ...(entry.disabled === true ? { disabled: true } : {}) });
+    if (!item || !command || ids.has(item.id) || ids.size === MAX_MENU_ITEMS) return null;
+    ids.add(item.id);
+    entries.push({ ...item, command, ...(entry.disabled === true ? { disabled: true } : {}) });
   }
-  if (items.length > 0 && items[items.length - 1].separator) items.pop();
-  return count > 0 ? items : null;
+  if (entries.at(-1)?.separator) entries.pop();
+  return entries.length > 0 ? entries : null;
 };
 
 /**
@@ -66,33 +65,27 @@ const parseMenuItems = (raw) => {
  * ignored, like a malformed status).
  */
 export const parseComposerControl = (raw) => {
-  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !ID_PATTERN.test(raw.id)) return null;
-  const id = raw.id;
-  if (raw.remove === true) return { id, remove: true };
-  if (!KINDS.has(raw.kind)) return null;
-  const label = cleanText(raw.label, 40);
-  if (!label) return null;
-  const description = cleanText(raw.description, 200);
+  if (typeof raw?.id !== 'string' || !ID_PATTERN.test(raw.id)) return null;
+  if (raw.remove === true) return { id: raw.id, remove: true };
+  const entry = parseEntry(raw);
+  if (!entry || !KINDS.has(raw.kind)) return null;
   const common = {
-    id,
+    ...entry,
     kind: raw.kind,
-    label,
-    ...(description ? { description } : {}),
     ...(typeof raw.icon === 'string' && ICON_PATTERN.test(raw.icon) ? { icon: raw.icon } : {}),
   };
   if (raw.kind === 'cycle') {
     if (!Array.isArray(raw.options)) return null;
     const options = [];
     for (const option of raw.options.slice(0, MAX_OPTIONS)) {
-      const value = cleanText(option?.value, 40);
-      const optionLabel = cleanText(option?.label, 40) || value;
+      const value = cleanLine(option?.value, 40);
       const command = parseExtensionCommandText(option?.command);
       if (!value || !command || options.some((existing) => existing.value === value)) return null;
-      options.push({ value, label: optionLabel, command });
+      options.push({ value, label: cleanLine(option.label, 40) || value, command });
     }
     if (options.length < 2) return null;
-    const value = typeof raw.value === 'string' && options.some((option) => option.value === raw.value) ? raw.value : undefined;
-    return { ...common, options, ...(value !== undefined ? { value } : {}) };
+    const isKnown = options.some(({ value }) => value === raw.value);
+    return { ...common, options, ...(isKnown ? { value: raw.value } : {}) };
   }
   if (raw.kind === 'menu') {
     const items = parseMenuItems(raw.items);
@@ -112,9 +105,8 @@ export const createComposerControls = ({ publish }) => {
   const bySession = new Map();
 
   const set = (sessionId, raw) => {
-    if (typeof sessionId !== 'string' || sessionId.length === 0) return false;
     const control = parseComposerControl(raw);
-    if (!control) return false;
+    if (!sessionId || !control) return false;
     const controls = bySession.get(sessionId) ?? new Map();
     if (control.remove) {
       if (!controls.delete(control.id)) return false;
@@ -140,7 +132,7 @@ export const createComposerControls = ({ publish }) => {
 
   const snapshot = (sessionId) => {
     const controls = bySession.get(sessionId);
-    return controls?.size ? [...controls.values()] : undefined;
+    return controls && [...controls.values()];
   };
 
   /**
@@ -168,7 +160,5 @@ export const createComposerControls = ({ publish }) => {
     return { control, command: value === control.value ? null : option.command };
   };
 
-  const sessionIds = () => [...bySession.keys()];
-
-  return { set, clear, snapshot, resolve, sessionIds };
+  return { set, clear, snapshot, resolve, sessionIds: () => [...bySession.keys()] };
 };

@@ -1,13 +1,33 @@
-import type { AgentMentionInfo } from '../types';
-import { buildAgentHref, buildSkillHref } from '@/lib/messages/inlineMessageLinks';
+import { buildSkillHref } from '@/lib/messages/inlineMessageLinks';
 
 // Native Pi skill invocations only: `/skill:name`. Bare `/name` is never a
 // skill (it may be a prompt template or extension command), so it must not
 // link to skill settings. Names allow dashes and underscores; matching stays
 // case-sensitive against the authoritative registry via the caller-provided set.
-export const SKILL_TOKEN_PATTERN = /(^|\s)\/skill:([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+const SKILL_TOKEN_PATTERN = /(^|\s)\/skill:([A-Za-z0-9][A-Za-z0-9_-]*)/g;
 
 const FENCED_CODE_SEGMENT_PATTERN = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g;
+
+// Code shows what was typed: Markdown escapes it, so escaping it here as well would show the entities.
+const CODE_PATTERN = new RegExp([
+    // A fence, or one left open to the end.
+    /```[\s\S]*?```|~~~[\s\S]*?~~~/,
+    /(?:^|\n) {0,3}(?:```(?![\s\S]*```)|~~~(?![\s\S]*~~~))[\s\S]*$/,
+    // Lines indented after an empty one.
+    /(?:^|\n[ \t]*\n)(?: {4}|\t)[^\n]*(?:\n(?: {4}|\t)[^\n]*)*/,
+    // Backticks within one paragraph.
+    /(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?[^`]\1(?!`)/,
+].map(({ source }) => source).join('|'), 'g');
+
+const mapText = (markdown: string, mapSegment: (segment: string) => string): string => {
+    let mapped = '';
+    let end = 0;
+    for (const code of markdown.matchAll(CODE_PATTERN)) {
+        mapped += mapSegment(markdown.slice(end, code.index)) + code[0];
+        end = code.index + code[0].length;
+    }
+    return mapped + mapSegment(markdown.slice(end));
+};
 
 const escapeHtml = (text: string): string => {
     return text
@@ -34,25 +54,17 @@ const applyHardLineBreaks = (markdown: string): string => {
 
 export const prepareUserMarkdownContent = ({
     textContent,
-    agentMention,
     skillNames,
 }: {
     textContent: string;
-    agentMention?: AgentMentionInfo;
     skillNames: ReadonlySet<string>;
 }): string => {
-    let content = mapNonFencedSegments(textContent, escapeHtml);
-
-    // Insert agent mention links with an internal href so markdown renders them as mentions, not external links.
-    if (agentMention?.token && content.includes(agentMention.token)) {
-        const mentionMarkdown = `[${agentMention.token}](${buildAgentHref(agentMention.name)})`;
-        content = content.replace(agentMention.token, mentionMarkdown);
-    }
-
-    content = content.replace(SKILL_TOKEN_PATTERN, (match, prefix: string, skillName: string) => {
-        if (!skillNames.has(skillName)) return match;
-        return `${prefix}[/skill:${skillName}](${buildSkillHref(skillName)})`;
-    });
+    const content = mapText(textContent, (text) => (
+        escapeHtml(text).replace(SKILL_TOKEN_PATTERN, (match, prefix: string, skillName: string) => {
+            if (!skillNames.has(skillName)) return match;
+            return `${prefix}[/skill:${skillName}](${buildSkillHref(skillName)})`;
+        })
+    ));
 
     // Preserve user newlines (markdown soft breaks would otherwise collapse to spaces)
     return applyHardLineBreaks(content);

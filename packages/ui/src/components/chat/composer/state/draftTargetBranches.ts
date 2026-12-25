@@ -6,7 +6,6 @@ export const shouldRefreshDraftBranchesOnDraftEntry = (input: {
     directory: string | null;
     gitAvailable: boolean;
     isGitRepository: boolean;
-    hasCachedBranches: boolean;
 }): boolean => input.enabled
     && input.draftOpen
     && Boolean(input.directory)

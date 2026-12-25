@@ -32,16 +32,13 @@ let runtimeKey = "runtime-1";
 
 mock.module("@/lib/pi/client", () => ({
   piClient: {
-    listResources: (dirOrScope?: unknown) => {
-      const dir = typeof dirOrScope === "string" ? dirOrScope : undefined;
-      return resourcesImpl(dir);
-    },
+    listResources: (scope?: { directory?: string }) => resourcesImpl(scope?.directory),
     createPromptTemplate: (...args: unknown[]) => createImpl(...args),
     updatePromptTemplate: (...args: unknown[]) => updateImpl(...args),
     deletePromptTemplate: (...args: unknown[]) => deleteImpl(...args),
   },
 }));
-mock.module("@/lib/runtime-switch", () => ({
+mock.module("@/lib/runtime-switch", () => ({ subscribeRuntimeEndpointChanged: () => () => {},
   getRuntimeKey: () => runtimeKey,
 }));
 

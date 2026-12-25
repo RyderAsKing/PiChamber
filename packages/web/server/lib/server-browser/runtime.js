@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 
-import { WebSocketServer } from 'ws';
-
+import { serveAuthenticatedWebSocket } from '../security/authenticated-websocket.js';
 import { createDevServerFinder } from './dev-servers.js';
 import { createFramePolicyChecker } from './frame-policy.js';
 import { createServerBrowser, isValidTabKey } from './server-browser.js';
@@ -9,20 +8,11 @@ import { MAX_CHOOSER_BYTES } from './uploads.js';
 
 const SERVER_BROWSER_WS_PATH = '/api/server-browser/ws';
 const MAX_CLIENT_MESSAGE_BYTES = 2 * 1024 * 1024;
-const HEARTBEAT_MS = 30_000;
 // A viewer whose socket holds this much unsent data is too slow to keep up:
 // it is disconnected and reconnects to a fresh stream.
 const MAX_SOCKET_BUFFER_BYTES = 8 * 1024 * 1024;
 // Close codes viewers act on.
 const CLOSE_CODES = { closed: 4000, 'browser-exited': 4001, 'browser-restarting': 4002, unavailable: 4003, 'bad-request': 4004, 'page-closed': 4005 };
-
-const parsePath = (url) => {
-  try {
-    return new URL(url || '', 'http://localhost');
-  } catch {
-    return null;
-  }
-};
 
 const parseMessage = (raw) => {
   try {
@@ -30,6 +20,17 @@ const parseMessage = (raw) => {
     return message && typeof message === 'object' ? message : null;
   } catch {
     return null;
+  }
+};
+
+const queryText = (value) => (typeof value === 'string' ? value : '');
+
+/** A route whose failure is answered with what went wrong, or `fallback`. */
+const answering = (fallback, handle) => async (req, res) => {
+  try {
+    await handle(req, res);
+  } catch (error) {
+    if (!res.headersSent) res.status(error?.code === 'TOO_LARGE' ? 413 : 500).json({ error: error?.message || fallback });
   }
 };
 
@@ -46,10 +47,8 @@ export const createServerBrowserRuntime = ({
   express,
   dataDir,
   uiAuthController,
-  isRequestOriginAllowed,
-  isCrossSiteRequest,
-  rejectWebSocketUpgrade,
-  liveRevocation = null,
+  security,
+  liveRevocation,
   browser = createServerBrowser({ dataDir }),
   devServers = createDevServerFinder(),
   framePolicy = createFramePolicyChecker(),
@@ -58,42 +57,27 @@ export const createServerBrowserRuntime = ({
     res.json(browser.status());
   });
 
-  app.get('/api/server-browser/dev-servers', async (req, res) => {
-    const directory = typeof req.query?.directory === 'string' && req.query.directory ? req.query.directory : null;
-    try {
-      res.setHeader('Cache-Control', 'no-store');
-      // PiChamber's own port is not a dev server.
-      res.json(await devServers.find({ directory, excludePorts: [req.socket?.localPort].filter(Boolean) }));
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to find dev servers' });
-    }
-  });
+  app.get('/api/server-browser/dev-servers', answering('Failed to find dev servers', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    // PiChamber's own port is not a dev server.
+    res.json(await devServers.find({ directory: queryText(req.query.directory), excludePorts: [req.socket.localPort] }));
+  }));
 
   // Whether a public page refuses to be shown in an iframe on `origin` (the
   // "This device" browser). Answers `refused`, `allowed`, or `unknown`.
   app.get('/api/server-browser/frame-policy', async (req, res) => {
-    const url = typeof req.query?.url === 'string' ? req.query.url : '';
-    const origin = typeof req.query?.origin === 'string' ? req.query.origin : '';
     res.setHeader('Cache-Control', 'no-store');
-    res.json(await framePolicy.check(url, origin));
+    res.json(await framePolicy.check(queryText(req.query.url), queryText(req.query.origin)));
   });
 
-  app.put('/api/server-browser/settings', express.json({ limit: '4kb' }), async (req, res) => {
-    try {
-      res.json(await browser.saveSettings({ allowNoSandbox: req.body?.allowNoSandbox === true }));
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to save server browser settings' });
-    }
-  });
+  app.put('/api/server-browser/settings', express.json({ limit: '4kb' }), answering('Failed to save server browser settings', async (req, res) => {
+    res.json(await browser.saveSettings({ allowNoSandbox: req.body?.allowNoSandbox === true }));
+  }));
 
-  app.post('/api/server-browser/clear-data', async (_req, res) => {
-    try {
-      await browser.clearData();
-      res.json({ ok: true });
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Failed to clear browsing data' });
-    }
-  });
+  app.post('/api/server-browser/clear-data', answering('Failed to clear browsing data', async (_req, res) => {
+    await browser.clearData();
+    res.json({ ok: true });
+  }));
 
   app.delete('/api/server-browser/tabs/:key', async (req, res) => {
     if (!isValidTabKey(req.params.key)) return res.status(400).json({ error: 'Invalid tab' });
@@ -101,18 +85,11 @@ export const createServerBrowserRuntime = ({
     res.json({ ok: true });
   });
 
-  app.post('/api/server-browser/uploads', async (req, res) => {
-    const name = typeof req.query?.name === 'string' ? req.query.name : 'file';
-    const mimeType = typeof req.query?.type === 'string' ? req.query.type : undefined;
-    const lastModified = Number(req.query?.lastModified);
+  app.post('/api/server-browser/uploads', answering('Upload failed', async (req, res) => {
     if (Number(req.headers['content-length'] || 0) > MAX_CHOOSER_BYTES) return res.status(413).json({ error: 'Files for one upload must be under 50 MB together' });
-    try {
-      res.json(await browser.saveUpload({ name, mimeType, lastModified, stream: req }));
-    } catch (error) {
-      if (res.headersSent) return;
-      res.status(error?.code === 'TOO_LARGE' ? 413 : 500).json({ error: error?.message || 'Upload failed' });
-    }
-  });
+    const { name, type, lastModified } = req.query;
+    res.json(await browser.saveUpload({ name: queryText(name), mimeType: queryText(type), lastModified: Number(lastModified), stream: req }));
+  }));
 
   app.get('/api/server-browser/downloads/:id', (req, res) => {
     const download = browser.getDownload(req.params.id);
@@ -127,58 +104,42 @@ export const createServerBrowserRuntime = ({
   });
 
   // Copies a finished download into the server's Downloads folder.
-  app.post('/api/server-browser/downloads/:id/save-to-server', async (req, res) => {
-    try {
-      const saved = await browser.saveDownloadToServer(req.params.id);
-      if (!saved) return res.status(404).json({ error: 'Download not found' });
-      res.json(saved);
-    } catch (error) {
-      res.status(500).json({ error: error?.message || 'Could not save the download on the server' });
-    }
-  });
+  app.post('/api/server-browser/downloads/:id/save-to-server', answering('Could not save the download on the server', async (req, res) => {
+    const saved = await browser.saveDownloadToServer(req.params.id);
+    if (!saved) return res.status(404).json({ error: 'Download not found' });
+    res.json(saved);
+  }));
 
-  let wsServer = new WebSocketServer({ noServer: true, maxPayload: MAX_CLIENT_MESSAGE_BYTES, perMessageDeflate: false });
-
-  wsServer.on('connection', (socket, req) => {
-    const url = parsePath(req.url);
-    const key = url?.searchParams.get('tab') || '';
-    const startUrl = url?.searchParams.get('url') || '';
-    const popup = url?.searchParams.get('popup') || '';
+  const onConnection = (socket, req) => {
+    const { searchParams } = new URL(req.url, 'http://localhost');
+    const key = searchParams.get('tab') || '';
+    const startUrl = searchParams.get('url') || '';
+    const popup = searchParams.get('popup') || '';
     let detach = null;
     let tab = null;
     let closed = false;
-    const heartbeat = setInterval(() => { try { socket.ping(); } catch { /* closing */ } }, HEARTBEAT_MS);
-    heartbeat.unref?.();
 
-    const write = (data, options) => {
+    const write = (data) => {
       if (socket.readyState !== 1) return;
-      const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
-      if (socket.bufferedAmount + bytes > MAX_SOCKET_BUFFER_BYTES) {
+      if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_SOCKET_BUFFER_BYTES) {
         socket.terminate();
         return;
       }
-      socket.send(data, options);
+      socket.send(data);
     };
     const sendJson = (message) => write(JSON.stringify(message));
     const viewer = {
       sendJson,
-      sendFrame(frame) {
-        write(frame, { binary: true });
-      },
+      sendFrame: write,
       close(reason) {
         if (socket.readyState <= 1) socket.close(CLOSE_CODES[reason] ?? CLOSE_CODES.closed, reason);
       },
     };
 
-    const cleanup = () => {
-      if (closed) return;
+    socket.on('close', () => {
       closed = true;
-      clearInterval(heartbeat);
       detach?.();
-      detach = null;
-    };
-    socket.on('close', cleanup);
-    socket.on('error', cleanup);
+    });
 
     if (!isValidTabKey(key)) {
       viewer.close('bad-request');
@@ -186,7 +147,6 @@ export const createServerBrowserRuntime = ({
     }
 
     const handle = async (message) => {
-      if (!tab) return;
       switch (message.type) {
         case 'viewport': await tab.setViewport(message); return;
         case 'mouse': await tab.handleMouse(message, viewer); return;
@@ -208,8 +168,7 @@ export const createServerBrowserRuntime = ({
             sendJson({ type: 'inspect-hover', requestId: message.requestId, target });
             return;
           }
-          const screenshot = target ? tab.captureViewport() : null;
-          sendJson({ type: 'inspect-pick', requestId: message.requestId, target, screenshot });
+          sendJson({ type: 'inspect-pick', requestId: message.requestId, target, screenshot: target && tab.captureViewport() });
           return;
         }
         default:
@@ -227,6 +186,12 @@ export const createServerBrowserRuntime = ({
       // Frame acks only release frames; they never wait behind page input.
       if (message.type === 'ack') {
         tab?.ackFrame(viewer);
+        return;
+      }
+      // The click or key that opened a dialog waits in the queue until the
+      // dialog is answered, so the answer cannot wait behind it.
+      if (message.type === 'dialog') {
+        void handle(message).catch(() => {});
         return;
       }
       queue = queue.then(() => handle(message)).catch(() => {});
@@ -250,67 +215,16 @@ export const createServerBrowserRuntime = ({
       for (const download of browser.downloadMessages(key)) sendJson(download);
       markReady();
     })();
+  };
+
+  const endpoint = serveAuthenticatedWebSocket({
+    server, path: SERVER_BROWSER_WS_PATH, maxPayload: MAX_CLIENT_MESSAGE_BYTES, security, uiAuthController, liveRevocation, onConnection,
   });
 
-  const trackUpgradePrincipal = (socket, principal, generation) => {
-    if (!principal || typeof liveRevocation?.trackLiveConnection !== 'function') return null;
-    let tracked;
-    try {
-      tracked = liveRevocation.trackLiveConnection({
-        principal,
-        close: () => { if (!socket.destroyed) socket.destroy(); },
-        generation,
-      });
-    } catch {
-      try { if (!socket.destroyed) socket.destroy(); } catch { /* gone */ }
-      return { active: false, end: () => {}, revoke: () => false };
-    }
-    socket.once('close', () => tracked.end());
-    return tracked;
+  return {
+    shutdown: async () => {
+      await endpoint.close();
+      await browser.shutdown();
+    },
   };
-
-  // The same gates as the terminal WebSocket: UI auth, origin, and live
-  // revocation tracking.
-  const upgradeHandler = (req, socket, head) => {
-    if (parsePath(req.url)?.pathname !== SERVER_BROWSER_WS_PATH) return;
-    void (async () => {
-      try {
-        let principal = null;
-        let generation;
-        try {
-          if (typeof liveRevocation?.getGeneration === 'function') generation = liveRevocation.getGeneration();
-        } catch {
-          generation = undefined;
-        }
-        if (uiAuthController?.enabled) {
-          principal = await uiAuthController.ensureSessionToken(req, null);
-          if (!principal) { rejectWebSocketUpgrade(socket, 401, 'UI authentication required'); return; }
-          if (!await isRequestOriginAllowed(req)) { rejectWebSocketUpgrade(socket, 403, 'Invalid origin'); return; }
-        } else if (await isCrossSiteRequest(req)) {
-          // Without UI auth, another site's page must not open this socket.
-          rejectWebSocketUpgrade(socket, 403, 'Invalid origin'); return;
-        }
-        if (!wsServer) { rejectWebSocketUpgrade(socket, 503, 'Server browser unavailable'); return; }
-        const tracked = trackUpgradePrincipal(socket, principal, generation);
-        if (principal && tracked && tracked.active === false) return;
-        wsServer.handleUpgrade(req, socket, head, (ws) => wsServer.emit('connection', ws, req));
-      } catch {
-        rejectWebSocketUpgrade(socket, 500, 'Upgrade failed');
-      }
-    })();
-  };
-  server.on('upgrade', upgradeHandler);
-
-  const shutdown = async () => {
-    server.off('upgrade', upgradeHandler);
-    const current = wsServer;
-    wsServer = null;
-    if (current) {
-      for (const client of current.clients) client.terminate();
-      await Promise.race([new Promise((resolve) => current.close(resolve)), new Promise((resolve) => setTimeout(resolve, 1000))]);
-    }
-    await browser.shutdown();
-  };
-
-  return { shutdown, browser };
 };

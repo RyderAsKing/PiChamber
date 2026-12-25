@@ -22,7 +22,6 @@ export const isCloseableInputNotification = (tag, kind) => {
 };
 
 export const createNotificationTagRegistry = (maxEntries = MAX_NOTIFICATION_TAG_ENTRIES) => {
-  const limit = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : MAX_NOTIFICATION_TAG_ENTRIES;
   const byTag = new Map();
 
   const closeHandle = (handle) => {
@@ -33,17 +32,16 @@ export const createNotificationTagRegistry = (maxEntries = MAX_NOTIFICATION_TAG_
 
   const set = (tag, handle) => {
     const key = normalizeTag(tag);
-    if (!key || handle === undefined || handle === null) return;
+    if (!key || !handle) return;
     const existing = byTag.get(key);
     // Refresh recency: a re-shown tag moves to the newest position.
     byTag.delete(key);
     // A re-used tag replaces the previous notification (the OS replaces
     // same-tag notifications), so close the orphaned handle best-effort.
-    if (existing !== undefined && existing !== handle) closeHandle(existing);
+    if (existing !== handle) closeHandle(existing);
     byTag.set(key, handle);
-    while (byTag.size > limit) {
+    while (byTag.size > maxEntries) {
       const oldest = byTag.keys().next().value;
-      if (oldest === undefined) break;
       const evicted = byTag.get(oldest);
       byTag.delete(oldest);
       // An evicted entry could never be closed by tag again; close it
@@ -52,42 +50,21 @@ export const createNotificationTagRegistry = (maxEntries = MAX_NOTIFICATION_TAG_
     }
   };
 
-  const get = (tag) => {
-    const key = normalizeTag(tag);
-    if (!key) return undefined;
-    return byTag.get(key);
-  };
-
   /** Remove and return the handle for `tag` (`undefined` when absent). */
   const take = (tag) => {
     const key = normalizeTag(tag);
-    if (!key) return undefined;
     const handle = byTag.get(key);
     byTag.delete(key);
     return handle;
-  };
-
-  const remove = (tag) => {
-    const key = normalizeTag(tag);
-    if (!key) return false;
-    return byTag.delete(key);
   };
 
   /** Delete `tag` only when it still maps to `handle` (stale close/click
    *  handlers must not orphan the newer notification re-using the tag). */
   const release = (tag, handle) => {
     const key = normalizeTag(tag);
-    if (!key) return false;
     if (byTag.get(key) !== handle) return false;
-    byTag.delete(key);
-    return true;
+    return byTag.delete(key);
   };
 
-  const clear = () => {
-    byTag.clear();
-  };
-
-  const size = () => byTag.size;
-
-  return { set, get, take, remove, release, clear, size };
+  return { set, take, release, size: () => byTag.size };
 };

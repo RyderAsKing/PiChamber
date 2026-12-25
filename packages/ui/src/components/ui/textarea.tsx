@@ -5,38 +5,21 @@ import { ScrollableOverlay } from "./ScrollableOverlay"
 
 type TextareaProps = React.ComponentProps<"textarea"> & {
   outerClassName?: string;
-  scrollbarClassName?: string;
-  fillContainer?: boolean;
-  useScrollShadow?: boolean;
-  scrollShadowSize?: number;
   hasError?: boolean;
-  resizedHeight?: number | null;
-  onResizeHeightChange?: (height: number) => void;
   /**
    * AlignUI "simple" mode: render a bare textarea (no compound wrapper).
    * Used for chat composer or anywhere the textarea is embedded inside an
    * existing styled container.
    */
   simple?: boolean;
-  /**
-   * Slot rendered in the bottom-right (next to the resize handle).
-   * Typically a `<TextareaCharCounter />`.
-   */
-  endSlot?: React.ReactNode;
 };
 
-function ResizeHandle({
-  onResizeStart,
-  ariaLabel,
-}: {
-  onResizeStart: (event: React.PointerEvent<HTMLDivElement>) => void;
-  ariaLabel: string;
-}) {
+function ResizeHandle({ onResizeStart }: { onResizeStart: (event: React.PointerEvent<HTMLDivElement>) => void }) {
   return (
     <div
       role="separator"
       aria-orientation="horizontal"
-      aria-label={ariaLabel}
+      aria-label="Resize textarea"
       onPointerDown={onResizeStart}
       // generous hit area; SVG renders centered in the bottom-right corner
       className="pointer-events-auto -m-2 flex size-7 cursor-ns-resize items-end justify-end p-2 touch-none select-none"
@@ -64,25 +47,16 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
     {
       className,
       outerClassName,
-      scrollbarClassName,
-      fillContainer = false,
-      useScrollShadow = false,
-      scrollShadowSize,
       hasError,
-      resizedHeight: controlledResizedHeight,
-      onResizeHeightChange,
       disabled,
       simple,
-      endSlot,
       ...props
     },
     ref,
   ) => {
-    
     const wrapperRef = React.useRef<HTMLDivElement>(null);
     const dragStateRef = React.useRef<{ startY: number; startHeight: number } | null>(null);
     const [resizedHeight, setResizedHeight] = React.useState<number | null>(null);
-    const effectiveResizedHeight = controlledResizedHeight ?? resizedHeight;
 
     const handleResizeStart = React.useCallback((event: React.PointerEvent<HTMLDivElement>) => {
       const wrapper = wrapperRef.current;
@@ -98,12 +72,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
         const state = dragStateRef.current;
         if (!state) return;
         const next = state.startHeight + (moveEvent.clientY - state.startY);
-        const nextHeight = Math.max(82, next);
-        if (onResizeHeightChange) {
-          onResizeHeightChange(nextHeight);
-        } else {
-          setResizedHeight(nextHeight);
-        }
+        setResizedHeight(Math.max(82, next));
       };
       const onUp = () => {
         dragStateRef.current = null;
@@ -115,7 +84,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
       target.addEventListener('pointerup', onUp);
       target.addEventListener('pointercancel', onUp);
       event.preventDefault();
-    }, [onResizeHeightChange]);
+    }, []);
 
     const focusInnerTextarea = React.useCallback((event: React.PointerEvent<HTMLDivElement>) => {
       // Clicking the wrapper chrome (below/around the textarea) should focus it.
@@ -135,16 +104,13 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           as="textarea"
           ref={ref as React.Ref<HTMLTextAreaElement>}
           disableHorizontal
-          fillContainer={fillContainer}
-          useScrollShadow={useScrollShadow}
-          scrollShadowSize={scrollShadowSize}
+          fillContainer={false}
           outerClassName={outerClassName}
-          scrollbarClassName={scrollbarClassName}
           className={cn(
             "block w-full appearance-none resize-none bg-transparent text-foreground typography-markdown outline-none",
             "px-3 py-2 md:typography-ui-label",
             "placeholder:text-muted-foreground focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
-            fillContainer ? "[field-sizing:fixed]" : "field-sizing-content",
+            "field-sizing-content",
             className,
           )}
           spellCheck={false}
@@ -161,7 +127,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
       <div
         ref={wrapperRef}
         onPointerDown={focusInnerTextarea}
-        style={effectiveResizedHeight !== null ? { height: `${effectiveResizedHeight}px` } : undefined}
+        style={resizedHeight !== null ? { height: `${resizedHeight}px` } : undefined}
         className={cn(
           "group/textarea relative flex w-full flex-col rounded-[var(--radius-xl)] bg-[var(--surface-elevated)] pb-2.5",
           "ring-1 ring-inset ring-border/60 transition duration-200 ease-out",
@@ -201,8 +167,7 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
               {...props}
             />
           <div className="flex items-center justify-end gap-1.5 pl-3 pr-2.5">
-            {endSlot}
-            <ResizeHandle onResizeStart={handleResizeStart} ariaLabel={"Resize textarea"} />
+            <ResizeHandle onResizeStart={handleResizeStart} />
           </div>
         </div>
       </div>

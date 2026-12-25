@@ -1,518 +1,402 @@
-import type {
-  GitHubAPI,
-  GitHubErrorBody,
-  GitHubIssueComment,
-} from '@/lib/api/types';
-import { GitHubAPIError } from '@/lib/api/types';
+import type { GitHubAPI, GitHubErrorBody, GitHubIssueComment } from '@/lib/api/types';
+import { mergeCommentsById, mergeItemsByNumber } from '@/components/views/github/githubListFiltering';
+import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
 import {
+  buildGitHubResourceKey,
   createKeyedAsyncResource,
-  type GitHubResourceEntry,
-  type KeyedAsyncResource,
+  toGitHubError,
+  useKeyedResourceEntry,
 } from './githubAsyncResource';
-import { mergeCommentsById, mergeItemsByNumber } from '@/components/views/github/githubListFiltering';
 
 /**
- * Shared machinery for the GitHub entity list stores (pull requests, issues).
+ * What the pull request and issue stores share: two wide lists per repo (`open` and `closed`, 100 a page), searches on
+ * GitHub for what those lists have not reached, and one entry per item for its detail and its comments.
  *
- * Both stores keep two wide per-repo collections (`open` + `closed`,
- * `perPage: 100`) with pure local views over them, a per-query remote-search
- * cache (`perPage: 50`) merged into a repo index, and keyed detail/comment
- * entries — all stale-while-revalidate with a 30 s fresh window. This module
- * owns that duplicated machinery; per-entity stores keep only their
- * loaders, key builders, and entity-only actions.
- *
- * Render contract: entries live outside React state. Every settled load
- * notifies that key's subscribers (see `useKeyedResourceEntry`), so a load
- * settling for PR A never re-renders PR B or another repo's list.
+ * State tabs, involvement, labels, text search and sort are local views over the lists, so typing and switching tabs
+ * never fetch. A list younger than `FRESH_WINDOW_MS` is shown as it is; an older one is shown and read again behind
+ * it. Nothing polls: lists are read when the page opens, on focus, on a repo change and on refresh.
  */
 
-export type GitHubCollectionPage<TItem> = {
-  items: TItem[];
-  nextCursor: string | null;
-  fetchedAt: number;
+export type GitHubCollection = 'open' | 'closed';
+
+export type GitHubListPage<TItem> = { items: TItem[]; nextCursor: string | null; fetchedAt: number };
+type CommentsPage = { comments: GitHubIssueComment[]; nextCursor: string | null; fetchedAt: number };
+type Selection = { repo: string | null; number: number | null };
+type SearchQuery = { state: string; involvement: string; labels?: string; q: string };
+
+/** One page of a list as the API takes it. */
+type ListQuery<TSearch extends SearchQuery> = {
+  state: TSearch['state'];
+  filter?: TSearch['involvement'];
+  labels?: string;
+  q?: string;
+  perPage: number;
+  cursor?: string;
 };
 
-export type GitHubThreadPage = {
-  comments: GitHubIssueComment[];
-  nextCursor: string | null;
-  fetchedAt: number;
-};
+export type GitHubActionResult = { ok: boolean; error?: GitHubErrorBody };
 
-export type GitHubEntitySelection = {
-  repo: string | null;
-  number: number | null;
-};
-
-export type ListCoreSlice<TFilters> = {
+export type GitHubListSlice<TFilters> = {
   filtersByScope: Record<string, TFilters>;
-  selectionByDirectory: Record<string, GitHubEntitySelection>;
+  selectionByDirectory: Record<string, Selection>;
+  actionErrorByDetail: Record<string, GitHubErrorBody | null>;
+  actingActions: Record<string, boolean>;
 };
+
+type ListCoreConfig<TItem, TSearch extends SearchQuery, TFilters, TDetail> = {
+  kind: 'pulls' | 'issues';
+  /** Names the item in an error that carries no message of its own. */
+  errorFallback: string;
+  /** Answers a change while another one to the same item runs. */
+  busyMessage: string;
+  defaultFilters: TFilters;
+  fetchList: (github: GitHubAPI, directory: string, repo: string, query: ListQuery<TSearch>) => Promise<GitHubListPage<TItem>>;
+  fetchDetail: (github: GitHubAPI, directory: string, repo: string, number: number) => Promise<TDetail>;
+  fetchComments: (github: GitHubAPI, directory: string, repo: string, number: number, cursor?: string) => Promise<CommentsPage>;
+  postComment: (github: GitHubAPI, directory: string, repo: string, number: number, body: string) => Promise<unknown>;
+};
+
+const FRESH_WINDOW_MS = 30_000;
+const COLLECTION_PAGE_SIZE = 100;
+const SEARCH_PAGE_SIZE = 50;
+/** Searches kept per repo; older ones go first. */
+const MAX_SEARCHES_PER_REPO = 10;
+
+const COLLECTIONS: GitHubCollection[] = ['open', 'closed'];
 
 /** Stable fallback: a fresh object per selector call loops zustand snapshots. */
-export const EMPTY_GITHUB_SELECTION: GitHubEntitySelection = Object.freeze({ repo: null, number: null });
+const EMPTY_SELECTION: Selection = Object.freeze({ repo: null, number: null });
 
 /** Repo segment of a runtime-scoped key (`runtime\nrepo\n...`). */
 const repoOfKey = (key: string): string => key.split('\n')[1] ?? '';
 
-export const scopeKeyFor = (directory: string, repo: string): string =>
-  `${normalizeDirectoryPathKey(directory)}\n${repo}`;
+const scopeKeyFor = (directory: string, repo: string): string => `${normalizeDirectoryPathKey(directory)}\n${repo}`;
 
-export const detailScopeKey = (repo: string, number: number): string => `${repo}#${number}`;
+const detailScopeKey = (repo: string, number: number): string => `${repo}#${number}`;
 
-const toStoreError = (error: unknown, fallback: string): GitHubErrorBody => {
-  const body = (error as GitHubAPIError | null)?.body;
-  if (body && typeof body.kind === 'string') return body as GitHubErrorBody;
-  return { kind: 'failed', message: error instanceof Error ? error.message : fallback };
-};
-
-export const serverInvalidate = async (
-  github: GitHubAPI | null,
-  input: { directory?: string; repo?: string; kind?: 'pulls' | 'issues' | 'checks' | 'repo' | 'all'; number?: number },
-): Promise<void> => {
-  if (!github) return;
-  try {
-    await github.invalidate(input);
-  } catch {
-    // Server invalidation is best-effort; the re-read still refreshes
-    // through the server cache TTL.
-  }
-};
-
-const isFreshEntry = <TData>(
-  entry: GitHubResourceEntry<TData> | null,
-  windowMs: number,
-): boolean => {
-  if (!entry?.data || !entry.fetchedAt) return false;
-  return Date.now() - entry.fetchedAt < windowMs;
-};
-
-/** Remote-search query entries kept per repo; older queries evict first. */
-const MAX_REMOTE_QUERIES_PER_REPO = 10;
-
-export type ListCoreConfig<TItem extends { number: number }, TCollection extends string, TRemoteQuery, TFilters, TDetail> = {
-  openCollection: TCollection;
-  closedCollection: TCollection;
-  defaultFilters: TFilters;
-  freshWindowMs: number;
-  serverKind: 'pulls' | 'issues';
-  errorFallback: string;
-  collectionKeyFor: (repo: string, collection: TCollection) => string;
-  remoteKeyFor: (repo: string, query: TRemoteQuery) => string;
-  detailKeyFor: (repo: string, number: number) => string;
-  commentsKeyFor: (repo: string, number: number) => string;
-  buildCollectionQuery: (collection: TCollection) => { cursor?: string | null; [key: string]: unknown };
-  buildRemoteQuery: (query: TRemoteQuery, cursor?: string | null) => { [key: string]: unknown };
-  fetchList: (github: GitHubAPI, directory: string, repo: string, query: Record<string, unknown>) => Promise<GitHubCollectionPage<TItem>>;
-  fetchDetail: (github: GitHubAPI, directory: string, repo: string, number: number) => Promise<TDetail>;
-  fetchComments: (github: GitHubAPI, directory: string, repo: string, number: number, cursor?: string | null) => Promise<GitHubThreadPage>;
-};
-
-export type ListCoreDeps<TFilters> = {
-  set: {
-    (partial: Partial<ListCoreSlice<TFilters>>): void;
-    (updater: (state: ListCoreSlice<TFilters>) => Partial<ListCoreSlice<TFilters>>): void;
-  };
-  get: () => ListCoreSlice<TFilters>;
-};
+/** Best effort: without it the next read is answered from the server's cache until that expires. */
+const invalidateServer = (github: GitHubAPI, input: Parameters<GitHubAPI['invalidate']>[0]): Promise<unknown> =>
+  github.invalidate(input).catch(() => null);
 
 export const createGitHubListCore = <
   TItem extends { number: number },
-  TCollection extends string,
-  TRemoteQuery,
-  TFilters,
+  TSearch extends SearchQuery,
+  TFilters extends object,
   TDetail,
->(
-  config: ListCoreConfig<TItem, TCollection, TRemoteQuery, TFilters, TDetail>,
-  deps: ListCoreDeps<TFilters>,
-) => {
-  const collections: KeyedAsyncResource<GitHubCollectionPage<TItem>> =
-    createKeyedAsyncResource<GitHubCollectionPage<TItem>>();
-  const remote: KeyedAsyncResource<GitHubCollectionPage<TItem>> =
-    createKeyedAsyncResource<GitHubCollectionPage<TItem>>({ maxEntries: 60 });
-  const details: KeyedAsyncResource<{ detail: TDetail }> =
-    createKeyedAsyncResource<{ detail: TDetail }>();
-  const comments: KeyedAsyncResource<GitHubThreadPage> =
-    createKeyedAsyncResource<GitHubThreadPage>();
+>(config: ListCoreConfig<TItem, TSearch, TFilters, TDetail>) => {
+  type Slice = GitHubListSlice<TFilters>;
 
-  // Local repo index of items fetched through remote search (never
-  // downloaded via the wide collections). Keyed by the runtime-scoped
-  // collection key's repo segment so runtime switches cannot leak entries.
-  const remoteIndexByRepoKey = new Map<string, Map<number, TItem>>();
+  const collections = createKeyedAsyncResource<GitHubListPage<TItem>>();
+  const searches = createKeyedAsyncResource<GitHubListPage<TItem>>({ maxEntries: 60 });
+  const details = createKeyedAsyncResource<{ detail: TDetail }>();
+  const comments = createKeyedAsyncResource<CommentsPage>();
 
-  // Single-flight guards for page appends, keyed `${entryKey}:more`.
-  const inFlightActions = new Map<string, Promise<unknown>>();
+  /** Items found by a search, per repo, so they can be opened and found again without one. */
+  const foundByRepoKey = new Map<string, Map<number, TItem>>();
 
-  const withSingleFlight = async <T>(
-    actionKey: string,
-    task: () => Promise<T>,
-  ): Promise<{ ran: boolean; result: T | null }> => {
-    const existing = inFlightActions.get(actionKey);
-    if (existing) {
-      await existing.catch(() => null);
-      return { ran: false, result: null };
-    }
-    const current = task();
-    inFlightActions.set(actionKey, current);
-    try {
-      return { ran: true, result: await current };
-    } finally {
-      if (inFlightActions.get(actionKey) === current) inFlightActions.delete(actionKey);
-    }
+  const keyFor = (repo: string, name: string, ...parts: Array<string | number | undefined>): string =>
+    buildGitHubResourceKey([repo, `${config.kind}-${name}`, ...parts]);
+  const collectionKey = (repo: string, collection: GitHubCollection) => keyFor(repo, 'collection', collection);
+  const detailKey = (repo: string, number: number) => keyFor(repo, 'detail', number);
+  const commentsKey = (repo: string, number: number) => keyFor(repo, 'comments', number);
+  const searchKey = (repo: string, query: TSearch) =>
+    keyFor(repo, 'search', query.state, query.involvement, query.labels?.trim(), query.q.trim());
+
+  const appendItems = (current: GitHubListPage<TItem>, page: GitHubListPage<TItem>): GitHubListPage<TItem> =>
+    ({ ...page, items: mergeItemsByNumber(current.items, page.items) });
+
+  const loadCollection = (github: GitHubAPI, directory: string, repo: string, collection: GitHubCollection, cursor?: string) =>
+    config.fetchList(github, directory, repo, { state: collection, perPage: COLLECTION_PAGE_SIZE, cursor });
+
+  const loadSearch = (github: GitHubAPI, directory: string, repo: string, query: TSearch, cursor?: string) =>
+    config.fetchList(github, directory, repo, {
+      state: query.state,
+      filter: query.involvement,
+      labels: query.labels?.trim() || undefined,
+      q: query.q.trim() || undefined,
+      perPage: SEARCH_PAGE_SIZE,
+      cursor,
+    });
+
+  const keepFound = (repo: string, page: GitHubListPage<TItem> | null | undefined): void => {
+    if (!page) return;
+    const repoKey = keyFor(repo, 'found');
+    const found = foundByRepoKey.get(repoKey) ?? new Map<number, TItem>();
+    for (const item of page.items) found.set(item.number, item);
+    foundByRepoKey.set(repoKey, found);
+
+    // Least recently used first.
+    const settled = searches.keys().filter((key) => repoOfKey(key) === repo && !searches.getEntry(key)?.isLoading);
+    for (const key of settled.slice(0, -MAX_SEARCHES_PER_REPO)) searches.remove(key);
   };
 
-  const mergeRemoteIntoIndex = (repo: string, items: TItem[]) => {
-    if (items.length === 0) return;
-    const repoKey = config.collectionKeyFor(repo, config.openCollection);
-    let index = remoteIndexByRepoKey.get(repoKey);
-    if (!index) {
-      index = new Map();
-      remoteIndexByRepoKey.set(repoKey, index);
+  const forgetSearches = (repo: string): void => {
+    for (const key of searches.keys()) {
+      if (repoOfKey(key) === repo) searches.remove(key);
     }
-    for (const item of items) index.set(item.number, item);
+    foundByRepoKey.delete(keyFor(repo, 'found'));
   };
 
-  const capRemoteQueriesForRepo = (repo: string) => {
-    const keys = Object.keys(remote.snapshot()).filter(
-      (key) => repoOfKey(key) === repo && !remote.getEntry(key)?.isLoading,
-    );
-    if (keys.length <= MAX_REMOTE_QUERIES_PER_REPO) return;
-    const byAge = keys
-      .map((key) => ({ key, fetchedAt: remote.getEntry(key)?.data?.fetchedAt ?? 0 }))
-      .sort((a, b) => a.fetchedAt - b.fetchedAt);
-    for (let index = 0; index < byAge.length - MAX_REMOTE_QUERIES_PER_REPO; index += 1) {
-      remote.remove((byAge[index] as { key: string }).key);
-    }
-  };
-
+  /** Every item known for the repo: both lists plus what searches found, whose copy wins. */
   const getLocalIndex = (repo: string): TItem[] => {
-    const open = collections.getEntry(config.collectionKeyFor(repo, config.openCollection))?.data?.items ?? [];
-    const closed = collections.getEntry(config.collectionKeyFor(repo, config.closedCollection))?.data?.items ?? [];
-    const combined = mergeItemsByNumber(open, closed);
-    const index = remoteIndexByRepoKey.get(config.collectionKeyFor(repo, config.openCollection));
-    if (!index || index.size === 0) return combined;
-    return mergeItemsByNumber(combined, [...index.values()]);
+    const [open, closed] = COLLECTIONS.map((name) => collections.getEntry(collectionKey(repo, name))?.data?.items ?? []);
+    return mergeItemsByNumber(mergeItemsByNumber(open, closed), [...foundByRepoKey.get(keyFor(repo, 'found'))?.values() ?? []]);
   };
 
-  const setFilters = (directory: string, repo: string, patch: Partial<TFilters>) => {
-    const key = scopeKeyFor(directory, repo);
-    const prev = deps.get().filtersByScope[key] ?? config.defaultFilters;
-    deps.set((state) => ({
-      filtersByScope: { ...state.filtersByScope, [key]: { ...prev, ...patch } },
-    }));
-  };
+  /** The store's shared half. `set` and `get` are the store's own; it only touches the slice's fields. */
+  const createSlice = (
+    set: (update: Partial<Slice> | ((state: Slice) => Partial<Slice>)) => void,
+    get: () => Slice,
+  ) => {
+    const refreshCollections = async (
+      directory: string, repo: string, need: GitHubCollection | 'both', github: GitHubAPI,
+    ): Promise<void> => {
+      await Promise.all(COLLECTIONS
+        .filter((name) => need === 'both' || need === name)
+        .map((name) => collections.refresh(collectionKey(repo, name), () => loadCollection(github, directory, repo, name))));
+    };
 
-  const resetFilters = (directory: string, repo: string) => {
-    const key = scopeKeyFor(directory, repo);
-    deps.set((state) => ({
-      filtersByScope: { ...state.filtersByScope, [key]: { ...config.defaultFilters } },
-    }));
-  };
+    const loadDetail = async (github: GitHubAPI, directory: string, repo: string, number: number) =>
+      ({ detail: await config.fetchDetail(github, directory, repo, number) });
 
-  const select = (directory: string, repo: string | null, number: number | null) => {
-    const dirKey = normalizeDirectoryPathKey(directory);
-    if (!dirKey) return;
-    deps.set((state) => ({
-      selectionByDirectory: { ...state.selectionByDirectory, [dirKey]: { repo, number } },
-    }));
-  };
+    const refreshDetail = (directory: string, repo: string, number: number, github: GitHubAPI) =>
+      details.refresh(detailKey(repo, number), () => loadDetail(github, directory, repo, number));
 
-  const ensureCollection = (
-    directory: string,
-    repo: string,
-    collection: TCollection,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubCollectionPage<TItem>>> => {
-    const key = config.collectionKeyFor(repo, collection);
-    return collections.ensure(key, async () => {
-      const first = await config.fetchList(github, directory, repo, config.buildCollectionQuery(collection));
-      return { items: first.items, nextCursor: first.nextCursor, fetchedAt: first.fetchedAt };
-    });
-  };
+    const refreshComments = (directory: string, repo: string, number: number, github: GitHubAPI) =>
+      comments.refresh(commentsKey(repo, number), () => config.fetchComments(github, directory, repo, number));
 
-  const prefetchClosedCollection = (directory: string, repo: string, github: GitHubAPI): void => {
-    const key = config.collectionKeyFor(repo, config.closedCollection);
-    if (collections.getEntry(key)?.data || collections.getEntry(key)?.isLoading) return;
-    void ensureCollection(directory, repo, config.closedCollection, github).catch(() => null);
-  };
+    /** Reads both lists again and forgets the searches: an item may have moved between them. */
+    const refreshLists = async (directory: string, repo: string, github: GitHubAPI): Promise<void> => {
+      forgetSearches(repo);
+      await refreshCollections(directory, repo, 'both', github);
+    };
 
-  const ensureCollectionsFresh = async (
-    directory: string,
-    repo: string,
-    need: TCollection | 'both',
-    github: GitHubAPI,
-  ): Promise<void> => {
-    const wantsOpen = need === 'open' || need === 'both';
-    const wantsClosed = need === 'closed' || need === 'both';
-    const jobs: Array<Promise<unknown>> = [];
-    // Stale-while-revalidate: cached reads inside the fresh window show
-    // immediately with no network; stale, marked, or missing collections
-    // re-read last-known-first through the resource.
-    const openEntry = collections.getEntry(config.collectionKeyFor(repo, config.openCollection));
-    const closedEntry = collections.getEntry(config.collectionKeyFor(repo, config.closedCollection));
-    if (wantsOpen && (!isFreshEntry(openEntry, config.freshWindowMs) || openEntry?.stale)) {
-      jobs.push(ensureCollection(directory, repo, config.openCollection, github));
-    }
-    if (wantsClosed && (!isFreshEntry(closedEntry, config.freshWindowMs) || closedEntry?.stale)) {
-      jobs.push(ensureCollection(directory, repo, config.closedCollection, github));
-    }
-    await Promise.all(jobs.map((job) => job.catch(() => null)));
-    // Open lands first; the closed collection prefetches in the background
-    // so other state tabs switch instantly. Prefetch failures stay silent —
-    // the open view must not show errors for a collection it does not need.
-    if (wantsOpen && !collections.getEntry(config.collectionKeyFor(repo, config.closedCollection))?.data) {
-      prefetchClosedCollection(directory, repo, github);
-    }
-  };
+    const setFilters = (directory: string, repo: string, patch: Partial<TFilters>): void => {
+      const key = scopeKeyFor(directory, repo);
+      set((state) => ({
+        filtersByScope: {
+          ...state.filtersByScope,
+          [key]: { ...(state.filtersByScope[key] ?? config.defaultFilters), ...patch },
+        },
+      }));
+    };
 
-  const loadMoreCollection = async (
-    directory: string,
-    repo: string,
-    collection: TCollection,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubCollectionPage<TItem>> | null> => {
-    const key = config.collectionKeyFor(repo, collection);
-    const entry = collections.getEntry(key);
-    const cursor = entry?.data?.nextCursor ?? null;
-    if (!cursor || entry?.isLoading) return entry;
-    try {
-      const outcome = await withSingleFlight(`${key}:more`, async () => {
-        const page = await config.fetchList(github, directory, repo, { ...config.buildCollectionQuery(collection), cursor });
-        const current = collections.getEntry(key)?.data;
-        const merged: GitHubCollectionPage<TItem> = {
-          items: mergeItemsByNumber(current?.items ?? [], page.items),
-          nextCursor: page.nextCursor,
-          fetchedAt: page.fetchedAt,
-        };
-        return collections.refresh(key, async () => merged);
-      });
-      if (!outcome.ran) return collections.getEntry(key);
-      return outcome.result ?? collections.getEntry(key);
-    } catch (error) {
-      // A failed page keeps the loaded pages with the cursor intact for
-      // retry, and records the error inline so the UI can offer a retry.
-      return collections.setError(key, error) ?? collections.getEntry(key);
-    }
-  };
+    const failAction = (repo: string, number: number, cause: unknown): GitHubActionResult => {
+      const error = toGitHubError(cause, config.errorFallback);
+      set((state) => ({
+        actionErrorByDetail: { ...state.actionErrorByDetail, [detailScopeKey(repo, number)]: error },
+      }));
+      return { ok: false, error };
+    };
 
-  const refreshCollections = async (
-    directory: string,
-    repo: string,
-    need: TCollection | 'both',
-    github: GitHubAPI,
-  ): Promise<void> => {
-    const targets: TCollection[] = need === 'both'
-      ? [config.openCollection, config.closedCollection]
-      : [need as TCollection];
-    await Promise.all(
-      targets.map((collection) => {
-        const key = config.collectionKeyFor(repo, collection);
-        return collections
-          .refresh(key, async () => {
-            const first = await config.fetchList(github, directory, repo, config.buildCollectionQuery(collection));
-            return { items: first.items, nextCursor: first.nextCursor, fetchedAt: first.fetchedAt };
-          })
-          .catch(() => null);
-      }),
-    );
-  };
-
-  const searchRemote = async (
-    directory: string,
-    repo: string,
-    query: TRemoteQuery,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubCollectionPage<TItem>>> => {
-    const key = config.remoteKeyFor(repo, query);
-    // Distinct queries own distinct entries, so a slow response for an older
-    // query can never overwrite the latest one; per-key in-flight coalescing
-    // keeps a single request per query.
-    const result = await remote.refresh(key, async () => {
-      const page = await config.fetchList(github, directory, repo, config.buildRemoteQuery(query));
-      return { items: page.items, nextCursor: page.nextCursor, fetchedAt: page.fetchedAt };
-    });
-    // Merge remote hits into the repo index so selecting and subsequent
-    // local search find items the wide collections never downloaded. A
-    // failed search keeps its error inline; local rows are untouched.
-    if (result.data) {
-      mergeRemoteIntoIndex(repo, result.data.items);
-      capRemoteQueriesForRepo(repo);
-    }
-    return result;
-  };
-
-  const loadMoreRemote = async (
-    directory: string,
-    repo: string,
-    query: TRemoteQuery,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubCollectionPage<TItem>> | null> => {
-    const key = config.remoteKeyFor(repo, query);
-    const entry = remote.getEntry(key);
-    const cursor = entry?.data?.nextCursor ?? null;
-    if (!cursor || entry?.isLoading) return entry;
-    try {
-      const page = await config.fetchList(github, directory, repo, config.buildRemoteQuery(query, cursor));
-      const current = remote.getEntry(key)?.data;
-      const merged: GitHubCollectionPage<TItem> = {
-        items: mergeItemsByNumber(current?.items ?? [], page.items),
-        nextCursor: page.nextCursor,
-        fetchedAt: page.fetchedAt,
-      };
-      const result = await remote.refresh(key, async () => merged);
-      if (result.data) {
-        mergeRemoteIntoIndex(repo, result.data.items);
-        capRemoteQueriesForRepo(repo);
+    /**
+     * Sends one change to an item and reads it again. It is sent once: a failure may still have reached GitHub, so
+     * repeating it is up to the user.
+     */
+    const change = async (
+      target: { directory: string; repo: string; number: number; github: GitHubAPI },
+      send: () => Promise<unknown>,
+      options: {
+        /** Shown until the detail is read again, and taken back when the change fails. */
+        optimistic?: (detail: TDetail) => TDetail | null;
+        /** One at a time, with the item marked as acting meanwhile. */
+        exclusive?: boolean;
+        /** The change can move the item between the lists. */
+        lists?: boolean;
+        alsoRefresh?: () => Promise<unknown>;
+      } = {},
+    ): Promise<GitHubActionResult> => {
+      const { directory, repo, number, github } = target;
+      const scope = detailScopeKey(repo, number);
+      if (options.exclusive) {
+        if (get().actingActions[scope]) return { ok: false, error: { kind: 'failed', message: config.busyMessage } };
+        set((state) => ({
+          actingActions: { ...state.actingActions, [scope]: true },
+          actionErrorByDetail: { ...state.actionErrorByDetail, [scope]: null },
+        }));
       }
-      return result;
-    } catch (error) {
-      return remote.setError(key, error) ?? remote.getEntry(key);
-    }
-  };
+      const key = detailKey(repo, number);
+      const before = details.getEntry(key)?.data;
+      const optimistic = before && options.optimistic?.(before.detail);
+      if (optimistic) details.write(key, { detail: optimistic });
+      try {
+        await send();
+        await invalidateServer(github, { directory, repo, kind: config.kind, number });
+        if (options.lists) await refreshLists(directory, repo, github);
+        await refreshDetail(directory, repo, number, github);
+        await options.alsoRefresh?.();
+        return { ok: true };
+      } catch (error) {
+        if (optimistic) details.write(key, before);
+        return failAction(repo, number, error);
+      } finally {
+        if (options.exclusive) set((state) => ({ actingActions: { ...state.actingActions, [scope]: false } }));
+      }
+    };
 
-  const dropRemoteForRepo = (repo: string): void => {
-    for (const key of Object.keys(remote.snapshot())) {
-      if (repoOfKey(key) === repo) remote.remove(key);
-    }
-    for (const indexKey of [...remoteIndexByRepoKey.keys()]) {
-      if (repoOfKey(indexKey) === repo) remoteIndexByRepoKey.delete(indexKey);
-    }
-  };
+    return {
+      filtersByScope: {} as Slice['filtersByScope'],
+      selectionByDirectory: {} as Slice['selectionByDirectory'],
+      actionErrorByDetail: {} as Slice['actionErrorByDetail'],
+      actingActions: {} as Slice['actingActions'],
 
-  const refreshDetail = (
-    directory: string,
-    repo: string,
-    number: number,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<{ detail: TDetail }>> => {
-    const key = config.detailKeyFor(repo, number);
-    return details.refresh(key, async () => {
-      const detail = await config.fetchDetail(github, directory, repo, number);
-      return { detail };
-    });
-  };
+      change,
+      setFilters,
+      resetFilters: (directory: string, repo: string): void => setFilters(directory, repo, config.defaultFilters),
 
-  const ensureDetail = (
-    directory: string,
-    repo: string,
-    number: number,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<{ detail: TDetail }>> => {
-    const key = config.detailKeyFor(repo, number);
-    return details.ensure(key, async () => {
-      const detail = await config.fetchDetail(github, directory, repo, number);
-      return { detail };
-    });
-  };
+      select: (directory: string, repo: string | null, number: number | null): void => {
+        const directoryKey = normalizeDirectoryPathKey(directory);
+        if (!directoryKey) return;
+        set((state) => ({ selectionByDirectory: { ...state.selectionByDirectory, [directoryKey]: { repo, number } } }));
+      },
 
-  const ensureComments = (
-    directory: string,
-    repo: string,
-    number: number,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubThreadPage>> => {
-    const key = config.commentsKeyFor(repo, number);
-    return comments.ensure(key, async () => {
-      const page = await config.fetchComments(github, directory, repo, number);
-      return { comments: page.comments, nextCursor: page.nextCursor, fetchedAt: page.fetchedAt };
-    });
-  };
+      refreshCollections,
+      refreshDetail,
+      refreshComments,
 
-  const loadMoreComments = async (
-    directory: string,
-    repo: string,
-    number: number,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubThreadPage> | null> => {
-    const key = config.commentsKeyFor(repo, number);
-    const entry = comments.getEntry(key);
-    const cursor = entry?.data?.nextCursor ?? null;
-    if (!cursor || entry?.isLoading) return entry;
-    try {
-      const page = await config.fetchComments(github, directory, repo, number, cursor);
-      const current = comments.getEntry(key)?.data;
-      const merged: GitHubThreadPage = {
-        // Cursor pages can overlap when new comments land mid-paging;
-        // dedupe by id so a comment never renders twice in either order.
-        comments: mergeCommentsById(current?.comments ?? [], page.comments),
-        nextCursor: page.nextCursor,
-        fetchedAt: page.fetchedAt,
-      };
-      return await comments.refresh(key, async () => merged);
-    } catch (error) {
-      // A failed page keeps the loaded comments with the cursor intact, and
-      // records the error inline so the UI can offer a retry.
-      return comments.setError(key, error) ?? comments.getEntry(key);
-    }
-  };
+      ensureCollectionsFresh: async (
+        directory: string, repo: string, need: GitHubCollection | 'both', github: GitHubAPI,
+      ): Promise<void> => {
+        const ensure = (name: GitHubCollection) =>
+          collections.ensure(collectionKey(repo, name), () => loadCollection(github, directory, repo, name));
+        await Promise.all(COLLECTIONS.filter((name) => {
+          if (need !== 'both' && need !== name) return false;
+          const entry = collections.getEntry(collectionKey(repo, name));
+          return !entry?.data || entry.stale || Date.now() - (entry.fetchedAt ?? 0) >= FRESH_WINDOW_MS;
+        }).map(ensure));
+        // The closed list follows in the background, so the other tabs are there when they are opened.
+        if (need === 'open' && !collections.getEntry(collectionKey(repo, 'closed'))?.data) void ensure('closed');
+      },
 
-  const refreshComments = (
-    directory: string,
-    repo: string,
-    number: number,
-    github: GitHubAPI,
-  ): Promise<GitHubResourceEntry<GitHubThreadPage>> => {
-    const key = config.commentsKeyFor(repo, number);
-    return comments.refresh(key, async () => {
-      const page = await config.fetchComments(github, directory, repo, number);
-      return { comments: page.comments, nextCursor: page.nextCursor, fetchedAt: page.fetchedAt };
-    });
-  };
+      loadMoreCollection: (directory: string, repo: string, collection: GitHubCollection, github: GitHubAPI) =>
+        collections.loadMore(
+          collectionKey(repo, collection),
+          (cursor) => loadCollection(github, directory, repo, collection, cursor),
+          appendItems,
+        ),
 
-  const refreshAllForScope = async (directory: string, repo: string, github: GitHubAPI): Promise<void> => {
-    await serverInvalidate(github, { directory, repo, kind: config.serverKind });
-    dropRemoteForRepo(repo);
-    await refreshCollections(directory, repo, 'both', github).catch(() => null);
-    const selection = deps.get().selectionByDirectory[normalizeDirectoryPathKey(directory)];
-    if (selection?.repo === repo && typeof selection.number === 'number') {
-      await refreshDetail(directory, repo, selection.number, github).catch(() => null);
-    }
-  };
+      searchRemote: async (directory: string, repo: string, query: TSearch, github: GitHubAPI) => {
+        // Each query has its own entry, so a slow answer to an older one never replaces the latest.
+        const entry = await searches.refresh(searchKey(repo, query), () => loadSearch(github, directory, repo, query));
+        keepFound(repo, entry.data);
+        return entry;
+      },
 
-  /** Mark the repo's collections stale so the next visible view revalidates (no fetch now). */
-  const markCollectionsStale = (repo: string): void => {
-    collections.markStale(config.collectionKeyFor(repo, config.openCollection));
-    collections.markStale(config.collectionKeyFor(repo, config.closedCollection));
-  };
+      loadMoreRemote: async (directory: string, repo: string, query: TSearch, github: GitHubAPI) => {
+        const entry = await searches.loadMore(
+          searchKey(repo, query),
+          (cursor) => loadSearch(github, directory, repo, query, cursor),
+          appendItems,
+        );
+        keepFound(repo, entry?.data);
+        return entry;
+      },
 
-  const resetCore = (): void => {
-    collections.reset();
-    remote.reset();
-    remoteIndexByRepoKey.clear();
-    details.reset();
-    comments.reset();
-    inFlightActions.clear();
-    deps.set({ filtersByScope: {}, selectionByDirectory: {} });
+      refreshAllForScope: async (directory: string, repo: string, github: GitHubAPI): Promise<void> => {
+        await invalidateServer(github, { directory, repo, kind: config.kind });
+        await refreshLists(directory, repo, github);
+        const selection = get().selectionByDirectory[normalizeDirectoryPathKey(directory)];
+        if (selection?.repo === repo && selection.number !== null) {
+          await refreshDetail(directory, repo, selection.number, github);
+        }
+      },
+
+      ensureDetail: (directory: string, repo: string, number: number, github: GitHubAPI) =>
+        details.ensure(detailKey(repo, number), () => loadDetail(github, directory, repo, number)),
+
+      ensureComments: (directory: string, repo: string, number: number, github: GitHubAPI) =>
+        comments.ensure(commentsKey(repo, number), () => config.fetchComments(github, directory, repo, number)),
+
+      loadMoreComments: (directory: string, repo: string, number: number, github: GitHubAPI) =>
+        comments.loadMore(
+          commentsKey(repo, number),
+          (cursor) => config.fetchComments(github, directory, repo, number, cursor),
+          // Pages overlap when a comment lands between two reads.
+          (current, page) => ({ ...page, comments: mergeCommentsById(current.comments, page.comments) }),
+        ),
+
+      addComment: async (
+        directory: string, repo: string, number: number, rawBody: string, github: GitHubAPI,
+      ): Promise<GitHubActionResult> => {
+        const key = commentsKey(repo, number);
+        const body = rawBody.trim();
+        const before = comments.getEntry(key)?.data;
+        if (before) {
+          // The negative id marks it as unconfirmed until the comments are read again.
+          const added = { id: -Date.now(), url: '', body, author: null, createdAt: new Date().toISOString(), updatedAt: null };
+          comments.write(key, { ...before, comments: [...before.comments, added] });
+        }
+        try {
+          await config.postComment(github, directory, repo, number, body);
+          await invalidateServer(github, { directory, repo, kind: config.kind, number });
+          await refreshComments(directory, repo, number, github);
+          await refreshDetail(directory, repo, number, github);
+          return { ok: true };
+        } catch (error) {
+          if (before) comments.write(key, before);
+          return failAction(repo, number, error);
+        }
+      },
+
+      /** Creates an item and reads the lists again; `create` answers with its number. */
+      create: async (
+        directory: string, repo: string, github: GitHubAPI, create: () => Promise<number>,
+      ): Promise<GitHubActionResult & { number?: number }> => {
+        try {
+          const number = await create();
+          await invalidateServer(github, { directory, repo, kind: config.kind });
+          await refreshLists(directory, repo, github);
+          return { ok: true, number };
+        } catch (error) {
+          return { ok: false, error: toGitHubError(error, config.errorFallback) };
+        }
+      },
+
+      /**
+       * An agent may have changed the open item: its detail is read again, and the repo's lists the next time they show.
+       * Other repos of the folder wait for their next visit, as the notice names only the folder.
+       */
+      notifyAgentTurnComplete: (directory: string): void => {
+        const directoryKey = normalizeDirectoryPathKey(directory.trim());
+        const { repo, number } = get().selectionByDirectory[directoryKey] ?? EMPTY_SELECTION;
+        if (!repo || number === null) return;
+        for (const name of COLLECTIONS) collections.markStale(collectionKey(repo, name));
+        const github = getRegisteredRuntimeAPIs()?.github;
+        if (github) void refreshDetail(directoryKey, repo, number, github);
+      },
+
+      resetForRuntimeSwitch: (): void => {
+        for (const resource of [collections, searches, details, comments]) resource.reset();
+        foundByRepoKey.clear();
+        set({ filtersByScope: {}, selectionByDirectory: {}, actionErrorByDetail: {}, actingActions: {} });
+      },
+    };
   };
 
   return {
-    initialState: {
-      filtersByScope: {},
-      selectionByDirectory: {},
-    } as ListCoreSlice<TFilters>,
-    resources: { collections, remote, details, comments },
-    setFilters,
-    resetFilters,
-    select,
-    ensureCollection,
-    ensureCollectionsFresh,
-    prefetchClosedCollection,
-    loadMoreCollection,
-    refreshCollections,
-    searchRemote,
-    loadMoreRemote,
-    dropRemoteForRepo,
-    refreshAllForScope,
-    ensureDetail,
-    refreshDetail,
-    ensureComments,
-    loadMoreComments,
-    refreshComments,
-    markCollectionsStale,
+    createSlice,
     getLocalIndex,
-    withSingleFlight,
-    resetCore,
-    toStoreError: (error: unknown) => toStoreError(error, config.errorFallback),
+    findItem: (repo: string, number: number): TItem | null =>
+      getLocalIndex(repo).find((item) => item.number === number) ?? null,
+
+    getCollectionEntry: (repo: string, collection: GitHubCollection) => collections.getEntry(collectionKey(repo, collection)),
+    getSearchEntry: (repo: string, query: TSearch) => searches.getEntry(searchKey(repo, query)),
+    getDetailEntry: (repo: string, number: number) => details.getEntry(detailKey(repo, number)),
+    getCommentsEntry: (repo: string, number: number) => comments.getEntry(commentsKey(repo, number)),
+
+    useCollectionEntry: (repo: string | null, collection: GitHubCollection) =>
+      useKeyedResourceEntry(collections, repo ? collectionKey(repo, collection) : null),
+    useSearchEntry: (repo: string | null, query: TSearch) =>
+      useKeyedResourceEntry(searches, repo ? searchKey(repo, query) : null),
+    useDetailEntry: (repo: string | null, number: number | null) =>
+      useKeyedResourceEntry(details, repo && number !== null ? detailKey(repo, number) : null),
+    useCommentsEntry: (repo: string | null, number: number | null) =>
+      useKeyedResourceEntry(comments, repo && number !== null ? commentsKey(repo, number) : null),
+
+    selectFilters: (state: Slice, directory: string | null, repo: string | null): TFilters =>
+      (directory && repo && state.filtersByScope[scopeKeyFor(directory, repo)]) || config.defaultFilters,
+    selectSelection: (state: Slice, directory: string | null): Selection =>
+      (directory && state.selectionByDirectory[normalizeDirectoryPathKey(directory)]) || EMPTY_SELECTION,
   };
 };
-

@@ -1,167 +1,46 @@
-const ACCEPTED_ATTACHMENT_TYPES = [
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/heic",
-  "image/heif",
-  "application/pdf",
-  "application/zip",
-  "application/x-zip-compressed",
-  "application/gzip",
-  "application/x-tar",
-  "application/x-7z-compressed",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "application/vnd.oasis.opendocument.text",
-  "application/vnd.oasis.opendocument.presentation",
-  "application/vnd.oasis.opendocument.spreadsheet",
-  "text/*",
-  "application/json",
-  "application/ld+json",
-  "application/toml",
-  "application/x-toml",
-  "application/x-yaml",
-  "application/xml",
-  "application/yaml",
-  ".bat",
-  ".c",
-  ".cc",
-  ".cjs",
-  ".cmd",
-  ".conf",
-  ".cpp",
-  ".cs",
-  ".css",
-  ".csv",
-  ".cts",
-  ".dart",
-  ".diff",
-  ".docx",
-  ".drawio",
-  ".env",
-  ".erl",
-  ".ex",
-  ".exs",
-  ".fs",
-  ".fsx",
-  ".go",
-  ".gql",
-  ".graphql",
-  ".h",
-  ".har",
-  ".hh",
-  ".hcl",
-  ".heic",
-  ".heif",
-  ".hpp",
-  ".hrl",
-  ".htm",
-  ".html",
-  ".ini",
-  ".ipynb",
-  ".java",
-  ".jl",
-  ".js",
-  ".json",
-  ".jsonl",
-  ".jsx",
-  ".kt",
-  ".kts",
-  ".log",
-  ".lua",
-  ".md",
-  ".mdx",
-  ".mjs",
-  ".mts",
-  ".ndjson",
-  ".odp",
-  ".ods",
-  ".odt",
-  ".patch",
-  ".php",
-  ".proto",
-  ".pptx",
-  ".ps1",
-  ".py",
-  ".r",
-  ".rb",
-  ".rs",
-  ".sass",
-  ".scala",
-  ".scss",
-  ".sh",
-  ".sol",
-  ".sql",
-  ".svelte",
-  ".svg",
-  ".swift",
-  ".tf",
-  ".toml",
-  ".ts",
-  ".tsx",
-  ".txt",
-  ".vue",
-  ".xml",
-  ".xlsx",
-  ".yaml",
-  ".yml",
-  ".zig",
-  ".zip",
-  ".7z",
-  ".gz",
-  ".rar",
-  ".tar",
-  ".tgz",
-  ".zsh",
-] as const
+/** What the file picker offers. Dropped and pasted files are not limited to it. */
+const ACCEPTED_MIME_TYPES = `
+  image/png image/jpeg image/gif image/webp image/heic image/heif application/pdf
+  application/zip application/x-zip-compressed application/gzip application/x-tar application/x-7z-compressed
+  application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  application/vnd.openxmlformats-officedocument.presentationml.presentation
+  application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  application/vnd.oasis.opendocument.text
+  application/vnd.oasis.opendocument.presentation
+  application/vnd.oasis.opendocument.spreadsheet
+  text/* application/json application/ld+json application/toml application/x-toml application/x-yaml
+  application/xml application/yaml
+`
+const ACCEPTED_EXTENSIONS = `
+  .bat .c .cc .cjs .cmd .conf .cpp .cs .css .csv .cts .dart .diff .docx .drawio .env .erl .ex .exs
+  .fs .fsx .go .gql .graphql .h .har .hh .hcl .heic .heif .hpp .hrl .htm .html .ini .ipynb .java .jl
+  .js .json .jsonl .jsx .kt .kts .log .lua .md .mdx .mjs .mts .ndjson .odp .ods .odt .patch .php
+  .proto .pptx .ps1 .py .r .rb .rs .sass .scala .scss .sh .sol .sql .svelte .svg .swift .tf .toml
+  .ts .tsx .txt .vue .xml .xlsx .yaml .yml .zig .zip .7z .gz .rar .tar .tgz .zsh
+`
 
-export const ATTACHMENT_ACCEPT = ACCEPTED_ATTACHMENT_TYPES.join(",")
-
-type PiAttachmentMimeType =
-  | "image/png"
-  | "image/jpeg"
-  | "image/gif"
-  | "image/webp"
-  | "application/pdf"
-  | "text/plain"
+export const ATTACHMENT_ACCEPT = `${ACCEPTED_MIME_TYPES}${ACCEPTED_EXTENSIONS}`.trim().split(/\s+/).join(",")
 
 export type AttachmentInputModality = "text" | "image" | "pdf" | "audio" | "video"
 
-export const getAttachmentInputModality = (mimeType: string): AttachmentInputModality | undefined => {
-  const normalizedMimeType = mimeType.toLowerCase().split(";", 1)[0]?.trim() ?? ""
-  if (normalizedMimeType.startsWith("image/")) return "image"
-  if (normalizedMimeType.startsWith("audio/")) return "audio"
-  if (normalizedMimeType.startsWith("video/")) return "video"
-  if (normalizedMimeType === "application/pdf") return "pdf"
-  if (normalizedMimeType.startsWith("text/")) return "text"
-  return undefined
+const inputModality = (mimeType: string): AttachmentInputModality | undefined => {
+  const type = mimeType.toLowerCase().split(";", 1)[0].trim()
+  if (type === "application/pdf") return "pdf"
+  return (["image", "audio", "video", "text"] as const).find((modality) => type.startsWith(`${modality}/`))
 }
 
 export const getUnsupportedAttachmentInputs = <T extends { mimeType: string }>(
   attachments: T[],
   supportedInputModalities: string[],
 ): Array<{ attachment: T; modality: AttachmentInputModality }> => {
-  const supportedModalities = new Set(supportedInputModalities.map((modality) => modality.toLowerCase()))
-  const unsupportedInputs: Array<{ attachment: T; modality: AttachmentInputModality }> = []
-  for (const attachment of attachments) {
-    const modality = getAttachmentInputModality(attachment.mimeType)
-    if (modality && !supportedModalities.has(modality)) {
-      unsupportedInputs.push({ attachment, modality })
-    }
-  }
-  return unsupportedInputs
+  const supported = new Set(supportedInputModalities.map((modality) => modality.toLowerCase()))
+  return attachments.flatMap((attachment) => {
+    const modality = inputModality(attachment.mimeType)
+    return modality && !supported.has(modality) ? [{ attachment, modality }] : []
+  })
 }
 
-const SUPPORTED_BINARY_MIMES = new Map<string, PiAttachmentMimeType>([
-  ["image/png", "image/png"],
-  ["image/jpeg", "image/jpeg"],
-  ["image/gif", "image/gif"],
-  ["image/webp", "image/webp"],
-  ["application/pdf", "application/pdf"],
-])
-const SUPPORTED_BINARY_EXTENSIONS = new Map<string, PiAttachmentMimeType>([
+const SUPPORTED_BINARY_EXTENSIONS = new Map<string, string>([
   ["gif", "image/gif"],
   ["jpeg", "image/jpeg"],
   ["jpg", "image/jpeg"],
@@ -169,6 +48,7 @@ const SUPPORTED_BINARY_EXTENSIONS = new Map<string, PiAttachmentMimeType>([
   ["png", "image/png"],
   ["webp", "image/webp"],
 ])
+const SUPPORTED_BINARY_MIMES = new Set(SUPPORTED_BINARY_EXTENSIONS.values())
 const TEXT_MIMES = new Set([
   "application/json",
   "application/ld+json",
@@ -197,30 +77,22 @@ const extensionOf = (name: string): string => {
 
 const declaredMimeOf = (file: File): string => file.type.split(";", 1)[0]?.trim().toLowerCase() ?? ""
 
-const inspectTextContent = async (file: File): Promise<"text/plain" | undefined> => {
+const looksLikeText = async (file: File): Promise<boolean> => {
   const bytes = new Uint8Array(await file.slice(0, ATTACHMENT_SAMPLE_BYTES).arrayBuffer())
-  if (bytes.some((byte) => byte === 0)) return
+  if (bytes.includes(0)) return false
   const controlBytes = bytes.filter((byte) => byte < 9 || (byte > 13 && byte < 32)).length
-  if (bytes.length > 0 && controlBytes / bytes.length > 0.3) return
-  return "text/plain"
+  return controlBytes <= bytes.length * 0.3
 }
 
-const attachmentMime = (
-  file: File,
-): string | Promise<string> => {
+const attachmentMime = async (file: File): Promise<string> => {
   const type = declaredMimeOf(file)
-  const supportedMime = SUPPORTED_BINARY_MIMES.get(type)
-  if (supportedMime) return supportedMime
-
-  const extension = extensionOf(file.name)
-  const fallback = SUPPORTED_BINARY_EXTENSIONS.get(extension)
+  if (SUPPORTED_BINARY_MIMES.has(type)) return type
+  const fallback = SUPPORTED_BINARY_EXTENSIONS.get(extensionOf(file.name))
   if ((!type || type === "application/octet-stream") && fallback) return fallback
-
-  if (type.startsWith("text/") || TEXT_MIMES.has(type) || type.endsWith("+json") || type.endsWith("+xml")) {
+  if (type.startsWith("text/") || TEXT_MIMES.has(type) || type.endsWith("+json") || type.endsWith("+xml") || await looksLikeText(file)) {
     return "text/plain"
   }
-
-  return inspectTextContent(file).then((textMime) => textMime || type || "application/octet-stream")
+  return type || "application/octet-stream"
 }
 
 const sourceText = (source: unknown): string => {
@@ -310,25 +182,17 @@ const sanitizeHarValue = (value: unknown, key?: string): unknown => {
   ]))
 }
 
-const prepareStructuredText = async (file: File, extension: string): Promise<File | undefined> => {
+const prepareStructuredText = async (file: File, extension: "har" | "ipynb"): Promise<File | undefined> => {
   const text = await file.text()
-  if (extension === "har") {
-    try {
-      const sanitized = sanitizeHarValue(JSON.parse(text))
-      return new File([`${JSON.stringify(sanitized, null, 2)}\n`], file.name, { type: "text/plain" })
-    } catch {
-      return
-    }
+  const textFile = (content: string) => new File([content], file.name, { type: "text/plain" })
+  try {
+    const value: unknown = JSON.parse(text)
+    if (extension === "har") return textFile(`${JSON.stringify(sanitizeHarValue(value), null, 2)}\n`)
+    return textFile(notebookText(value, file.name) ?? text)
+  } catch {
+    // A broken notebook is still useful as plain text. A broken HAR may hold secrets, so it is refused.
+    return extension === "har" ? undefined : textFile(text)
   }
-  if (extension === "ipynb") {
-    try {
-      const rendered = notebookText(JSON.parse(text), file.name)
-      if (rendered) return new File([rendered], file.name, { type: "text/plain" })
-    } catch {
-      // Invalid notebooks can still be useful as plain text.
-    }
-  }
-  return new File([text], file.name, { type: "text/plain" })
 }
 
 const convertHeicToJpeg = async (file: File): Promise<File | undefined> => {
@@ -345,46 +209,38 @@ const convertHeicToJpeg = async (file: File): Promise<File | undefined> => {
   }
 }
 
-export const prepareAttachmentFile = (
-  file: File,
-): PreparedAttachmentFile | Promise<PreparedAttachmentFile | undefined> | undefined => {
+const prepareAttachmentFile = async (file: File): Promise<PreparedAttachmentFile | undefined> => {
   const extension = extensionOf(file.name)
   const type = declaredMimeOf(file)
   if (type === "image/heic" || type === "image/heif" || extension === "heic" || extension === "heif") {
-    return convertHeicToJpeg(file).then((converted) => converted
-      ? { file: converted, mimeType: "image/jpeg" }
-      : undefined)
+    const converted = await convertHeicToJpeg(file)
+    return converted && { file: converted, mimeType: "image/jpeg" }
   }
   if (extension === "har" || extension === "ipynb") {
-    return prepareStructuredText(file, extension).then((prepared) => prepared
-      ? { file: prepared, mimeType: "text/plain" }
-      : undefined)
+    const prepared = await prepareStructuredText(file, extension)
+    return prepared && { file: prepared, mimeType: "text/plain" }
   }
-
-  const mime = attachmentMime(file)
-  if (typeof mime === "string") return { file, mimeType: mime }
-  return mime?.then((mimeType) => mimeType ? { file, mimeType } : undefined)
+  return { file, mimeType: await attachmentMime(file) }
 }
 
-export const prepareAttachmentFiles = (
+/** One file to upload, or a document's text followed by its images. Undefined when it cannot be read. */
+export const prepareAttachmentFiles = async (
   file: File,
-  reservedFilenames: Iterable<string> = [],
-): PreparedAttachmentFile[] | Promise<PreparedAttachmentFile[] | undefined> | undefined => {
+  reservedFilenames: string[],
+): Promise<PreparedAttachmentFile[] | undefined> => {
   if (!DOCUMENT_EXTENSIONS.has(extensionOf(file.name))) {
-    const prepared = prepareAttachmentFile(file)
-    if (prepared instanceof Promise) return prepared.then((output) => output ? [output] : undefined)
-    return prepared ? [prepared] : undefined
+    const prepared = await prepareAttachmentFile(file)
+    return prepared && [prepared]
   }
 
-  return import("./document-attachments").then(async ({ extractDocumentAttachments }) => {
-    const extracted = await extractDocumentAttachments(file, reservedFilenames)
-    if (!extracted) return
-    const prepared: PreparedAttachmentFile[] = [{ file: extracted.textFile, mimeType: "text/plain" }]
-    for (const image of extracted.images) {
-      const output = await prepareAttachmentFile(image)
-      if (!output || !output.mimeType.startsWith("image/")) return
-      prepared.push(output)
-    }
-    return prepared
-  })
+  const { extractDocumentAttachments } = await import("./document-attachments")
+  const extracted = await extractDocumentAttachments(file, reservedFilenames)
+  if (!extracted) return
+  const prepared: PreparedAttachmentFile[] = [{ file: extracted.textFile, mimeType: "text/plain" }]
+  for (const image of extracted.images) {
+    const output = await prepareAttachmentFile(image)
+    if (!output?.mimeType.startsWith("image/")) return
+    prepared.push(output)
+  }
+  return prepared
 }

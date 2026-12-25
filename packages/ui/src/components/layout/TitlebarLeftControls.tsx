@@ -5,7 +5,6 @@ import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
 import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
 import { invokeDesktop, usesFramelessElectronChrome } from '@/lib/desktop';
-import { useTabletLayout } from '@/lib/device';
 
 const ICON_BUTTON_CLASS =
   'app-region-no-drag inline-flex h-8 w-8 items-center justify-center gap-2 rounded-md typography-ui-label font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary hover:bg-interactive-hover transition-colors';
@@ -34,7 +33,7 @@ const TABLET_TOGGLE_BUTTON_CLASS =
  * Electron window-drag does not swallow the PiChamber menu while the sidebar
  * is open.
  */
-export const TitlebarLeftControls: React.FC = () => {
+export const TitlebarLeftControls: React.FC<{ tablet?: boolean }> = ({ tablet = false }) => {
   const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);
   const toggleSidebar = useUIStore((state) => state.toggleSidebar);
   const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
@@ -43,7 +42,6 @@ export const TitlebarLeftControls: React.FC = () => {
 
   const toggleShortcut = formatShortcutForDisplay(getEffectiveShortcutCombo('toggle_sidebar', shortcutOverrides));
   const usesFramelessChrome = usesFramelessElectronChrome();
-  const { enabled: isTabletLayoutEnabled } = useTabletLayout();
 
   const showToggle = !isSidebarOpen;
   const showAppMenu = usesFramelessChrome;
@@ -156,13 +154,13 @@ export const TitlebarLeftControls: React.FC = () => {
                 onClick={toggleSidebar}
                 aria-label={"Open sessions"}
                 className={cn(
-                  isTabletLayoutEnabled ? TABLET_TOGGLE_BUTTON_CLASS : ICON_BUTTON_CLASS,
+                  tablet ? TABLET_TOGGLE_BUTTON_CLASS : ICON_BUTTON_CLASS,
                   'shrink-0',
                 )}
               >
                 <Icon
                   name="layout-left"
-                  className={isTabletLayoutEnabled ? 'size-[18px]' : 'h-[18px] w-[18px]'}
+                  className={tablet ? 'size-[18px]' : 'h-[18px] w-[18px]'}
                 />
               </button>
             </TooltipTrigger>

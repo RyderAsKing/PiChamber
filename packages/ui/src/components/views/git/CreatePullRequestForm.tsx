@@ -25,7 +25,8 @@ import { useGitBranches, useGitStore } from '@/stores/useGitStore';
 import { useGitHubPullRequestsStore } from '@/stores/useGitHubPullRequestsStore';
 import { useGitHubPrStatusStore } from '@/stores/useGitHubPrStatusStore';
 import { useGitHubSelectedRepo } from '@/stores/useGitHubScopeStore';
-import { validateCreatePullRequest } from '../github/pulls/pullLogic';
+import { onSubmitChord } from '@/lib/submitChord';
+import { createPullRequestErrors, type CreatePullRequestErrors } from '../github/pulls/pullLogic';
 import { GitHubMarkdownBody } from '../github/GitHubDetailScaffold';
 import { openPullRequestInSurface } from '../github/openPullRequestInSurface';
 import {
@@ -35,10 +36,10 @@ import {
   createPrSubmitLabel,
   deriveBaseBranchOptions,
   readCreatePrDraft,
-  resolveCreatePrDefaultBase,
   writeCreatePrDraft,
   type CreatePrMode,
 } from './createPullRequestLogic';
+import { errorMessage } from '@/lib/errorMessage';
 
 const DESCRIPTION_MAX_HEIGHT = 320;
 
@@ -58,15 +59,13 @@ export const CreatePullRequestForm: React.FC<{
   directory: string;
   headBranch: string;
   defaultBranch: string | null;
-  isFork: boolean;
-  upstreamDefaultBranch: string | null;
   hasUpstream: boolean;
   onCollapse: () => void;
   onCreated?: (number: number) => void;
-}> = ({ directory, headBranch, defaultBranch, isFork, upstreamDefaultBranch, hasUpstream, onCollapse, onCreated }) => {
+}> = ({ directory, headBranch, defaultBranch, hasUpstream, onCollapse, onCreated }) => {
   const apis = useRuntimeAPIs();
   const repo = useGitHubSelectedRepo(directory);
-  const resolvedDefault = resolveCreatePrDefaultBase({ isFork, upstreamDefaultBranch, defaultBranch });
+  const resolvedDefault = defaultBranch?.trim() || 'main';
   const draftKey = createPrDraftKey(directory, headBranch);
   const saved = readCreatePrDraft(draftKey);
 
@@ -79,9 +78,9 @@ export const CreatePullRequestForm: React.FC<{
   const [pushing, setPushing] = React.useState(false);
   const [baseMenuOpen, setBaseMenuOpen] = React.useState(false);
   const [baseSearch, setBaseSearch] = React.useState('');
-  const [fieldErrors, setFieldErrors] = React.useState<{ title?: string; head?: string; base?: string }>({});
+  const [fieldErrors, setFieldErrors] = React.useState<CreatePullRequestErrors>({});
   const [submitError, setSubmitError] = React.useState<string | null>(null);
-  const baseCustomized = React.useRef(false);
+  const baseCustomized = React.useRef(Boolean(saved?.base));
   const fieldRef = React.useRef<HTMLTextAreaElement>(null);
 
   // Adopt upstream default changes only while the user hasn't picked a base.
@@ -134,9 +133,9 @@ export const CreatePullRequestForm: React.FC<{
       setSubmitError('Select a repository first');
       return;
     }
-    const validation = validateCreatePullRequest({ title, head: headBranch, base });
-    setFieldErrors(validation.errors);
-    if (!validation.ok) return;
+    const errors = createPullRequestErrors({ title, head: headBranch, base });
+    setFieldErrors(errors);
+    if (Object.values(errors).some(Boolean)) return;
     const github = apis.github;
     if (!github) {
       setSubmitError('GitHub is not available in this runtime');
@@ -152,7 +151,7 @@ export const CreatePullRequestForm: React.FC<{
         try {
           await apis.git.gitPush(directory);
         } catch (error) {
-          setSubmitError(error instanceof Error ? error.message : 'Push failed. Create the pull request after pushing.');
+          setSubmitError(errorMessage(error, 'Push failed. Create the pull request after pushing.'));
           return;
         } finally {
           setPushing(false);
@@ -177,17 +176,7 @@ export const CreatePullRequestForm: React.FC<{
     }
   }, [busy, pushing, repo, title, body, headBranch, base, mode, hasUpstream, apis, directory, draftKey, onCreated]);
 
-  const handleModEnter = React.useCallback(
-    (event: React.KeyboardEvent) => {
-      if (event.nativeEvent.isComposing) return;
-      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.repeat) {
-        event.preventDefault();
-        event.stopPropagation();
-        void handleCreate();
-      }
-    },
-    [handleCreate],
-  );
+  const handleModEnter = (event: React.KeyboardEvent) => onSubmitChord(event, () => void handleCreate());
 
   return (
     <section aria-label="Create pull request" className="flex min-w-0 flex-col gap-2 py-0.5">

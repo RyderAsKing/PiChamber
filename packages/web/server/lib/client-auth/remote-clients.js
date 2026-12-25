@@ -1,299 +1,97 @@
-import { writeFileAtomic } from '../fs/atomic-write.js';
-import { withCrossProcessLock } from '../server/cross-process-lock.js';
+import {
+  MAX_LABEL_LENGTH, createRecordStore, hashSecret, matchesHash, now, randomHex, randomSecret, text, timestamp,
+} from './record-store.js';
 
-const STORE_VERSION = 1;
 const TOKEN_PREFIX = 'oc_client_';
-const TOKEN_BYTES = 32;
-const MAX_LABEL_LENGTH = 80;
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 
-const normalizeLabel = (value) => {
-  if (typeof value !== 'string') return 'Remote client';
-  const trimmed = value.trim();
-  if (!trimmed) return 'Remote client';
-  return trimmed.length > MAX_LABEL_LENGTH ? trimmed.slice(0, MAX_LABEL_LENGTH) : trimmed;
-};
-
-const normalizeTimestamp = (value) => {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const time = Date.parse(trimmed);
-  return Number.isFinite(time) ? new Date(time).toISOString() : null;
-};
-
-const normalizeOptionalString = (value) => {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-};
-
-const normalizeMetadata = (client) => ({
-  authMethod: normalizeOptionalString(client.authMethod),
-  pairingId: normalizeOptionalString(client.pairingId),
-  deviceName: normalizeOptionalString(client.deviceName),
-  devicePlatform: normalizeOptionalString(client.devicePlatform),
-  deviceModel: normalizeOptionalString(client.deviceModel),
-  appVersion: normalizeOptionalString(client.appVersion),
+/** What an issuer or a stored record says about a client; the rest is this module's. */
+const describe = (client) => ({
+  label: text(client.label)?.slice(0, MAX_LABEL_LENGTH) ?? 'Remote client',
+  expiresAt: timestamp(client.expiresAt),
+  clientKind: text(client.clientKind),
+  dedupeKey: text(client.dedupeKey),
+  authMethod: text(client.authMethod),
+  pairingId: text(client.pairingId),
+  deviceName: text(client.deviceName),
+  devicePlatform: text(client.devicePlatform),
+  deviceModel: text(client.deviceModel),
+  appVersion: text(client.appVersion),
 });
 
-const safeJsonParse = (raw) => {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-};
+const publicClient = ({ tokenHash: _tokenHash, dedupeKey: _dedupeKey, ...client }) => client;
 
-const constantTimeEqual = (left, right, crypto) => {
-  if (typeof left !== 'string' || typeof right !== 'string') return false;
-  const leftBuffer = Buffer.from(left, 'hex');
-  const rightBuffer = Buffer.from(right, 'hex');
-  if (leftBuffer.length !== rightBuffer.length) return false;
-  return crypto.timingSafeEqual(leftBuffer, rightBuffer);
-};
+const isValid = (client) => Boolean(client) && !client.revokedAt
+  && !(client.expiresAt && Date.parse(client.expiresAt) <= Date.now());
 
-export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storePath }) => {
-  const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
-  const nowIso = () => new Date().toISOString();
-  const generateId = () => crypto.randomBytes(12).toString('hex');
-  const generateToken = () => `${TOKEN_PREFIX}${crypto.randomBytes(TOKEN_BYTES).toString('base64url')}`;
-  let storeMutationQueue = Promise.resolve();
-
-  const withStoreMutation = async (fn) => {
-    const previous = storeMutationQueue;
-    let release;
-    storeMutationQueue = new Promise((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      // The queue orders one server; the file lock orders every server
-      // sharing this data directory.
-      return await withCrossProcessLock(`${storePath}.lock`, fn);
-    } finally {
-      release();
-    }
-  };
-
-  const normalizeStore = (payload) => ({
-    version: STORE_VERSION,
-    clients: Array.isArray(payload?.clients)
-      ? payload.clients
-        .filter((client) => client && typeof client === 'object')
-        .map((client) => ({
-          id: typeof client.id === 'string' ? client.id : generateId(),
-          label: normalizeLabel(client.label),
-          tokenHash: typeof client.tokenHash === 'string' ? client.tokenHash : '',
-          createdAt: typeof client.createdAt === 'string' ? client.createdAt : nowIso(),
-          lastUsedAt: typeof client.lastUsedAt === 'string' ? client.lastUsedAt : null,
-          revokedAt: typeof client.revokedAt === 'string' ? client.revokedAt : null,
-          expiresAt: normalizeTimestamp(client.expiresAt),
-          clientKind: normalizeOptionalString(client.clientKind),
-          dedupeKey: normalizeOptionalString(client.dedupeKey),
-          usesRelay: client.usesRelay === true,
-          lastTransport: client.lastTransport === 'relay' || client.lastTransport === 'direct' ? client.lastTransport : null,
-          ...normalizeMetadata(client),
-        }))
-        .filter((client) => client.tokenHash.length > 0)
-      : [],
+export const createRemoteClientAuthRuntime = ({ storePath }) => {
+  const store = createRecordStore({
+    file: storePath,
+    key: 'clients',
+    normalize: (client) => ({
+      id: text(client.id),
+      tokenHash: text(client.tokenHash) ?? '',
+      createdAt: text(client.createdAt),
+      lastUsedAt: text(client.lastUsedAt),
+      revokedAt: text(client.revokedAt),
+      ...describe(client),
+    }),
   });
 
-  const readStore = async () => {
-    try {
-      const raw = await fsPromises.readFile(storePath, 'utf8');
-      return normalizeStore(safeJsonParse(raw));
-    } catch (error) {
-      if (error?.code === 'ENOENT') return normalizeStore(null);
-      throw error;
-    }
-  };
+  const listClients = () => store.use((clients) => clients.map(publicClient));
 
-  const writeStore = async (store) => {
-    await writeFileAtomic(storePath, JSON.stringify(normalizeStore(store), null, 2), { fs: fsPromises });
-  };
-
-  const publicClient = (client) => ({
-    id: client.id,
-    label: client.label,
-    createdAt: client.createdAt,
-    lastUsedAt: client.lastUsedAt,
-    revokedAt: client.revokedAt,
-    expiresAt: client.expiresAt,
-    clientKind: client.clientKind,
-    authMethod: client.authMethod,
-    pairingId: client.pairingId,
-    deviceName: client.deviceName,
-    devicePlatform: client.devicePlatform,
-    deviceModel: client.deviceModel,
-    appVersion: client.appVersion,
-    usesRelay: client.usesRelay === true,
-    lastTransport: client.lastTransport ?? null,
+  const createClient = (details = {}) => store.use(async (clients, save) => {
+    const token = `${TOKEN_PREFIX}${randomSecret()}`;
+    const client = {
+      id: randomHex(12),
+      tokenHash: hashSecret(token),
+      createdAt: now(),
+      lastUsedAt: null,
+      revokedAt: null,
+      ...describe(details),
+    };
+    // One client per dedupe key. A token with a kind and a key also replaces
+    // the desktop's tokens from before either existed, which have only its
+    // label: they no longer pass the client-create gate and would stay forever.
+    const isReplaced = (entry) => entry.dedupeKey === client.dedupeKey
+      || (client.clientKind && entry.label === client.label && !entry.clientKind && !entry.dedupeKey);
+    await save([...(client.dedupeKey ? clients.filter((entry) => !isReplaced(entry)) : clients), client]);
+    return { client: publicClient(client), token };
   });
 
-  const listClients = async () => {
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      return store.clients.map(publicClient);
-    });
-  };
+  const revokeClient = (id) => store.use(async (clients, save) => {
+    const client = clients.find((entry) => entry.id === id);
+    if (!client) return { revoked: false };
+    client.revokedAt ??= now();
+    await save(clients);
+    return { revoked: true, client: publicClient(client) };
+  });
 
-  // Relay-transport demand from paired devices: any non-revoked, non-expired
-  // client that was paired over the relay OR was actually observed connecting
-  // through the relay tunnel (lastTransport). The observed transport is the
-  // authoritative signal — it covers records written before usesRelay existed
-  // and devices re-paired via a QR that carried no relay candidate.
-  const hasActiveRelayClients = async () => {
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      const now = Date.now();
-      return store.clients.some((client) => {
-        if (client.usesRelay !== true && client.lastTransport !== 'relay') return false;
-        if (client.revokedAt) return false;
-        const expires = Date.parse(client.expiresAt || '');
-        return !Number.isFinite(expires) || expires > now;
-      });
-    });
-  };
+  const purgeRevokedClients = () => store.use(async (clients, save) => {
+    const kept = clients.filter((entry) => !entry.revokedAt);
+    if (kept.length < clients.length) await save(kept);
+    return { purged: clients.length - kept.length };
+  });
 
-  const createClient = async ({
-    label,
-    expiresAt,
-    clientKind,
-    dedupeKey,
-    authMethod,
-    pairingId,
-    deviceName,
-    devicePlatform,
-    deviceModel,
-    appVersion,
-    usesRelay,
-  } = {}) => {
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      const normalizedDedupeKey = normalizeOptionalString(dedupeKey);
-      const token = generateToken();
-      const client = {
-        id: generateId(),
-        label: normalizeLabel(label),
-        tokenHash: hashToken(token),
-        createdAt: nowIso(),
-        lastUsedAt: null,
-        revokedAt: null,
-        expiresAt: normalizeTimestamp(expiresAt),
-        clientKind: normalizeOptionalString(clientKind),
-        dedupeKey: normalizedDedupeKey,
-        authMethod: normalizeOptionalString(authMethod),
-        pairingId: normalizeOptionalString(pairingId),
-        deviceName: normalizeOptionalString(deviceName),
-        devicePlatform: normalizeOptionalString(devicePlatform),
-        deviceModel: normalizeOptionalString(deviceModel),
-        appVersion: normalizeOptionalString(appVersion),
-        usesRelay: usesRelay === true,
-      };
-      if (normalizedDedupeKey) {
-        store.clients = store.clients.filter((entry) => entry.dedupeKey !== normalizedDedupeKey);
-        // Migrate pre-clientKind desktop tokens: a deduped, kind-tagged mint
-        // supersedes legacy records with the same label that carry neither a
-        // kind nor a dedupe key — those tokens can no longer pass the
-        // desktop-local client-create gate and would otherwise linger forever.
-        if (client.clientKind) {
-          store.clients = store.clients.filter((entry) =>
-            !(entry.label === client.label && !entry.clientKind && !entry.dedupeKey));
-        }
-      }
-      store.clients.push(client);
-      await writeStore(store);
-      return { client: publicClient(client), token };
-    });
-  };
+  // For credentials that name a client without its token. An encrypted URL
+  // token embeds the principal, so one minted moments before a revocation is
+  // refused here when it opens a connection, though it has not expired.
+  const isClientValid = (id) => store.use((clients) => isValid(clients.find((entry) => entry.id === id)));
 
-  const revokeClient = async (id) => {
-    if (typeof id !== 'string' || id.trim().length === 0) {
-      return { revoked: false };
-    }
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      const client = store.clients.find((entry) => entry.id === id);
-      if (!client) return { revoked: false };
-      if (!client.revokedAt) client.revokedAt = nowIso();
-      await writeStore(store);
-      return { revoked: true, client: publicClient(client) };
-    });
-  };
+  // The file is shared with other processes, which cannot report a revocation
+  // here, so the revocation coordinator polls this. A failed read rejects:
+  // the caller tries again instead of taking it for an empty list.
+  const listRevokedClientIds = () => store.use((clients) => clients.filter((entry) => entry.revokedAt).map((entry) => entry.id));
 
-  const purgeRevokedClients = async () => {
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      const before = store.clients.length;
-      store.clients = store.clients.filter((entry) => !entry.revokedAt);
-      const purged = before - store.clients.length;
-      if (purged > 0) {
-        await writeStore(store);
-      }
-      return { purged };
-    });
-  };
-
-  // Establishment-time principal validation for credentials that cannot be
-  // re-checked from their bearer form — the encrypted URL token embeds the
-  // principal, so revocation must be re-checked against the store whenever
-  // such a token is used to establish a connection. This closes the
-  // mint/open race: a URL token minted moments before revocation is denied
-  // at open time even though its 60-second TTL has not elapsed.
-  const isClientValid = async (id) => {
-    if (typeof id !== 'string' || id.trim().length === 0) return false;
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      const client = store.clients.find((entry) => entry.id === id);
-      if (!client || client.revokedAt) return false;
-      const expires = Date.parse(client.expiresAt || '');
-      return !Number.isFinite(expires) || expires > Date.now();
-    });
-  };
-
-  // Cross-process revocation propagation surface: the credential store is a
-  // file shared with other processes (pairing CLI), so a second process
-  // cannot emit revocations here. The live-revocation coordinator polls this
-  // bounded list and closes affected connections; a failed read must be
-  // retried by the caller, not treated as an authoritative empty result.
-  const listRevokedClientIds = async () => {
-    return withStoreMutation(async () => {
-      const store = await readStore();
-      return store.clients.filter((entry) => entry.revokedAt).map((entry) => entry.id);
-    });
-  };
-
-  const authenticateBearerToken = async (token, req) => {
-    if (typeof token !== 'string' || !token.startsWith(TOKEN_PREFIX)) {
-      return null;
-    }
-    // Which transport carried this request: the relay tunnel proxy stamps every
-    // forwarded request with x-pichamber-relay-connection; anything else is a
-    // direct (local/LAN/tunnel-URL) request. Feeds device display AND relay
-    // demand (hasActiveRelayClients), so a relay request must never be
-    // misclassified as direct.
-    const transport = req?.headers?.['x-pichamber-relay-connection'] ? 'relay' : 'direct';
-    return withStoreMutation(async () => {
-      const tokenHash = hashToken(token);
-      const store = await readStore();
-      const client = store.clients.find((entry) => !entry.revokedAt && constantTimeEqual(entry.tokenHash, tokenHash, crypto));
-      if (!client) return null;
-      if (client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) return null;
-      const now = Date.now();
-      const lastUsedAt = Date.parse(client.lastUsedAt || '');
-      // Self-heal the paired-over-relay flag from the authoritative signal: a
-      // request that arrived through the tunnel proves this device uses the
-      // relay, regardless of what the pairing-time snapshot recorded. Sticky on
-      // purpose — a later LAN request must not turn the relay host off again.
-      const healUsesRelay = transport === 'relay' && client.usesRelay !== true;
-      if (healUsesRelay) client.usesRelay = true;
-      // Write on the throttle interval — or immediately when the transport
-      // changed, so a LAN⇄relay switch is visible right away, not a minute late.
-      if (healUsesRelay || !Number.isFinite(lastUsedAt) || now - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS || client.lastTransport !== transport) {
-        client.lastUsedAt = new Date(now).toISOString();
-        client.lastTransport = transport;
-        await writeStore(store);
+  const authenticateBearerToken = async (token) => {
+    if (typeof token !== 'string' || !token.startsWith(TOKEN_PREFIX)) return null;
+    return store.use(async (clients, save) => {
+      const client = clients.find((entry) => !entry.revokedAt && matchesHash(entry.tokenHash, token));
+      if (!isValid(client)) return null;
+      const lastUsedAt = Date.parse(client.lastUsedAt ?? '');
+      if (!Number.isFinite(lastUsedAt) || Date.now() - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS) {
+        client.lastUsedAt = now();
+        await save(clients);
       }
       return { ok: true, clientId: client.id, sessionToken: client.id, client: publicClient(client) };
     });
@@ -303,7 +101,6 @@ export const createRemoteClientAuthRuntime = ({ fsPromises, path, crypto, storeP
     authenticateBearerToken,
     createClient,
     listClients,
-    hasActiveRelayClients,
     purgeRevokedClients,
     revokeClient,
     isClientValid,

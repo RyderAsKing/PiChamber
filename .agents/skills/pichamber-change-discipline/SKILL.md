@@ -15,7 +15,7 @@ Identify existing behavior covered by tests or callers; preserve it unless the r
 
 Pi owns sessions, providers, resources, prompts, skills, extensions, and the
 session daemon. PiChamber owns the workspace UI, `/api/pi/*` facade, runtime
-transport, authentication, server lifecycle, relay, and native shells. Keep Pi
+transport, authentication, server lifecycle, and native shells. Keep Pi
 behavior behind `piClient` and the server's Pi routes. Do not rebuild Pi
 semantics in components, stores, or Electron code.
 
@@ -37,7 +37,7 @@ When instructions materially conflict, stop and resolve the conflict instead of 
 | Module contract | Exported API/type or documented module invariant | Inspect consumers; update contract tests and owning docs |
 | Cross-workspace contract | Shared UI/runtime/package shape consumed by multiple workspaces | Trace every actual consumer and runtime; validate across workspaces |
 | Persisted or external behavior | Stored settings/data, routes, IDs, files, CLI output | Define compatibility, round-trip, failure, and conversion behavior for existing consumers |
-| Platform/runtime behavior | Electron, hosted mobile, Capacitor mobile, relay, native or packaged behavior | Run the relevant runtime/build/integration validation |
+| Platform/runtime behavior | Electron, hosted mobile, Capacitor mobile, native or packaged behavior | Run the relevant runtime/build/integration validation |
 
 Apply every matching category. Do not escalate local work into workspace-wide ritual, and do not treat a type-only export as local merely because it emits no JavaScript.
 
@@ -110,7 +110,10 @@ Each behavior is proven once, by the smallest test that would fail if it broke.
 - Test at the module's public entry, where users or other modules meet it. Lower layers get their own cases only for logic the entry cannot reach cheaply, such as parsers and edge-heavy pure functions.
 - Variants are table rows (`it.each`): settings, error codes, platforms, malformed inputs.
 - Give each external system one stateful fake per test file, or a plain shared module when several files need it. The fake behaves like the real system; a case states only its situation and checks the result. `packages/web/server/lib/tailscale/tailscale.test.js` is the example.
+- Mount UI components and hooks on the shared test page, `packages/ui/src/test-kit/page.tsx`: render the real component, press what a user presses, read what the page says. No hand-made DOM. When the page lacks something a test needs, add it there.
 - Assert what is left behind: state, response, files, commands that changed something. Prefer observable contracts, failure handling, rollback, and operation counts.
+- Never touch the real machine's PiChamber or Pi data. Web tests get a throwaway `PICHAMBER_DATA_DIR` from `packages/web/test/data-dir-setup.ts`; elsewhere, set the data folder and `HOME` to temporary ones before importing the module, since some modules read them on load.
+- A test that expects a command to be refused runs it for real once the refusal breaks, and `test:gaps` breaks refusals on purpose. Point the command at made-up places first: service managers, service files, global installs, `/etc`. The web setup file above refuses these; other packages have no such guard.
 - Leave to other tools: types to type-check, class names and copy to screenshots, source text to review. When a feature is removed, its tests go with it; stored data that still needs converting keeps one migration case.
 - A test file longer than its source is a prompt to rework it before adding to it.
 - Before deleting or rewriting tests, run `bun run test:gaps <source files> <test files>` on the old and new versions. The new version must catch every break that matters from the old one. A case listed as catching nothing extra is a candidate to read, since races and security rules are hard to break with one-line changes.
@@ -124,7 +127,7 @@ Each behavior is proven once, by the smallest test that would fail if it broke.
 - Run focused regression tests for the changed contract.
 - Preserve unrelated changes encountered in shared files.
 - Re-read the owning docs and update them when the implementation changed their truth.
-- Do not claim runtime, relay, performance, or platform correctness from type-check/lint alone.
+- Do not claim runtime, performance, or platform correctness from type-check/lint alone.
 
 ## Common Failure Modes
 

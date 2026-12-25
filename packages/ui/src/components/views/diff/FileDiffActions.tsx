@@ -18,7 +18,7 @@ export interface FileDiffActionButtonProps {
   onClick: () => void;
 }
 
-export const FileDiffActionButton: React.FC<FileDiffActionButtonProps> = ({
+const FileDiffActionButton: React.FC<FileDiffActionButtonProps> = ({
   label,
   text,
   icon,
@@ -57,6 +57,8 @@ export interface FileDiffActionsProps {
   staged: boolean;
   /** Part of the file is already staged, so its actions reach only the rest. */
   partlyStaged?: boolean;
+  /** Git cannot revert a file in conflict, and staging it says it is resolved. */
+  conflicted?: boolean;
   busyAction: FileDiffAction | null;
   disabled: boolean;
   onAction: (action: FileDiffAction) => void;
@@ -66,6 +68,7 @@ export const FileDiffActions = React.memo<FileDiffActionsProps>(function FileDif
   filePath,
   staged,
   partlyStaged = false,
+  conflicted = false,
   busyAction,
   disabled,
   onAction,
@@ -83,7 +86,7 @@ export const FileDiffActions = React.memo<FileDiffActionsProps>(function FileDif
         />
       ) : (
         <>
-          <FileDiffActionButton
+          {conflicted ? null : <FileDiffActionButton
             label={partlyStaged ? `Revert unstaged changes in ${filePath}` : `Revert changes in ${filePath}`}
             text={partlyStaged ? 'Revert unstaged' : 'Revert'}
             icon="arrow-go-back"
@@ -91,10 +94,10 @@ export const FileDiffActions = React.memo<FileDiffActionsProps>(function FileDif
             disabled={disabled}
             tone="failure"
             onClick={() => onAction('discard')}
-          />
+          />}
           <FileDiffActionButton
-            label={partlyStaged ? `Stage the rest of ${filePath}` : `Stage ${filePath}`}
-            text={partlyStaged ? 'Stage the rest' : 'Stage'}
+            label={conflicted ? `Mark ${filePath} as resolved` : partlyStaged ? `Stage the rest of ${filePath}` : `Stage ${filePath}`}
+            text={conflicted ? 'Mark as resolved' : partlyStaged ? 'Stage the rest' : 'Stage'}
             icon="add"
             loading={busyAction === 'stage'}
             disabled={disabled}

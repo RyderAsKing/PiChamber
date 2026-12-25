@@ -1,58 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { expect, test } from 'vitest';
 
-import { isValidProfileKey, resolveServerProfile } from './server-profile.js';
+import { resolveServerProfile } from './server-profile.js';
 
-describe('server profile', () => {
-  it('separates installed and development web servers on the same port', () => {
-    const installed = resolveServerProfile({ env: {}, port: 3000, runtime: 'web', version: '0.9.0' });
-    const dev = resolveServerProfile({
-      env: { PICHAMBER_SERVER_PROFILE_KIND: 'dev' },
-      port: 3000,
-      runtime: 'web',
-      version: '0.9.0',
-    });
-    expect(installed.profileKey).toBe('web-p3000');
-    expect(dev.profileKey).toBe('web-dev-p3000');
-    expect(installed.profileKey).not.toBe(dev.profileKey);
-    expect(installed.serverInstanceId).not.toBe(dev.serverInstanceId);
-  });
+test.each([
+  ['installed web server', { port: 3000 }, 'web-p3000', false],
+  ['web server on another port', { port: 3902 }, 'web-p3902', false],
+  ['web server on a port the system picks', { port: 0 }, 'web-pauto', false],
+  ['development web server', { env: { PICHAMBER_SERVER_PROFILE_KIND: 'dev' }, port: 3000 }, 'web-dev-p3000', true],
+  ['desktop app', { env: { PICHAMBER_RUNTIME: 'desktop' }, port: 4000 }, 'desktop', false],
+  ['desktop app in development', { env: { PICHAMBER_RUNTIME: 'desktop', PICHAMBER_ELECTRON_DEV: '1' } }, 'desktop-dev', true],
+  // A name someone typed is hashed, never used as a path.
+  ['named profile', { env: { PICHAMBER_SERVER_PROFILE: '../../evil' }, port: 3000 }, expect.stringMatching(/^custom-[0-9a-f]{16}$/), false],
+  ['named development profile', { env: { PICHAMBER_SERVER_PROFILE: 'mine', PICHAMBER_SERVER_PROFILE_KIND: 'dev' } }, expect.stringMatching(/^custom-/), true],
+])('%s keeps one profile across launches', (_name, options, profileKey, development) => {
+  const [first, second] = [0, 1].map(() => resolveServerProfile({ env: {}, ...options }));
+  expect(first).toMatchObject({ profileKey, development });
+  expect(second.profileKey).toBe(first.profileKey);
+  expect(second.serverInstanceId).not.toBe(first.serverInstanceId);
+});
 
-  it('separates web servers on different ports', () => {
-    const a = resolveServerProfile({ env: {}, port: 3000 });
-    const b = resolveServerProfile({ env: {}, port: 3902 });
-    expect(a.profileKey).not.toBe(b.profileKey);
-  });
-
-  it('uses stable desktop profiles without ports', () => {
-    const installed = resolveServerProfile({ env: { PICHAMBER_RUNTIME: 'desktop' } });
-    const dev = resolveServerProfile({ env: { PICHAMBER_RUNTIME: 'desktop', PICHAMBER_ELECTRON_DEV: '1' } });
-    expect(installed.profileKey).toBe('desktop');
-    expect(dev.profileKey).toBe('desktop-dev');
-  });
-
-  it('hashes explicit profile overrides instead of using them as paths', () => {
-    const profile = resolveServerProfile({ env: { PICHAMBER_SERVER_PROFILE: '../../evil' }, port: 3000 });
-    expect(isValidProfileKey(profile.profileKey)).toBe(true);
-    expect(profile.profileKey).toMatch(/^custom-[0-9a-f]{16}$/);
-    expect(profile.profileKey).not.toContain('.');
-  });
-
-  it('preserves development replacement behavior for explicit profiles', () => {
-    const profile = resolveServerProfile({
-      env: {
-        PICHAMBER_SERVER_PROFILE: 'isolated-dev',
-        PICHAMBER_SERVER_PROFILE_KIND: 'dev',
-      },
-      port: 3000,
-    });
-    expect(profile.source).toBe('custom');
-    expect(profile.development).toBe(true);
-  });
-
-  it('keeps the profile key stable for one logical server across launches', () => {
-    const first = resolveServerProfile({ env: {}, port: 3000 });
-    const second = resolveServerProfile({ env: {}, port: 3000 });
-    expect(first.profileKey).toBe(second.profileKey);
-    expect(first.serverInstanceId).not.toBe(second.serverInstanceId);
-  });
+test('refuses a profile name that is too long', () => {
+  expect(() => resolveServerProfile({ env: { PICHAMBER_SERVER_PROFILE: 'a'.repeat(129) } })).toThrow('too long');
 });

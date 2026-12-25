@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { AgentThinkingLoader } from '@/components/chat/AgentThinkingLoader';
+import { WorkingMark } from '@/components/ui/WorkingMark';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,31 +11,18 @@ import {
 import { cn } from '@/lib/utils';
 import { toast } from '@/components/ui';
 import {
-  canOfferCompletedWorktreeActions,
   describeWorktreeRestoreFailure,
   isWorktreePromptPending,
   isWorktreeTaskCompleted,
   restoreWorktreeFailedSend,
 } from '@/components/chat/composer/submit/worktreeFailedSend';
 import { useWorktreeCreationStore, type WorktreeCreationEntry } from '@/stores/useWorktreeCreationStore';
-import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { DESKTOP_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/header/HeaderIconActionButton';
+import { HEADER_BUTTON_CLASS } from '@/components/layout/header/headerButton';
+import { hashText } from '@/lib/hash';
 
-/**
- * Concise stable task identifier for screen-reader Restore draft names.
- * Full task keys are long intent JSON or timestamp draft IDs; a 32-bit FNV-1a
- * hash rendered in base36 stays short while distinguishing concurrent rows
- * that share the same source directory and start ref.
- */
-const shortWorktreeTaskId = (key: string): string => {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < key.length; index += 1) {
-    hash ^= key.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(36).padStart(7, '0').slice(-6);
-};
+/** A task's key is long JSON or a draft id; screen readers get a short name that still tells rows of the same folder and branch apart. */
+const shortWorktreeTaskId = (key: string): string => hashText(key).padStart(7, '0').slice(-6);
 
 export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> = ({
   variant = 'desktop',
@@ -68,7 +55,7 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
   const openWorktree = (entry: WorktreeCreationEntry): void => {
     // Completed-only: never open prompt-dispatch-pending entries. Opening
     // would clear the retained recovery snapshot while dispatch is unsettled.
-    if (!canOfferCompletedWorktreeActions(entry)) return;
+    if (!isWorktreeTaskCompleted(entry)) return;
     const receipt = entry.receipt;
     if (!receipt) return;
     const sessionState = useSessionUIStore.getState();
@@ -81,7 +68,6 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
       sessionState.openNewSessionDraft({ directoryOverride: receipt.path });
     }
     useWorktreeCreationStore.getState().clearEntry(entry.key);
-    useUIStore.getState().setActiveMainTab('chat');
     setOpen(false);
   };
 
@@ -92,7 +78,7 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
           type="button"
           className={cn(
             variant === 'desktop'
-              ? DESKTOP_HEADER_ICON_BUTTON_CLASS
+              ? HEADER_BUTTON_CLASS
               : 'pointer-events-auto inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-sidebar px-3 typography-ui-label font-medium text-foreground shadow-lg hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
             variant === 'desktop' && 'relative w-auto px-2.5',
           )}
@@ -107,7 +93,7 @@ export const BackgroundTasksMenu: React.FC<{ variant?: 'desktop' | 'mobile' }> =
           }}
         >
           {activeCount > 0 ? (
-            <AgentThinkingLoader variant="inline" text={null} animationType="spinner" />
+            <WorkingMark size="sm" />
           ) : (
             <Icon name="task" className="size-[18px]" />
           )}
@@ -157,7 +143,7 @@ const BackgroundTaskRow: React.FC<{
     <div className="flex items-start gap-3 px-3 py-3">
       <div className="mt-0.5 shrink-0">
         {active || pending ? (
-          <AgentThinkingLoader variant="inline" text={null} animationType="spinner" />
+          <WorkingMark size="sm" />
         ) : failed ? (
           <Icon name="alert" className="size-4 text-[var(--status-error)]" />
         ) : (

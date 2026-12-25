@@ -8,100 +8,88 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
-  type DragStartEvent,
 } from '@dnd-kit/core';
-
-import type { SessionShelfSection } from '@/lib/sessionShelf';
 import { cn } from '@/lib/utils';
 import { isSessionPinned, useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { updateSessionShelf } from './hooks/useSessionShelves';
-import type { SessionShelves, ShelfListItem } from './sessionShelves';
-import { SessionShelfRowContext, type SessionShelfRowState } from './sessionShelfRowContext';
+import { SessionRow } from './SessionRow';
+import type { SessionShelves } from './sessionShelves';
+import { SessionShelfRowContext } from './sessionShelfRowContext';
+import { useSidebar } from './sidebarContext';
 import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
-import type { ProjectSection, SessionNode } from './types';
+import { readStoredSet, writeStored } from './sidebarStorage';
+import type { SessionListItem } from './types';
 
-export interface ThreadsListItem {
-  node: SessionNode;
-  project: ProjectSection['project'];
-  projectLabel: string;
-  isPinned: boolean;
-  timestamp: number;
-  globalSession: boolean;
-}
-
-export type ShelfId = 'snoozed' | 'archived';
-type DropTarget = 'pinned' | 'active';
-
-const SHELF_LABELS: Record<ShelfId, string> = {
-  snoozed: 'Snoozed',
-  archived: 'Archived',
-};
-
-const isShelfId = (id: unknown): id is ShelfId => id === 'snoozed' || id === 'archived';
-
+const EXPANDED_SHELVES_KEY = 'oc.sidebar.shelves.expanded';
 // Archived can hold hundreds of sessions, so it opens on a short page.
 const ARCHIVED_FIRST_PAGE = 10;
 const ARCHIVED_PAGE = 20;
 
-const EXPANDED_SHELVES_STORAGE_KEY = 'oc.sidebar.shelves.expanded';
+export const SessionCards: React.FC<{ items: readonly SessionListItem[]; showFolder?: boolean }> = ({ items, showFolder = true }) => (
+  items.map(({ node, project }) => <SessionRow key={node.session.id} node={node} project={project} showFolder={showFolder} />)
+);
 
-const readExpandedShelves = (): Set<ShelfId> => {
-  try {
-    const raw = getDeferredSafeStorage().getItem(EXPANDED_SHELVES_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    if (!Array.isArray(parsed)) return new Set();
-    // Values from retired shelves (`settled`) are ignored.
-    return new Set(parsed.filter(isShelfId));
-  } catch {
-    return new Set();
-  }
+/** A section at the bottom of a list that starts folded; which ones are open is kept per device. */
+const Shelf: React.FC<{ id: string; label: string; items: readonly SessionListItem[]; paged?: boolean; showFolder?: boolean }> = ({
+  id, label, items, paged = false, showFolder,
+}) => {
+  const searching = useSidebar().query !== '';
+  const currentId = useSessionUIStore((state) => state.currentSessionId);
+  const [opened, setOpened] = React.useState(() => readStoredSet(EXPANDED_SHELVES_KEY).has(id));
+  const [limit, setLimit] = React.useState(ARCHIVED_FIRST_PAGE);
+  if (items.length === 0) return null;
+
+  const expanded = searching || opened;
+  const toggle = () => {
+    const shelves = readStoredSet(EXPANDED_SHELVES_KEY);
+    if (opened) shelves.delete(id);
+    else shelves.add(id);
+    writeStored(EXPANDED_SHELVES_KEY, [...shelves]);
+    setOpened(!opened);
+    setLimit(ARCHIVED_FIRST_PAGE);
+  };
+  const remaining = paged && !searching ? Math.max(0, items.length - limit) : 0;
+  // The open session stays listed even past the page.
+  const visible = remaining > 0 ? items.filter((item, index) => index < limit || item.node.session.id === currentId) : items;
+  return (
+    <section aria-label={label} data-session-shelf={id}>
+      <SidebarSectionHeading label={label} count={items.length} expanded={expanded} onToggle={toggle} />
+      {expanded ? <SessionCards items={visible} showFolder={showFolder} /> : null}
+      {expanded && remaining > 0 ? (
+        <SidebarSessionLikeButton icon="arrow-down-s" onClick={() => setLimit(limit + ARCHIVED_PAGE)}>
+          {`Show ${Math.min(ARCHIVED_PAGE, remaining)} more`}
+        </SidebarSessionLikeButton>
+      ) : null}
+    </section>
+  );
 };
 
-/** Shelves start collapsed; which ones are open is remembered per device. */
-const useExpandedShelves = () => {
-  const [expanded, setExpanded] = React.useState<Set<ShelfId>>(readExpandedShelves);
-  const toggle = React.useCallback((id: ShelfId) => {
-    setExpanded((previous) => {
-      const next = new Set(previous);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      try {
-        getDeferredSafeStorage().setItem(EXPANDED_SHELVES_STORAGE_KEY, JSON.stringify([...next]));
-      } catch { /* ignored */ }
-      return next;
-    });
-  }, []);
-  return { expanded, toggle };
-};
+const NO_ITEMS: readonly SessionListItem[] = [];
 
-type RenderSessionNode = (
-  node: SessionNode,
-  depth?: number,
-  groupDirectory?: string | null,
-  projectId?: string | null,
-  archivedBucket?: boolean,
-  secondaryMeta?: { projectLabel?: string | null; branchLabel?: string | null; showFolderLabel?: boolean; globalSession?: boolean } | null,
-  renderContext?: 'project' | 'recent',
-) => React.ReactNode;
+/** Snoozed and Archived, at the bottom of the sidebar. */
+export const BottomShelves: React.FC<{
+  snoozed?: readonly SessionListItem[];
+  archived: readonly SessionListItem[];
+  showFolder?: boolean;
+}> = ({ snoozed = NO_ITEMS, archived, showFolder }) => (
+  <div className="mt-auto pt-1">
+    <Shelf id="snoozed" label="Snoozed" items={snoozed} showFolder={showFolder} />
+    <Shelf id="archived" label="Archived" items={archived} showFolder={showFolder} paged />
+  </div>
+);
 
-const DropZone: React.FC<{
-  target: DropTarget;
-  dragging: boolean;
-  className?: string;
-  children: React.ReactNode;
-}> = ({ target, dragging, className, children }) => {
-  const { setNodeRef, isOver } = useDroppable({ id: `shelf-drop:${target}`, data: { type: 'shelf', target } });
+type DropTarget = 'pinned' | 'active';
+
+const DropZone: React.FC<{ target: DropTarget; dragging: boolean; children: React.ReactNode }> = ({ target, dragging, children }) => {
+  const { setNodeRef, isOver } = useDroppable({ id: target });
   return (
     <div
       ref={setNodeRef}
-      data-shelf-drop={target}
       className={cn(
         'rounded-xl transition-colors',
         dragging && 'outline outline-1 -outline-offset-1 outline-transparent',
         dragging && isOver && 'bg-interactive-hover outline-[var(--interactive-border)]',
-        className,
       )}
     >
       {children}
@@ -109,225 +97,93 @@ const DropZone: React.FC<{
   );
 };
 
-const THREADS_SHELVES: readonly ShelfId[] = ['snoozed', 'archived'];
-
-/**
- * The collapsible Snoozed and Archived sections at the bottom of the Threads
- * list, the By folder tree, and Workspace. A collapsed section shows only its
- * heading, even when it holds the open session; Archived pages its rows.
- */
-export const SessionShelfStack = <T extends ShelfListItem>({
-  shelfIds,
-  shelves,
-  renderItem,
-  hasSessionSearchQuery,
-  mobileVariant = false,
-  className,
-}: {
-  shelfIds: readonly ShelfId[];
-  shelves: Partial<Record<ShelfId, readonly T[]>>;
-  renderItem: (item: T) => React.ReactNode;
-  hasSessionSearchQuery: boolean;
-  mobileVariant?: boolean;
-  className?: string;
-}): React.ReactNode => {
-  const { expanded, toggle } = useExpandedShelves();
-  const currentSessionId = useSessionUIStore((state) => state.currentSessionId);
-  const [archivedLimit, setArchivedLimit] = React.useState(ARCHIVED_FIRST_PAGE);
-
-  // While searching, every match shows; shelves open so results are not hidden.
-  const isExpanded = (id: ShelfId) => hasSessionSearchQuery || expanded.has(id);
-  const visibleIds = shelfIds.filter((id) => (shelves[id]?.length ?? 0) > 0);
-  if (visibleIds.length === 0) return null;
-
-  const pagedRows = (id: ShelfId, rows: readonly T[]): readonly T[] => {
-    if (id !== 'archived' || hasSessionSearchQuery || rows.length <= archivedLimit) return rows;
-    const visible = rows.slice(0, archivedLimit);
-    // The open session stays visible even past the page.
-    const current = rows.find((item) => item.node.session.id === currentSessionId);
-    return current && !visible.includes(current) ? [...visible, current] : visible;
-  };
-
-  return (
-    <div className={className}>
-      {visibleIds.map((id) => {
-        const rows = shelves[id] ?? [];
-        const shelfExpanded = isExpanded(id);
-        const visibleRows = shelfExpanded ? pagedRows(id, rows) : [];
-        const remaining = id === 'archived' && shelfExpanded && !hasSessionSearchQuery
-          ? rows.length - Math.min(archivedLimit, rows.length)
-          : 0;
-        return (
-          <section key={id} aria-label={SHELF_LABELS[id]} data-session-shelf={id}>
-            <SidebarSectionHeading
-              label={SHELF_LABELS[id]}
-              count={rows.length}
-              expanded={shelfExpanded}
-              onToggle={() => {
-                if (id === 'archived') setArchivedLimit(ARCHIVED_FIRST_PAGE);
-                toggle(id);
-              }}
-            />
-            {visibleRows.map(renderItem)}
-            {remaining > 0 ? (
-              <SidebarSessionLikeButton
-                icon="arrow-down-s"
-                mobileVariant={mobileVariant}
-                onClick={() => setArchivedLimit((limit) => limit + ARCHIVED_PAGE)}
-              >
-                {`Show ${Math.min(ARCHIVED_PAGE, remaining)} more`}
-              </SidebarSessionLikeButton>
-            ) : null}
-          </section>
-        );
-      })}
-    </div>
-  );
-};
-
-interface SidebarThreadsListProps {
-  items: readonly ThreadsListItem[];
-  shelves: SessionShelves<ThreadsListItem>;
-  /** Archived sessions, newest first; empty while searching, when they show in place. */
-  archived: readonly ThreadsListItem[];
-  renderSessionNode: RenderSessionNode;
-  hasSessionSearchQuery: boolean;
-  mobileVariant: boolean;
-  emptyState: React.ReactNode;
-  searchEmptyState: React.ReactNode;
+interface DraggedSession {
+  sessionId: string;
+  sessionDirectory: string | null;
+  sessionTitle: string;
 }
 
+/** Dropping a session pins or unpins it, and wakes a snoozed one. */
+const dropSession = ({ sessionId, sessionDirectory: directory }: DraggedSession, wasSnoozed: boolean, target: DropTarget) => {
+  if (wasSnoozed) updateSessionShelf(sessionId, { snoozedUntil: null }, directory, 'Could not wake the session');
+  const pins = useSessionPinnedStore.getState();
+  if (directory && isSessionPinned(pins.ids, directory, sessionId) !== (target === 'pinned')) pins.toggle({ directory, sessionId });
+};
+
 /**
- * The Threads view: Pinned, then sessions running now, then every other
- * session by when it was last active, with the collapsible Snoozed and
- * Archived sections anchored at the bottom of the sidebar. On desktop a
- * session can be dragged to Pinned or back to the list.
+ * The Threads view: Pinned, then sessions running now, then every other by
+ * when it was last active, with Snoozed and Archived at the bottom. With a
+ * pointer a session can be dragged to Pinned or back to the list.
  */
-const SidebarThreadsListComponent: React.FC<SidebarThreadsListProps> = ({
-  items,
-  shelves,
-  archived,
-  renderSessionNode,
-  hasSessionSearchQuery,
-  mobileVariant,
-  emptyState,
-  searchEmptyState,
-}) => {
-  const [dragging, setDragging] = React.useState<{ sessionId: string; title: string; width: number | null } | null>(null);
-
+export const SidebarThreadsList: React.FC<{
+  shelves: SessionShelves;
+  archived: readonly SessionListItem[];
+}> = ({ shelves, archived }) => {
+  const { mobileVariant, query } = useSidebar();
+  const [dragged, setDragged] = React.useState<(DraggedSession & { width?: number }) | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
+  const { pinned, working, active, snoozed } = shelves;
 
-  const rowState = React.useMemo<SessionShelfRowState>(
-    () => ({ sectionById: shelves.sectionById, wokeIds: shelves.wokeIds }),
-    [shelves.sectionById, shelves.wokeIds],
-  );
-
-  const renderItem = (item: ThreadsListItem) => (
-    <React.Fragment key={item.node.session.id}>
-      {renderSessionNode(
-        item.node,
-        0,
-        item.node.session.directory ?? item.project.normalizedPath,
-        item.project.id,
-        false,
-        { projectLabel: item.projectLabel, showFolderLabel: true, globalSession: item.globalSession },
-        'project',
-      )}
-    </React.Fragment>
-  );
-
-  const handleDragStart = (event: DragStartEvent) => {
-    const data = event.active.data.current as { type?: string; sessionId?: string; sessionTitle?: string } | undefined;
-    if (data?.type !== 'session' || !data.sessionId) return;
-    const width = event.active.rect.current.initial?.width;
-    setDragging({ sessionId: data.sessionId, title: data.sessionTitle ?? 'Session', width: typeof width === 'number' ? width : null });
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    setDragging(null);
-    const active = event.active.data.current as { type?: string; sessionId?: string; sessionDirectory?: string | null } | undefined;
-    const over = event.over?.data.current as { type?: string; target?: DropTarget } | undefined;
-    if (active?.type !== 'session' || !active.sessionId || over?.type !== 'shelf' || !over.target) return;
-    const sessionId = active.sessionId;
-    const directory = active.sessionDirectory ?? null;
-    const from = shelves.sectionById.get(sessionId);
-    if (!from) return;
-    moveSession(sessionId, directory, from, over.target);
-  };
-
-  if (items.length === 0 && archived.length === 0) {
-    return <>{hasSessionSearchQuery ? searchEmptyState : emptyState}</>;
-  }
-
-  const isDragging = Boolean(dragging);
-  const showPinned = shelves.pinned.length > 0 || isDragging;
-  const showWorking = shelves.working.length > 0;
-  // "Recent" only needs a name when another section sits beside it.
-  const showRecentHeading = showPinned || showWorking
-    || shelves.snoozed.length > 0 || archived.length > 0;
+  const showPinned = pinned.length > 0 || dragged !== null;
+  const showWorking = working.length > 0;
+  // "Recent" only needs a name beside another section.
+  const showRecentHeading = showPinned || showWorking || snoozed.length > 0 || archived.length > 0;
+  const nothingRecent = snoozed.length > 0
+    ? 'Nothing recent. Snoozed sessions are below.'
+    : archived.length > 0 ? 'Nothing recent. Archived sessions are below.' : 'Nothing recent.';
 
   const list = (
     <div className="flex min-h-full flex-1 flex-col" data-sidebar-threads="">
       {showPinned ? (
-        <DropZone target="pinned" dragging={isDragging}>
-          <SidebarSectionHeading label={'Pinned'} first />
-          {shelves.pinned.map(renderItem)}
-          {isDragging && shelves.pinned.length === 0 ? (
-            <div className="px-3 py-2 typography-micro text-subtle-foreground">{'Drop here to pin'}</div>
-          ) : null}
+        <DropZone target="pinned" dragging={dragged !== null}>
+          <SidebarSectionHeading label="Pinned" first />
+          <SessionCards items={pinned} />
+          {pinned.length === 0 ? <div className="px-3 py-2 typography-micro text-subtle-foreground">Drop here to pin</div> : null}
         </DropZone>
       ) : null}
-
       {showWorking ? (
-        <section aria-label={'Working'} data-session-shelf="working">
-          <SidebarSectionHeading label={'Working'} first={!showPinned} />
-          {shelves.working.map(renderItem)}
+        <section aria-label="Working" data-session-shelf="working">
+          <SidebarSectionHeading label="Working" first={!showPinned} />
+          <SessionCards items={working} />
         </section>
       ) : null}
-
-      <DropZone target="active" dragging={isDragging}>
-        {showRecentHeading ? <SidebarSectionHeading label={'Recent'} first={!showPinned && !showWorking} /> : null}
-        {shelves.active.map(renderItem)}
-        {shelves.active.length === 0 && !hasSessionSearchQuery ? (
+      <DropZone target="active" dragging={dragged !== null}>
+        {showRecentHeading ? <SidebarSectionHeading label="Recent" first={!showPinned && !showWorking} /> : null}
+        <SessionCards items={active} />
+        {active.length === 0 && !query ? (
           <div className="px-3 py-1.5 typography-micro text-subtle-foreground">
-            {isDragging
-              ? 'Drop here to keep it in the list'
-              : shelves.snoozed.length > 0
-                ? 'Nothing recent. Snoozed sessions are below.'
-                : archived.length > 0 ? 'Nothing recent. Archived sessions are below.' : 'Nothing recent.'}
+            {dragged ? 'Drop here to keep it in the list' : nothingRecent}
           </div>
         ) : null}
       </DropZone>
-
-      <SessionShelfStack
-        shelfIds={THREADS_SHELVES}
-        shelves={{ snoozed: shelves.snoozed, archived }}
-        renderItem={renderItem}
-        hasSessionSearchQuery={hasSessionSearchQuery}
-        mobileVariant={mobileVariant}
-        className="mt-auto pt-1"
-      />
+      <BottomShelves snoozed={snoozed} archived={archived} />
     </div>
   );
+  const onDragEnd = ({ active: row, over }: DragEndEvent) => {
+    setDragged(null);
+    const session = row.data.current as DraggedSession;
+    const from = shelves.sectionById.get(session.sessionId);
+    if (over && from) dropSession(session, from === 'snoozed', over.id as DropTarget);
+  };
 
   return (
-    <SessionShelfRowContext.Provider value={rowState}>
+    <SessionShelfRowContext.Provider value={shelves}>
       {mobileVariant ? list : (
         <DndContext
           sensors={sensors}
           collisionDetection={pointerWithin}
-          onDragStart={handleDragStart}
-          onDragCancel={() => setDragging(null)}
-          onDragEnd={handleDragEnd}
+          onDragStart={({ active: row }) => setDragged({ ...(row.data.current as DraggedSession), width: row.rect.current.initial?.width })}
+          onDragCancel={() => setDragged(null)}
+          onDragEnd={onDragEnd}
         >
           {list}
           <DragOverlay>
-            {dragging ? (
+            {dragged ? (
               <div
-                style={{ width: dragging.width ? `${dragging.width}px` : 'auto' }}
+                style={{ width: dragged.width }}
                 className="pointer-events-none flex items-center rounded-xl border border-[var(--interactive-border)] bg-[var(--surface-elevated)] px-3 py-2"
               >
-                <div className="min-w-0 flex-1 truncate typography-ui-label text-foreground">{dragging.title}</div>
+                <div className="min-w-0 flex-1 truncate typography-ui-label text-foreground">{dragged.sessionTitle}</div>
               </div>
             ) : null}
           </DragOverlay>
@@ -336,27 +192,3 @@ const SidebarThreadsListComponent: React.FC<SidebarThreadsListProps> = ({
     </SessionShelfRowContext.Provider>
   );
 };
-
-/**
- * What a drop means. Pinning and un-pinning use the pin store; waking a
- * snoozed session uses the shelf store.
- */
-const moveSession = (
-  sessionId: string,
-  directory: string | null,
-  from: SessionShelfSection,
-  to: DropTarget,
-) => {
-  const pins = useSessionPinnedStore.getState();
-  const isPinned = isSessionPinned(pins.ids, directory, sessionId);
-  const setPinned = (pinned: boolean) => {
-    if (!directory || isPinned === pinned) return;
-    pins.toggle({ directory, sessionId });
-  };
-  if (from === 'snoozed') {
-    updateSessionShelf(sessionId, { snoozedUntil: null }, directory, 'Could not wake the session');
-  }
-  setPinned(to === 'pinned');
-};
-
-export const SidebarThreadsList = React.memo(SidebarThreadsListComponent);

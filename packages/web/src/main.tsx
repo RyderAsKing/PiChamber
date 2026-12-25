@@ -1,9 +1,10 @@
-import { createConfiguredWebAPIs, getDesktopRelayRestoreReady } from './runtimeConfig';
+import { createConfiguredWebAPIs, getDesktopHostRestoreReady } from './runtimeConfig';
 import { registerSW } from 'virtual:pwa-register';
 
 import type { RuntimeAPIs } from '@pichamber/ui/lib/api/types';
 import { resolveHostedSurface, type HostedSurface } from '@pichamber/ui/lib/runtimeSurface';
 import { installStandaloneViewportInsets } from '@pichamber/ui/lib/standaloneViewportInsets';
+import { claimTabStorage } from '@pichamber/ui/lib/tabStorage';
 import '@pichamber/ui/index.css';
 import '@pichamber/ui/styles/fonts';
 
@@ -84,6 +85,7 @@ const unregisterDevelopmentServiceWorkers = (): void => {
 
 const start = async (): Promise<void> => {
   window.__PICHAMBER_RUNTIME_APIS__ = createConfiguredWebAPIs();
+  await claimTabStorage();
 
   if (hostedSurface === 'mobile') {
     const { renderMobileApp } = await import('@pichamber/ui/apps/renderMobileApp');
@@ -91,8 +93,8 @@ const start = async (): Promise<void> => {
     return;
   }
 
-  // Hold the render until a desktop relay-host restore has picked its transport.
-  await getDesktopRelayRestoreReady();
+  // Hold the render until the desktop app has picked its server.
+  await getDesktopHostRestoreReady();
   await import('@pichamber/ui/main');
 };
 

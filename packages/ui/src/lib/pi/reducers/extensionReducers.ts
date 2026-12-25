@@ -1,97 +1,34 @@
-import type {
-  PiComposerControl,
-  PiExtensionDialogPayload,
-  PiExtensionEntryEvent,
-  PiExtensionMessageEvent,
-} from '../protocol';
-import type {
-  PiExtensionEditorOp,
-  PiReducerMessage,
-  PiReducerSessionState,
-  PiReducerState,
-} from './reducerTypes';
-import {
-  appendBoundedFeed,
-  markMutation,
-  MAX_EXTENSION_NOTICE_ITEMS,
-  nextExtensionFeedId,
-} from './reducerHelpers';
+import type { PiEventPayloads } from '../protocol';
+import type { PiReducerSessionState, PiReducerState } from './reducerTypes';
+import { nextExtensionFeedId, withSession } from './reducerHelpers';
 import type { PiSessionId } from '../types';
-import { sanitizeExtensionMessageRender } from '../extension-ui';
 import { parseExtensionPanel, type ExtensionPanel } from '../extension-blocks';
 
-export const reduceExtensionEntry = (
-  session: PiReducerSessionState,
-  directory: string,
-  sessionId: PiSessionId,
-  payload: PiExtensionEntryEvent['payload'],
-): void => {
-  if (!payload.customType) return;
-  const extensionMessage: PiReducerMessage = {
-    id: payload.id,
-    sessionId,
-    directory,
-    role: 'extension',
-    customType: payload.customType,
-    ...(payload.data !== undefined ? { data: payload.data } : {}),
-    createdAt: payload.createdAt,
-    text: '',
-    thinking: '',
-    streaming: false,
-  };
-  session.messages = new Map(session.messages);
-  session.messages.set(extensionMessage.id, extensionMessage);
-  markMutation(session, extensionMessage.id, 'structure');
-};
+/** What an extension reported most recently; notices are chat rows, so more of them stay. */
+const MAX_ERRORS = 10;
+const MAX_NOTICES = 50;
+const MAX_EDITOR_OPS = 32;
 
-export const reduceExtensionMessage = (
-  session: PiReducerSessionState,
-  directory: string,
-  sessionId: PiSessionId,
-  payload: PiExtensionMessageEvent['payload'],
-): void => {
-  if (!payload.customType) return;
-  const render = sanitizeExtensionMessageRender(payload.render);
-  const extensionMessage: PiReducerMessage = {
-    id: payload.id,
-    sessionId,
-    directory,
-    role: 'extension',
-    customType: payload.customType,
-    ...(payload.details !== undefined ? { details: payload.details } : {}),
-    ...(render ? { render } : {}),
-    createdAt: payload.createdAt,
-    text: payload.text ?? '',
-    thinking: '',
-    streaming: false,
-  };
-  session.messages = new Map(session.messages);
-  session.messages.set(extensionMessage.id, extensionMessage);
-  markMutation(session, extensionMessage.id, 'structure');
+/** A changed copy of a map: `undefined` removes the entry. */
+const withEntry = <T>(map: Map<string, T> | undefined, key: string, value: T | undefined): Map<string, T> => {
+  const next = new Map(map);
+  if (value === undefined) next.delete(key);
+  else next.set(key, value);
+  return next;
 };
 
 export const reduceExtensionStatus = (
   session: PiReducerSessionState,
-  payload: { key: string; text?: string },
+  { key, text }: PiEventPayloads['extension.status'],
 ): void => {
-  session.extensionStatuses = new Map(session.extensionStatuses);
-  if (typeof payload.text === 'string' && payload.text.length > 0) {
-    session.extensionStatuses.set(payload.key, payload.text);
-  } else {
-    session.extensionStatuses.delete(payload.key);
-  }
+  session.extensionStatuses = withEntry(session.extensionStatuses, key, text || undefined);
 };
 
 export const reduceExtensionControl = (
   session: PiReducerSessionState,
-  payload: { control?: PiComposerControl; id?: string; removed?: true },
+  { control, id }: PiEventPayloads['extension.control'],
 ): void => {
-  const id = payload.control?.id ?? payload.id;
-  if (!id) return;
-  if (!payload.control && !session.extensionControls?.has(id)) return;
-  session.extensionControls = new Map(session.extensionControls);
-  if (payload.control) session.extensionControls.set(id, payload.control);
-  else session.extensionControls.delete(id);
+  session.extensionControls = withEntry(session.extensionControls, control?.id ?? id!, control);
 };
 
 /**
@@ -102,169 +39,98 @@ export const reduceExtensionControl = (
  */
 export const reduceExtensionPanel = (
   session: PiReducerSessionState,
-  payload: { panel?: unknown; id?: string; removed?: true; keepBody?: true; keepHtml?: true },
+  payload: PiEventPayloads['extension.panel'],
 ): void => {
-  if (payload.removed === true) {
-    if (!payload.id || !session.extensionPanels?.has(payload.id)) return;
-    session.extensionPanels = new Map(session.extensionPanels);
-    session.extensionPanels.delete(payload.id);
+  if (payload.removed) {
+    session.extensionPanels = withEntry(session.extensionPanels, payload.id, undefined);
     return;
   }
   const parsed = parseExtensionPanel(payload.panel);
   if (!parsed) return;
   const previous = session.extensionPanels?.get(parsed.id);
   let panel = parsed;
-  if (payload.keepBody === true && previous) {
+  if (payload.keepBody && previous) {
     // A header-only event parses with no page or data of its own.
-    panel = {
-      ...parsed,
-      blocks: previous.blocks,
-      ...(previous.html !== undefined ? { html: previous.html } : {}),
-      ...(previous.data !== undefined ? { data: previous.data } : {}),
-    };
-  } else if (payload.keepHtml === true) {
+    panel = { ...parsed, blocks: previous.blocks, html: previous.html, data: previous.data };
+  } else if (payload.keepHtml) {
     // Without the page (this client missed it), there is nothing to draw
     // the data with: wait for the next snapshot.
     if (previous?.html === undefined) return;
     panel = { ...parsed, blocks: [], html: previous.html };
   }
-  session.extensionPanels = new Map(session.extensionPanels);
-  session.extensionPanels.set(panel.id, panel);
+  session.extensionPanels = withEntry(session.extensionPanels, panel.id, panel);
 };
 
-/** A snapshot's panel list (even empty) is the whole set. */
-export const extensionPanelsFromSnapshot = (list: readonly unknown[]): Map<string, ExtensionPanel> => {
-  const panels = new Map<string, ExtensionPanel>();
-  for (const raw of list) {
+export const extensionPanelsFromSnapshot = (list: readonly unknown[]): Map<string, ExtensionPanel> => new Map(
+  list.flatMap((raw) => {
     const panel = parseExtensionPanel(raw);
-    if (panel) panels.set(panel.id, panel);
-  }
-  return panels;
-};
+    return panel ? [[panel.id, panel]] : [];
+  }),
+);
+
+export const widgetOf = (
+  { lines, placement }: { lines: string[]; placement?: 'aboveEditor' | 'belowEditor' },
+) => ({ lines, placement: placement ?? 'aboveEditor' });
 
 export const reduceExtensionWidget = (
   session: PiReducerSessionState,
-  payload: { key: string; lines?: string[]; placement?: 'aboveEditor' | 'belowEditor' },
+  { key, lines, placement }: PiEventPayloads['extension.widget'],
 ): void => {
-  session.extensionWidgets = new Map(session.extensionWidgets);
-  if (Array.isArray(payload.lines) && payload.lines.length > 0) {
-    session.extensionWidgets.set(payload.key, {
-      lines: payload.lines,
-      placement: payload.placement === 'belowEditor' ? 'belowEditor' : 'aboveEditor',
-    });
-  } else {
-    session.extensionWidgets.delete(payload.key);
-  }
+  session.extensionWidgets = withEntry(
+    session.extensionWidgets,
+    key,
+    lines?.length ? widgetOf({ lines, placement }) : undefined,
+  );
 };
 
 export const reduceExtensionDialog = (
   session: PiReducerSessionState,
-  payload: PiExtensionDialogPayload,
+  payload: PiEventPayloads['extension.dialog'],
 ): void => {
   if (session.extensionDialogs.some((dialog) => dialog.requestId === payload.requestId)) return;
   session.extensionDialogs = [...session.extensionDialogs, payload];
 };
 
-export const reduceExtensionDialogDismiss = (
-  session: PiReducerSessionState,
-  payload: { requestId: string },
-): void => {
-  if (!session.extensionDialogs.some((dialog) => dialog.requestId === payload.requestId)) return;
-  session.extensionDialogs = session.extensionDialogs.filter(
-    (dialog) => dialog.requestId !== payload.requestId,
-  );
+export const reduceExtensionDialogDismiss = (session: PiReducerSessionState, requestId: string): void => {
+  if (!session.extensionDialogs.some((dialog) => dialog.requestId === requestId)) return;
+  session.extensionDialogs = session.extensionDialogs.filter((dialog) => dialog.requestId !== requestId);
 };
 
 export const reduceExtensionNotify = (
   session: PiReducerSessionState,
-  payload: { message: string; level: 'info' | 'warning' | 'error'; id?: string; createdAt?: number },
+  { id, message, level, createdAt }: PiEventPayloads['extension.notify'],
 ): void => {
-  // Prefer the daemon's stable id so a replay after resync dedupes instead
-  // of duplicating the row. Older servers omit it; fall back to a local id.
-  const id = typeof payload.id === 'string' && payload.id.length > 0
-    ? payload.id
-    : nextExtensionFeedId();
-  if (session.extensionNotices.some((notice) => notice.id === id)) return;
-  session.extensionNotices = appendBoundedFeed(session.extensionNotices, {
-    id,
-    message: payload.message,
-    level: payload.level,
-    createdAt: typeof payload.createdAt === 'number' && Number.isFinite(payload.createdAt)
-      ? payload.createdAt
-      : Date.now(),
-  }, MAX_EXTENSION_NOTICE_ITEMS);
-};
-
-export const reduceExtensionCatalog = (
-  session: PiReducerSessionState,
-  payload: { commands?: boolean },
-): void => {
-  if (payload.commands === true) {
-    session.extensionCatalogRevision = (session.extensionCatalogRevision ?? 0) + 1;
-  }
+  // Older servers send no id and no time.
+  const notice = { id: id || nextExtensionFeedId(), message, level, createdAt: createdAt ?? Date.now() };
+  session.extensionNotices = [...session.extensionNotices, notice].slice(-MAX_NOTICES);
 };
 
 export const reduceExtensionEditor = (
   session: PiReducerSessionState,
-  payload: { text: string; mode?: 'set' | 'paste' },
+  { text, mode = 'set' }: PiEventPayloads['extension.editor'],
   sequence: number,
 ): void => {
-  const mode = payload.mode === 'paste' ? 'paste' : 'set';
-  const op: PiExtensionEditorOp = { text: payload.text, mode, sequence };
-  if (mode === 'set') {
-    session.extensionEditorOps = [op];
-  } else {
-    const existing = session.extensionEditorOps ?? (session.extensionEditor ? [session.extensionEditor] : []);
-    const nextOps = [...existing, op];
-    if (nextOps.length > 32) {
-      nextOps.splice(0, nextOps.length - 32);
-    }
-    session.extensionEditorOps = nextOps;
-  }
-  session.extensionEditor = op;
-};
-
-export const reduceExtensionTitle = (
-  session: PiReducerSessionState,
-  payload: { title?: string },
-): void => {
-  session.extensionTitle = payload.title;
+  const earlier = mode === 'set' ? [] : session.extensionEditorOps ?? [];
+  session.extensionEditorOps = [...earlier, { text, mode, sequence }].slice(-MAX_EDITOR_OPS);
 };
 
 export const reduceExtensionError = (
   session: PiReducerSessionState,
-  payload: { source: string; event?: string; message: string },
+  payload: PiEventPayloads['extension.error'],
 ): void => {
-  session.extensionErrors = appendBoundedFeed(session.extensionErrors, {
-    id: nextExtensionFeedId(),
-    source: payload.source,
-    ...(payload.event !== undefined ? { event: payload.event } : {}),
-    message: payload.message,
-    createdAt: Date.now(),
-  });
+  const error = { ...payload, id: nextExtensionFeedId(), createdAt: Date.now() };
+  session.extensionErrors = [...session.extensionErrors, error].slice(-MAX_ERRORS);
 };
 
+/** Both fields absent: the extension is done. */
 export const reduceExtensionWorking = (
   session: PiReducerSessionState,
-  payload: { message?: string; visible?: boolean },
+  { message, visible }: PiEventPayloads['extension.working'],
 ): void => {
-  const message = payload.message || undefined;
-  const visible = payload.visible;
-  if (message === undefined && visible === undefined) {
-    delete session.extensionWorking;
-  } else {
-    session.extensionWorking = {
-      ...(message !== undefined ? { message } : {}),
-      ...(visible !== undefined ? { visible } : {}),
-    };
-  }
+  session.extensionWorking = message || visible !== undefined ? { message: message || undefined, visible } : undefined;
 };
 
-/**
- * Remove an extension dialog from a session's pending queue after the client
- * successfully answered it. Returns the original state when the dialog is
- * absent so callers can skip store writes.
- */
+/** Drop a dialog this client answered. Returns the same state when it is already gone. */
 export const dismissExtensionDialog = (
   state: PiReducerState,
   sessionId: PiSessionId,
@@ -272,14 +138,7 @@ export const dismissExtensionDialog = (
 ): PiReducerState => {
   const session = state.bySession.get(sessionId);
   if (!session) return state;
-  const index = session.extensionDialogs.findIndex((dialog) => dialog.requestId === requestId);
-  if (index === -1) return state;
-  const nextSession: PiReducerSessionState = {
-    ...session,
-    extensionDialogs: session.extensionDialogs.filter((dialog) => dialog.requestId !== requestId),
-  };
-  return {
-    bySession: new Map(state.bySession).set(sessionId, nextSession),
-    lastSequence: new Map(state.lastSequence),
-  };
+  const next = { ...session };
+  reduceExtensionDialogDismiss(next, requestId);
+  return next.extensionDialogs === session.extensionDialogs ? state : withSession(state, next);
 };

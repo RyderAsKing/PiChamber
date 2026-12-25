@@ -16,13 +16,11 @@ import { useProjectSandboxStore } from '@/stores/useProjectSandboxStore';
 import { useDeviceInfo } from '@/lib/device';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
-import type { ProjectIdentitySaveData } from '@/components/sections/projects/useProjectIdentityForm';
 
 /** Projects settings — browse grid + detail, like Providers/Skills/Snippets. */
 export const ProjectsPage: React.FC = () => {
   const { isMobile } = useDeviceInfo();
   const projects = useProjectsStore((state) => state.projects);
-  const updateProjectMeta = useProjectsStore((state) => state.updateProjectMeta);
   const selectedId = useUIStore((state) => state.settingsProjectsSelectedId);
   const setSelectedId = useUIStore((state) => state.setSettingsProjectsSelectedId);
 
@@ -67,17 +65,6 @@ export const ProjectsPage: React.FC = () => {
     }
   }, [projects, selectedId, setSelectedId]);
 
-  const handleIdentitySave = React.useCallback(
-    async (data: ProjectIdentitySaveData) => {
-      if (!selectedProject) return;
-      updateProjectMeta(selectedProject.id, {
-        label: data.label,
-        defaultModel: data.defaultModel ?? null,
-      });
-    },
-    [selectedProject, updateProjectMeta],
-  );
-
   const sortedProjects = React.useMemo(() => {
     return [...projects].sort((a, b) => {
       const aLabel = (a.label?.trim() || a.path).toLowerCase();
@@ -119,7 +106,7 @@ export const ProjectsPage: React.FC = () => {
         }
         description={<span className="font-mono typography-settings-description text-muted-foreground">{selectedProject.path}</span>}
       >
-        <ProjectSettingsPanel project={selectedProject} onIdentitySave={handleIdentitySave} />
+        <ProjectSettingsPanel project={selectedProject} />
       </SettingsPageLayout>
     );
   }

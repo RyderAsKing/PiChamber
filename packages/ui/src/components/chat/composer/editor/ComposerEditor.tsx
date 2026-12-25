@@ -22,7 +22,7 @@
  */
 
 import React from 'react';
-import { history, historyKeymap, standardKeymap } from '@codemirror/commands';
+import { historyKeymap, standardKeymap } from '@codemirror/commands';
 import { Compartment, EditorState, Prec, type Extension } from '@codemirror/state';
 import {
     EditorView,
@@ -34,10 +34,12 @@ import {
 
 import { cn } from '@/lib/utils';
 import type { ComposerLanguageContext } from '../language/tokenize';
+import type { PickerListbox } from '../ui/ComposerPicker';
 import { composerLanguage, setLanguageContext } from './composerLanguage';
 import type { ComposerEditorViewStore } from './viewStore';
 import { composerEditorTheme, composerNativeSelectionExtension } from './theme';
 import { handleComposerHostMouseDown } from './hostMouseDown';
+import { keepUndoWithin, undoHistory } from './undoHistory';
 
 export interface ComposerSelection {
     start: number;
@@ -65,17 +67,15 @@ export interface ComposerEditorHandle {
     insertText(text: string): void;
     /** Replace an explicit range; the caret lands at `caret` or after the text. */
     replaceRange(from: number, to: number, text: string, caret?: number): void;
-    /** Viewport coordinates of the caret, for positioning popups. */
-    caretCoords(position?: number): { top: number; bottom: number; left: number } | null;
     /** The scrollable element, for measuring and scroll compensation. */
     getScrollDOM(): HTMLElement | null;
 }
 
 export interface ComposerEditorProps {
     value: string;
+    /** The draft `value` belongs to. Undo does not reach past a change of it. */
+    draftKey: string;
     onChange: (change: ComposerChange) => void;
-    /** Caret or selection moved without the document changing. */
-    onSelectionChange?: (selection: ComposerSelection) => void;
     /**
      * Key press before CodeMirror handles it. Return true to consume the
      * event — this is where the composer routes autocomplete navigation,
@@ -92,8 +92,6 @@ export interface ComposerEditorProps {
     /** Mobile keyboards; ignored on desktop. */
     autoCorrect?: boolean;
     autoCapitalize?: 'none' | 'sentences';
-    /** Fill the available height instead of growing with the content. */
-    fillContainer?: boolean;
     /** Lines of text shown before the editor starts scrolling. */
     maxLines?: number;
     /** Visual wrapped-line count, including wrapping (not only hard newlines). */
@@ -107,23 +105,15 @@ export interface ComposerEditorProps {
     /** Breathing room kept between the grown composer and the bound's edge. */
     boundGapPx?: number;
     className?: string;
-    contentClassName?: string;
     /**
      * Keeps the underlying view alive across unmounts. Supply one from a parent
      * that outlives the swap; without it the view is built and destroyed with
      * the component, which is correct but expensive on an interaction path.
      */
     viewStore?: ComposerEditorViewStore;
-    'aria-label'?: string;
     'data-testid'?: string;
-    /**
-     * Slash-command combobox linkage. While the command palette is open the
-     * focused CodeMirror content owns the combobox semantics; when closed or
-     * absent the editor removes the stale attributes.
-     */
-    commandComboboxExpanded?: boolean;
-    commandComboboxListboxId?: string;
-    commandComboboxActiveOptionId?: string;
+    /** The open picker's list and selected row, which the focused editor announces as its combobox. */
+    listbox?: PickerListbox | null;
 }
 
 
@@ -163,21 +153,18 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
     function ComposerEditor(props, ref) {
         const {
             value,
+            draftKey,
             languageContext,
             placeholder,
             editable = true,
             spellCheck = false,
             autoCorrect = false,
             autoCapitalize = 'none',
-            fillContainer = false,
             maxLines = 8,
             boundSelector,
             boundGapPx = 0,
             className,
-            contentClassName,
-            commandComboboxExpanded,
-            commandComboboxListboxId,
-            commandComboboxActiveOptionId,
+            listbox,
         } = props;
 
         const hostRef = React.useRef<HTMLDivElement | null>(null);
@@ -190,14 +177,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
         // `interceptKeys` handler below); this ref is what lets the deferred
         // event still tell Shift+Enter from Enter.
         const lastRealEnterShiftRef = React.useRef(false);
-
-        // Original content role captured before any combobox mutation, keyed
-        // by element so a kept-alive view re-attach reuses it instead of
-        // reading our own combobox role back as the original.
-        const commandComboboxOriginalRoleRef = React.useRef<{
-            element: HTMLElement | null;
-            role: string | null;
-        }>({ element: null, role: null });
 
         // Callbacks reach the CodeMirror extensions through a ref: the view is
         // built once and must not be torn down when a handler identity changes,
@@ -270,7 +249,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                 state: EditorState.create({
                     doc: handlersRef.current.value,
                     extensions: [
-                        history(),
+                        undoHistory(),
                         // `drawSelection()` must stay even though the native
                         // selection is what actually shows (see the theme's
                         // comment on `composerNativeSelectionExtension`):
@@ -311,8 +290,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                                     fromPaste,
                                     insertedText,
                                 });
-                            } else if (update.selectionSet) {
-                                handlers.onSelectionChange?.(selection);
                             }
 
                             if (update.docChanged || update.heightChanged || update.geometryChanged) {
@@ -328,9 +305,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                             spellcheck: String(handlersRef.current.spellCheck ?? false),
                             autocorrect: handlersRef.current.autoCorrect ? 'on' : 'off',
                             autocapitalize: handlersRef.current.autoCapitalize ?? 'none',
-                            ...(handlersRef.current['aria-label']
-                                ? { 'aria-label': handlersRef.current['aria-label'] }
-                                : {}),
                             // Command-combobox linkage is owned solely by the
                             // layout effect below so the original content role
                             // stays capturable and updates stay pre-paint.
@@ -413,6 +387,11 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             });
         }, [value]);
 
+        // After the text of the new draft is in place.
+        React.useEffect(() => {
+            if (viewRef.current) keepUndoWithin(viewRef.current, draftKey);
+        }, [draftKey]);
+
         React.useEffect(() => {
             viewRef.current?.dispatch({ effects: setLanguageContext.of(languageContext) });
         }, [languageContext]);
@@ -436,15 +415,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             const view = viewRef.current;
             const host = hostRef.current;
             if (!view || !host) return;
-
-            // Filling the container means there is no line limit — and the
-            // limit from the collapsed composer has to be released, or the
-            // expanded editor keeps scrolling inside an invisible eight-line
-            // window while the rest of the surface sits empty.
-            if (fillContainer) {
-                view.scrollDOM.style.maxHeight = '';
-                return;
-            }
 
             const boundEl = boundSelector ? host.closest(boundSelector) : null;
             // The bound's direct child our editor lives in: its height minus
@@ -488,7 +458,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             return () => observer.disconnect();
         // handlersRef is a stable ref that always points to latest props; no need to re-subscribe.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [boundGapPx, boundSelector, fillContainer, maxLines]);
+        }, [boundGapPx, boundSelector, maxLines]);
 
         React.useEffect(() => {
             const view = viewRef.current;
@@ -499,72 +469,30 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
             content.setAttribute('autocapitalize', autoCapitalize);
         }, [autoCapitalize, autoCorrect, spellCheck]);
 
-        // The focused content owns the command-combobox semantics while the
-        // slash palette is open. ArrowUp/ArrowDown flow through
-        // `commandComboboxActiveOptionId`, so the activedescendant tracks the
-        // palette selection. Stale attributes are removed when the palette
-        // closes or when no valid selection exists. Layout (pre-paint) so no
-        // commit paints expanded without its controls target, and the
-        // pre-existing content role is captured once per element and restored
-        // on close, element change, or unmount instead of being removed.
+        // Before paint, so the editor never announces an open list without its id.
+        const listboxId = listbox?.listboxId;
         React.useLayoutEffect(() => {
-            const view = viewRef.current;
-            if (!view) return;
-            const content = view.contentDOM;
-            if (commandComboboxOriginalRoleRef.current.element !== content) {
-                const previous = commandComboboxOriginalRoleRef.current;
-                if (previous.element && previous.element !== content) {
-                    if (previous.role === null) {
-                        if (previous.element.getAttribute('role') === 'combobox') {
-                            previous.element.removeAttribute('role');
-                        }
-                    } else {
-                        previous.element.setAttribute('role', previous.role);
-                    }
-                    previous.element.removeAttribute('aria-expanded');
-                    previous.element.removeAttribute('aria-controls');
-                    previous.element.removeAttribute('aria-activedescendant');
-                }
-                commandComboboxOriginalRoleRef.current = {
-                    element: content,
-                    role: content.getAttribute('role'),
-                };
-            }
-            const originalRole = commandComboboxOriginalRoleRef.current.role;
-            const restoreRole = () => {
-                if (originalRole === null) {
-                    if (content.getAttribute('role') === 'combobox') {
-                        content.removeAttribute('role');
-                    }
-                } else if (content.getAttribute('role') !== originalRole) {
-                    content.setAttribute('role', originalRole);
-                }
+            const content = viewRef.current?.contentDOM;
+            if (!content || !listboxId) return;
+            const role = content.getAttribute('role') ?? 'textbox';
+            content.setAttribute('role', 'combobox');
+            content.setAttribute('aria-expanded', 'true');
+            content.setAttribute('aria-controls', listboxId);
+            return () => {
+                content.setAttribute('role', role);
+                for (const name of ['aria-expanded', 'aria-controls', 'aria-activedescendant']) content.removeAttribute(name);
             };
-            const cleanup = () => {
-                content.removeAttribute('aria-expanded');
-                content.removeAttribute('aria-controls');
-                content.removeAttribute('aria-activedescendant');
-                restoreRole();
-            };
-            const open = Boolean(commandComboboxExpanded && commandComboboxListboxId);
-            if (open && commandComboboxListboxId) {
-                content.setAttribute('role', 'combobox');
-                content.setAttribute('aria-expanded', 'true');
-                content.setAttribute('aria-controls', commandComboboxListboxId);
-                if (commandComboboxActiveOptionId) {
-                    content.setAttribute('aria-activedescendant', commandComboboxActiveOptionId);
-                } else {
-                    content.removeAttribute('aria-activedescendant');
-                }
-                return cleanup;
-            }
-            cleanup();
-            return cleanup;
-        }, [commandComboboxExpanded, commandComboboxListboxId, commandComboboxActiveOptionId]);
+        }, [listboxId]);
+        const activeOptionId = listbox?.activeOptionId;
+        React.useLayoutEffect(() => {
+            const content = viewRef.current?.contentDOM;
+            if (activeOptionId) content?.setAttribute('aria-activedescendant', activeOptionId);
+            else content?.removeAttribute('aria-activedescendant');
+        }, [activeOptionId]);
 
         /**
-         * The composer box is bigger than its text: it carries padding, and in
-         * focus mode it fills the surface. Clicking that empty space has always
+         * The composer box is bigger than its text: it carries padding.
+         * Clicking that empty space has always
          * put the caret in the text — with a textarea the element itself filled
          * the box, so the browser did it. CodeMirror's content element does not
          * extend into the padding, so the click has to be forwarded.
@@ -629,15 +557,6 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                     userEvent: 'input.type',
                 });
             },
-            caretCoords(position) {
-                const view = viewRef.current;
-                if (!view) return null;
-                const pos = position ?? view.state.selection.main.head;
-                const coords = view.coordsAtPos(pos);
-                return coords
-                    ? { top: coords.top, bottom: coords.bottom, left: coords.left }
-                    : null;
-            },
             getScrollDOM() {
                 return viewRef.current?.scrollDOM ?? null;
             },
@@ -654,9 +573,7 @@ export const ComposerEditor = React.forwardRef<ComposerEditorHandle, ComposerEdi
                     // The editor fills the host so its content box can cover
                     // the whole clickable area rather than just the text.
                     '[&_.cm-editor]:h-full',
-                    fillContainer && 'flex min-h-0 flex-1 flex-col',
                     className,
-                    contentClassName,
                 )}
             />
         );

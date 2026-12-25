@@ -43,7 +43,7 @@ const parsePinnedSessionKey = (key: string): [string, string, string] | null => 
   }
 };
 
-export const isSessionPinned = (ids: Set<string>, directory: string | null | undefined, sessionId: string): boolean => {
+export const isSessionPinned = (ids: ReadonlySet<string>, directory: string | null | undefined, sessionId: string): boolean => {
   if (!directory) return false;
   const key = getPinnedSessionKey(getRuntimeKey(), directory, sessionId);
   return key ? ids.has(key) : false;

@@ -12,9 +12,8 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
 ## Entrypoints and structure
 
 - `packages/web/server/lib/github/`: module directory.
-  - `index.js`: module re-exports (`registerGitHubRoutes` and the service
-    factories; route tests inject fakes through
-    `registerGitHubRoutes(app, overrides)`).
+  - `index.js`: exports `registerGitHubRoutes(app, { ghCli, client })`; the server
+    passes neither, tests pass ones without a real `gh` or network.
   - `routes.js`: thin Express adapter (`registerGitHubRoutes`), §5.3 routes.
   - `gh-cli.js`: `gh` binary resolution (login-shell PATH), version gate,
     `auth status` (JSON with plain-text fallback), `auth token` reads.
@@ -23,14 +22,15 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
     failed `--json` spawn on every call.
   - `credential.js`: per-operation token pinning, fingerprinting, viewer cache.
   - `client.js`: native-fetch REST + GraphQL, 8 s timeout, ETag cache,
-    rate-limit detection, taxonomy error mapping, host safety.
+    rate-limit detection, taxonomy error mapping, host safety. A read of a
+    renamed or transferred repository follows one redirect on the same host.
   - `repo-scope.js`: §4 discovery, remote parsing, allow-list matching, fork
-    metadata loader.
+    metadata and viewer rights.
   - `templates.js`: issue-template listing (`.github/ISSUE_TEMPLATE/*.md`
     via the contents API, YAML forms skipped) with a 5 min TTL cache.
   - `pulls.js` / `issues.js` / `checks.js`: domain reads and mutations with
     TTL caches and stale fallback. Detail/comment reads request
-    `Accept: application/vnd.github.full+json` (`FULL_ACCEPT` in `pulls.js`)
+    `Accept: application/vnd.github.full+json` (`FULL_ACCEPT` in `client.js`)
     so responses carry `body_html` alongside `body`; the mappers expose it
     as `bodyHtml` on PR detail bodies, PR conversation comments, reviews,
     review-thread comments (`bodyHTML` in `REVIEW_THREADS_QUERY`), issue
@@ -49,19 +49,19 @@ Sandboxing: Only Pi session daemons (the agent) run in the sandbox. PiChamber's 
     via GraphQL (`closedByPullRequestsReferences` plus `CrossReferenced` /
     `Connected` timeline PR sources, deduped).
   - `context.js`: agent-facing context payloads with budgets (§8).
-  - `cache.js`: TTL caches with in-flight coalescing + rate-limit windows,
-    plus shared key/predicate helpers (`repoCachePrefix`,
-    `repoInvalidatePredicate`, `nextCursor`).
-  - Shared mapping/validation helpers: `mapUser`/`mapLabel` live in
-    `pulls.js` (imported by `issues.js`); `parsePerPage`/`parseEnumParam`
-    and the viewer-context loader (`buildViewerContextLoader`) live in
-    `repo-scope.js`; `toSectionError` lives in `errors.js`.
+  - `repo-cache.js`: `createRepoCache` puts repository reads in the shared
+    `../ttl-cache.js` (bounded, one load per key at a time) and adds
+    the per-account repository key, the stale fallback and invalidation by
+    repository and number.
+  - `repo-items.js`: what pull requests, issues and checks share: input
+    checks, mappers of GitHub's common shapes, the list-or-search read, paged
+    reads and conversation comments.
   - `errors.js`: §5.1 taxonomy, HTTP mapping, secret redaction.
 
 Registered in `packages/web/server/lib/workspace/host.js` via
 `registerGitHubRoutes(app)` alongside the git/fs routes. All `/api/*`
 routes run behind the global auth gate in
-`lib/server/core-routes.js`, which is what protects the mutating routes —
+`lib/ui-auth/routes.js` (`createApiGate`), which is what protects the mutating routes —
 no per-route auth is added here.
 
 ## Credential model (§3.1, §3.2)
@@ -138,8 +138,6 @@ Rate-limited/timed-out reads serve last-good with `stale: true` +
 `fetchedAt`; any other failure propagates so it never reads as empty.
 Per-section failures (PR reviews/threads, check runs/statuses) surface in
 `sectionErrors` instead of degrading to `[]`.
-Background reads should check `client.isRateLimited(host)` and pause
-during the window; user actions are still attempted.
 
 `body_html` attachment/private images are rewritten by GitHub to
 short-lived signed URLs (expire ~5 min). Detail caches hold them only
@@ -225,15 +223,12 @@ POST /api/github/invalidate                   { directory?, repo?, kind?, number
 - Mutation results stay lightweight: `runAction`/`updatePull` return
   `pr: null` and `updateIssue` returns `issue: null` (the UI re-reads
   after invalidating). Caches are still invalidated server-side.
-  Unmapped summary fields (`headLabel`, `maintainerCanModify`,
-  `requestedTeams`) were dropped — no UI reader consumed them.
 - `meta` loads labels + assignees concurrently and is cached ~15 s;
   template candidate files load with a concurrency of 4 in priority order.
 - `checkout`: fetches `refs/pull/<n>/head` with git only into
   `pr-<n>-<slug>`, then creates the worktree through
-  `lib/git/service.js` (`validateWorktreeCreate`/`createWorktree`,
-  dynamically imported so git-module refactors degrade to an explicit
-  error rather than a crash). A leftover local branch is reused (the live
+  `lib/git/worktrees.js` (`validateWorktreeCreate`/`createWorktree`,
+  imported on first use). A leftover local branch is reused (the live
   worktree path when still checked out, otherwise a safe ancestor-only
   fast-forward plus a `mode: 'existing'` attach that preserves local
   commits). `mode: current` creates the branch and checks it out in place
@@ -242,15 +237,14 @@ POST /api/github/invalidate                   { directory?, repo?, kind?, number
   or explicit `ref`), `threads`. See `context.js` for budgets. A failed
   comments/files fetch inside `issue`/`pr` context is marked with a
   `Note: … could not be loaded` line in the context text — partial reads
-  stay partial and never render as authoritative empty. No new response
-  fields were added (`warnings` is a builder input only).
+  stay partial and never render as authoritative empty.
 
 ## Invariants
 
 - Never mutate shared user state: no git config writes, no `gh auth`
   mutations, no credential files.
 - Tokens: memory only; never logged, returned, or embedded in errors;
-  `gh` output never forwarded raw. `redactSecrets` guards fragments.
+  `gh` output never forwarded raw. `redactSecret` guards fragments.
 - `execFile` with argument arrays only. Owner/repo charset validated,
   numbers are positive integers, before use in URLs or git refs.
 - `repo` restricted to resolver-produced repositories (§5.3 allow-list).
@@ -266,10 +260,9 @@ POST /api/github/invalidate                   { directory?, repo?, kind?, number
 
 - Add domain logic in `pulls.js` / `issues.js` / `checks.js`, keep
   `routes.js` a thin adapter (validation + allow-list + error mapping).
-- New reads need a TTL cache entry above, fingerprint-scoped keys, and
-  `readWithStaleFallback` where last-good serves are appropriate.
-- Tests live beside the module (`*.test.js`, vitest). `gh` is faked via
-  injected `execFileAsync`; HTTP via injected `fetchImpl`; no network.
-- `loadGitService` in `routes.js` dynamically imports
-  `lib/git/service.js`: do not statically import the git module from here
-  (it is under concurrent refactor and must degrade gracefully).
+- New reads need a TTL cache entry above and go through `createRepoCache`,
+  which keys them per account and serves the last good answer when GitHub fails.
+- Comment ids no longer fit 32 bits: read `fullDatabaseId`, not `databaseId`.
+- `github.test.js` drives the routes. `gh` is faked via an injected
+  `execFileAsync`, GitHub via an injected `fetchImpl` with a small stateful
+  repository; no network.

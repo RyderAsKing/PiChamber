@@ -1,19 +1,16 @@
 /**
  * PiChamber deep-link vocabulary — the single source of truth for the `pichamber://`
  * URL scheme used across every native entry point: notification taps, home-screen / lock-
- * screen widgets, and (later) Live Activities. Anything that wants to drive navigation
- * builds a URL with {@link buildDeepLink} and anything that receives one parses it with
+ * screen widgets, and (later) Live Activities. Anything that receives one parses it with
  * {@link parseDeepLink} into a typed {@link DeepLinkIntent}; the navigation layer
  * (deepLinkNavigation) is the only place that knows how to *apply* an intent.
  *
  * Keep this file pure (no React, no stores, no Capacitor) so it can be imported from any
- * context — including, eventually, a tiny encoder shared with the native widget/extension.
+ * context.
  */
 
-export const DEEP_LINK_SCHEME = 'pichamber';
+const DEEP_LINK_SCHEME = 'pichamber';
 
-export type SessionsFilter = 'all' | 'attention' | 'recent';
-export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
 
 /**
  * Every navigable destination the app exposes to the outside world. New widget/notification
@@ -22,12 +19,11 @@ export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
  */
 export type DeepLinkIntent =
   | { type: 'session'; sessionId: string; directory?: string }
-  | { type: 'new-session'; directory?: string; projectId?: string; agent?: string; model?: string }
-  | { type: 'sessions'; filter?: SessionsFilter }
-  | { type: 'status' }
+  | { type: 'new-session'; directory?: string; projectId?: string }
+  | { type: 'sessions' }
   | { type: 'settings'; section?: string }
   | { type: 'changes'; path?: string; staged?: boolean }
-  | { type: 'view'; target: ViewTarget };
+  | { type: 'view'; target: 'files' | 'instances' | 'update' };
 
 const trimSlashes = (value: string): string => value.replace(/^\/+|\/+$/g, '');
 
@@ -83,20 +79,13 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
         type: 'new-session',
         directory: query.get('dir') ?? undefined,
         projectId: query.get('project') ?? undefined,
-        agent: query.get('agent') ?? undefined,
-        model: query.get('model') ?? undefined,
       };
 
-    case 'sessions': {
-      const filter = query.get('filter');
-      return {
-        type: 'sessions',
-        filter: filter === 'attention' || filter === 'recent' || filter === 'all' ? filter : undefined,
-      };
-    }
-
+    // The widgets also send a filter, and `status` for what is running: the
+    // sessions list shows both.
+    case 'sessions':
     case 'status':
-      return { type: 'status' };
+      return { type: 'sessions' };
 
     case 'settings':
       return { type: 'settings', section: rest[0] || query.get('section') || undefined };
@@ -114,7 +103,7 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
       if (target === 'changes') {
         return { type: 'changes' };
       }
-      if (target === 'files' || target === 'mcp' || target === 'instances' || target === 'update') {
+      if (target === 'files' || target === 'instances' || target === 'update') {
         return { type: 'view', target };
       }
       return null;
@@ -122,48 +111,5 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
 
     default:
       return null;
-  }
-}
-
-/**
- * Build a canonical `pichamber://…` URL for an intent. Used by anything that needs to hand
- * a deep link to iOS — notification payloads, `widgetURL(...)`, Live Activity tap targets —
- * so every producer emits the exact shape {@link parseDeepLink} understands.
- */
-export function buildDeepLink(intent: DeepLinkIntent): string {
-  const base = `${DEEP_LINK_SCHEME}://`;
-  const withQuery = (path: string, params: Record<string, string | undefined>): string => {
-    const search = new URLSearchParams();
-    for (const [key, value] of Object.entries(params)) {
-      if (typeof value === 'string' && value.length > 0) {
-        search.set(key, value);
-      }
-    }
-    const query = search.toString();
-    return query ? `${base}${path}?${query}` : `${base}${path}`;
-  };
-
-  switch (intent.type) {
-    case 'session':
-      return withQuery(`session/${encodeURIComponent(intent.sessionId)}`, { dir: intent.directory });
-    case 'new-session':
-      return withQuery('new', {
-        dir: intent.directory,
-        project: intent.projectId,
-        agent: intent.agent,
-        model: intent.model,
-      });
-    case 'sessions':
-      return withQuery('sessions', { filter: intent.filter });
-    case 'status':
-      return `${base}status`;
-    case 'settings':
-      return intent.section ? `${base}settings/${encodeURIComponent(intent.section)}` : `${base}settings`;
-    case 'changes':
-      return withQuery(intent.path ? `changes/${intent.path}` : 'changes', {
-        staged: intent.staged ? 'true' : undefined,
-      });
-    case 'view':
-      return `${base}view/${intent.target}`;
   }
 }

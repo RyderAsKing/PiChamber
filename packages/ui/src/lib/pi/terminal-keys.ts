@@ -43,22 +43,26 @@ const CSI_KEYS: Record<string, string> = {
   PageDown: '\x1b[6~',
 };
 
+const CTRL_SYMBOLS: Record<string, string> = {
+  ' ': '\x00', '@': '\x00', '[': '\x1b', '\\': '\x1c', ']': '\x1d', '_': '\x1f', '-': '\x1f',
+};
+
 export const encodeTerminalKey = (event: TerminalKeyEventLike): string | null => {
   const { key, ctrlKey, altKey, metaKey, shiftKey } = event;
   // Cmd shortcuts belong to the browser and the OS (copy, tabs, quit).
   if (metaKey) return null;
   if (isAltGraphCharacter(event)) return key;
+  const modifier = 1 + (shiftKey ? 1 : 0) + (altKey ? 2 : 0) + (ctrlKey ? 4 : 0);
   if (key === 'Enter') {
     if (!ctrlKey && !shiftKey) return altKey ? '\x1b\r' : '\r';
-    return `\x1b[13;${1 + (shiftKey ? 1 : 0) + (altKey ? 2 : 0) + (ctrlKey ? 4 : 0)}u`;
+    return `\x1b[13;${modifier}u`;
   }
   if (key === 'Escape') return '\x1b';
   if (key === 'Tab') return shiftKey ? '\x1b[Z' : '\t';
   if (key === 'Backspace') return altKey ? '\x1b\x7f' : '\x7f';
   const csi = CSI_KEYS[key];
   if (csi) {
-    if (!ctrlKey && !altKey && !shiftKey) return csi;
-    const modifier = 1 + (shiftKey ? 1 : 0) + (altKey ? 2 : 0) + (ctrlKey ? 4 : 0);
+    if (modifier === 1) return csi;
     const final = csi.at(-1);
     return final === '~' ? csi.replace('~', `;${modifier}~`) : `\x1b[1;${modifier}${final}`;
   }
@@ -66,12 +70,7 @@ export const encodeTerminalKey = (event: TerminalKeyEventLike): string | null =>
   if (ctrlKey) {
     const code = key.toLowerCase().charCodeAt(0);
     if (code >= 97 && code <= 122) return (altKey ? '\x1b' : '') + String.fromCharCode(code - 96);
-    if (key === ' ' || key === '@') return '\x00';
-    if (key === '[') return '\x1b';
-    if (key === '\\') return '\x1c';
-    if (key === ']') return '\x1d';
-    if (key === '_' || key === '-') return '\x1f';
-    return null;
+    return CTRL_SYMBOLS[key] ?? null;
   }
   return altKey ? `\x1b${key}` : key;
 };
@@ -81,7 +80,7 @@ const PASTE_END = '\x1b[201~';
 
 /** Pasted text as one bracketed-paste item, the way a terminal sends it. */
 export const bracketedPaste = (text: string): string => {
-  const body = text.split(PASTE_START).join('').split(PASTE_END).join('');
+  const body = text.replaceAll(PASTE_START, '').replaceAll(PASTE_END, '');
   return `${PASTE_START}${body}${PASTE_END}`;
 };
 

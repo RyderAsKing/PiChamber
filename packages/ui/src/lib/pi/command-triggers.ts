@@ -1,4 +1,5 @@
 import { normalizeCombo, UNASSIGNED_SHORTCUT } from '@/lib/shortcuts';
+import { asRecord } from './extension-values';
 
 /**
  * User-authored command triggers ("quick actions"): buttons near the composer
@@ -24,10 +25,6 @@ export interface CommandTrigger {
 
 export const MAX_COMMAND_TRIGGERS = 12;
 
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-);
-
 const asBoundedString = (value: unknown, maxLength: number): string | undefined => {
   if (typeof value !== 'string' || value.length === 0) return undefined;
   return value.length > maxLength ? value.slice(0, maxLength) : value;
@@ -38,11 +35,11 @@ export const sanitizeCommandTriggers = (value: unknown): CommandTrigger[] | unde
   if (!Array.isArray(value)) return undefined;
   const triggers: CommandTrigger[] = [];
   const seenIds = new Set<string>();
-  for (const raw of value.slice(0, MAX_COMMAND_TRIGGERS)) {
-    if (!isRecord(raw)) continue;
-    const label = asBoundedString(raw.label, 64);
-    const command = asBoundedString(raw.command, 128);
-    if (!label || !command) continue;
+  for (const entry of value.slice(0, MAX_COMMAND_TRIGGERS)) {
+    const raw = asRecord(entry);
+    const label = asBoundedString(raw?.label, 64);
+    const command = asBoundedString(raw?.command, 128);
+    if (!raw || !label || !command) continue;
     // Triggers are the user's own and run through the prompt path like typed
     // text, so embedded path separators would be ambiguous or hostile.
     if (command.includes('/') || command.startsWith('.')) continue;
@@ -60,7 +57,7 @@ export const sanitizeCommandTriggers = (value: unknown): CommandTrigger[] | unde
       ...(combo !== undefined ? { combo } : {}),
     });
   }
-  return triggers.length > 0 ? triggers : undefined;
+  return triggers;
 };
 
 export const normalizeCommandArgs = (args?: string): string => (

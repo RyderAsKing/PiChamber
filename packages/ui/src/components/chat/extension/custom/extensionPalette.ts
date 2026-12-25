@@ -40,7 +40,7 @@ const ansiColors = (terminal: TerminalTheme): string[] => [
 ];
 
 /** The Terminal panel's colours for a theme, or null when one is not a hex colour. */
-export const terminalColorsOf = (theme: Theme): PiTerminalColors | null => {
+const terminalColorsOf = (theme: Theme): PiTerminalColors | null => {
   const terminal = convertThemeToXterm(theme);
   const background = toHex(terminal.background);
   const foreground = toHex(terminal.foreground);

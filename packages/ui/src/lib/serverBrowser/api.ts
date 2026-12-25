@@ -1,6 +1,5 @@
 import { saveOrShareFile, type NativeFileSaveResult } from '@/lib/nativeFileSave';
-import { openRuntimeWebSocket } from '@/lib/relay/runtime-socket';
-import type { RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
+import { openRuntimeWebSocket, type RuntimeWebSocket } from '@/lib/runtime-socket';
 import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from '@/lib/runtime-auth';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeUrlResolver } from '@/lib/runtime-url';
@@ -153,7 +152,7 @@ export const saveServerBrowserDownloadToServer = async (id: string): Promise<str
 };
 
 /** `popup` claims a popup the server offered as this tab's page. */
-export type ServerBrowserSocketOpener = (tab: string, url: string, popup: string | null) => Promise<{ socket: RelayTunnelWebSocket; urlAuthToken: string }>;
+export type ServerBrowserSocketOpener = (tab: string, url: string, popup: string | null) => Promise<{ socket: RuntimeWebSocket; urlAuthToken: string }>;
 
 export const openServerBrowserSocket: ServerBrowserSocketOpener = async (tab, url, popup) => {
   const urlAuthToken = await refreshRuntimeUrlAuthToken();

@@ -11,6 +11,7 @@ import { posix } from 'node:path';
  *     probe(): Promise<{ available: true, version, capabilities, limits? } | { available: false, code }>,
  *     identity({ grants, network }): string,
  *     prepare({ argv, env, cwd, grants, network, tmpDir }): Promise<{ command, args, env, cleanup? }>,
+ *     profile(), saveProfile(content), resetProfile(),  // the host's own sandbox profile
  *   }
  *
  * Grants are structured, never raw user strings:

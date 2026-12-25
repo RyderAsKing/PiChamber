@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 
-import { getPackageManagerProbeSpawn } from '../package-manager.js';
 import { NONO_PROBE_ENV } from '../pi/sandbox/nono-launcher.js';
 import { findExecutableOnPath } from '../tunnels/executable-search.js';
 import {
@@ -9,351 +8,133 @@ import {
   MIN_BUN_VERSION_STRING,
   MIN_NODE_VERSION_STRING,
 } from './runtime-requirements.js';
+import { toSpawnable } from './windows-command.js';
 
-export const PROBE_TIMEOUT_MS = 2_000;
-const KILL_ESCALATION_MS = 250;
-const TIMEOUT_SENTINEL = Symbol('diagnostics-timeout');
+const CHECK_TIMEOUT_MS = 2_000;
+const SANDBOX_REASON = /^[A-Z][A-Z0-9_]{1,63}$/;
+const VERSION = /\b\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?\b/;
+const MAX_VERSION_CHARS = 32;
 
-const MAX_VERSION_LEN = 32;
-const SANDBOX_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
-const VERSION_TOKEN_RE = /\b\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?\b/;
-
-/**
- * Extract only a clean version token from tool stdout so paths, usernames,
- * or unexpected stderr/stdout text never leave the server.
- */
-export function parseVersionToken(stdout) {
-  if (typeof stdout !== 'string') return null;
-  const match = VERSION_TOKEN_RE.exec(stdout);
-  if (!match) return null;
-  return match[0].slice(0, MAX_VERSION_LEN);
-}
-
-/**
- * Normalize `git config --get` values against an explicit allowlist so
- * unexpected config strings never leave the server.
- */
-export function normalizeGitConfigValue(key, rawValue, exitCode) {
-  if (exitCode === 1) return 'unset';
-  if (exitCode !== 0 || typeof rawValue !== 'string') return null;
-  const normalized = rawValue.trim().toLowerCase();
+// The report is made to be shared, so a value leaves this file only as a
+// version, one of a few known words, or a code, never as the text a tool
+// printed.
+const failed = (code) => ({ status: 'error', code });
+const readVersion = (text) => text.match(VERSION)?.[0].slice(0, MAX_VERSION_CHARS);
+const known = (value, values) => {
+  const normalized = value.trim().toLowerCase();
   if (!normalized) return 'unset';
-  if (key === 'core.longpaths') {
-    if (normalized === 'true' || normalized === 'false') return normalized;
-    return 'other';
-  }
-  if (key === 'core.autocrlf') {
-    if (normalized === 'true' || normalized === 'false' || normalized === 'input') return normalized;
-    return 'other';
-  }
-  return 'other';
-}
-
-/**
- * Summarize Windows `PATHEXT` presence without echoing raw environment text.
- */
-export function inspectPathExt(env = process.env) {
-  const raw = env?.PATHEXT ?? env?.PathExt ?? env?.pathext ?? '';
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return { status: 'ok', hasExe: false, hasCmd: false, hasBat: false };
-  }
-  const exts = new Set(
-    raw
-      .split(';')
-      .map((entry) => entry.trim().toLowerCase())
-      .filter(Boolean)
-      .map((entry) => (entry.startsWith('.') ? entry : `.${entry}`)),
-  );
-  return {
-    status: 'ok',
-    hasExe: exts.has('.exe'),
-    hasCmd: exts.has('.cmd'),
-    hasBat: exts.has('.bat'),
-  };
-}
-
-const withTimeout = async (promise, timeoutMs) => {
-  if (typeof timeoutMs !== 'number' || timeoutMs <= 0) {
-    return promise;
-  }
-  let timer = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  return values.includes(normalized) ? normalized : 'other';
 };
 
-const defaultExecFile = (command, args, options) => new Promise((resolve) => {
-  let settled = false;
-  let exited = false;
-  let timeoutTimer = null;
-  let killTimer = null;
-  let child = null;
-
-  const clearTimers = () => {
-    if (timeoutTimer) {
-      clearTimeout(timeoutTimer);
-      timeoutTimer = null;
-    }
-    if (killTimer) {
-      clearTimeout(killTimer);
-      killTimer = null;
-    }
-  };
-
-  const finish = (result) => {
-    if (settled) return;
-    settled = true;
-    clearTimers();
-    resolve(result);
-  };
-
-  const timeoutMs = typeof options?.timeout === 'number' && options.timeout > 0 ? options.timeout : 0;
-
-  try {
-    child = execFile(command, args, options, (error, stdout) => {
-      exited = true;
-      if (error) {
-        const timedOut = Boolean(error.killed) || error.code === 'ETIMEDOUT';
-        const exitCode = typeof error.code === 'number' ? error.code : null;
-        finish({ ok: false, timedOut, exitCode, stdout: typeof stdout === 'string' ? stdout : '', errorCode: typeof error.code === 'string' ? error.code : null });
-        return;
-      }
-      finish({ ok: true, timedOut: false, exitCode: 0, stdout: typeof stdout === 'string' ? stdout : '', errorCode: null });
-    });
-    child?.once?.('exit', () => {
-      exited = true;
-      if (killTimer) {
-        clearTimeout(killTimer);
-        killTimer = null;
-      }
-    });
-    if (timeoutMs > 0) {
-      // execFile's built-in timeout waits for a SIGTERM-ignoring child to exit;
-      // settle independently and escalate to SIGKILL if it stays alive.
-      timeoutTimer = setTimeout(() => {
-        finish({ ok: false, timedOut: true, exitCode: null, stdout: '', errorCode: 'ETIMEDOUT' });
-        if (!exited && child?.kill) {
-          try { child.kill('SIGTERM'); } catch { /* already exited */ }
-          killTimer = setTimeout(() => {
-            if (!exited && child?.kill) {
-              try { child.kill('SIGKILL'); } catch { /* already exited */ }
-            }
-          }, KILL_ESCALATION_MS);
-          killTimer.unref?.();
-        }
-      }, timeoutMs);
-      timeoutTimer.unref?.();
-    }
-  } catch (error) {
-    exited = true;
-    finish({ ok: false, timedOut: false, exitCode: null, stdout: '', errorCode: typeof error?.code === 'string' ? error.code : 'SPAWN_ERROR' });
-  }
-});
-
-const probeToolVersion = async (name, { env, platform, findExecutable, execFn, timeoutMs }) => {
-  const resolved = findExecutable(name, { env, platform });
-  if (!resolved) {
-    return { status: 'missing' };
-  }
-  const probeEnv = name === 'nono' ? { ...env, ...NONO_PROBE_ENV } : env;
-  const probeOptions = {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: timeoutMs,
-    maxBuffer: 64 * 1024,
-    ...(name === 'nono' ? { env: probeEnv } : {}),
-  };
-  const probe = platform === 'win32'
-    ? getPackageManagerProbeSpawn(resolved, ['--version'], probeOptions)
-    : {
-      command: resolved,
-      args: ['--version'],
-      options: probeOptions,
-    };
-  if (!probe) {
-    return { status: 'error', code: 'PROBE_FAILED' };
-  }
-  const result = await execFn(probe.command, probe.args, probe.options);
-  if (result.timedOut) {
-    return { status: 'error', code: 'TIMEOUT' };
-  }
-  if (!result.ok) {
-    return { status: 'error', code: result.errorCode === 'ENOENT' ? 'MISSING' : 'PROBE_FAILED' };
-  }
-  const version = parseVersionToken(result.stdout);
-  if (!version) {
-    return { status: 'error', code: 'UNPARSEABLE_VERSION' };
-  }
-  return { status: 'ok', version };
+/** What a promise gives, or `late` once the time is up. */
+const within = async (timeoutMs, promise, late) => {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs, late); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 };
 
-const probeGitConfig = async (key, { env, platform, findExecutable, execFn, timeoutMs }) => {
-  const gitPath = findExecutable('git', { env, platform });
-  if (!gitPath) {
-    return { status: 'error', code: 'GIT_MISSING' };
-  }
-  const probeOptions = {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: timeoutMs,
-    maxBuffer: 16 * 1024,
-  };
-  const probe = platform === 'win32'
-    ? getPackageManagerProbeSpawn(gitPath, ['config', '--get', key], probeOptions)
-    : {
-      command: gitPath,
-      args: ['config', '--get', key],
-      options: probeOptions,
-    };
-  if (!probe) {
-    return { status: 'error', code: 'PROBE_FAILED' };
-  }
-  const result = await execFn(probe.command, probe.args, probe.options);
-  if (result.timedOut) {
-    return { status: 'error', code: 'TIMEOUT' };
-  }
-  const value = normalizeGitConfigValue(key, result.stdout, result.exitCode);
-  if (value === null) {
-    return { status: 'error', code: 'PROBE_FAILED' };
-  }
-  return { status: 'ok', value };
+/** Runs a tool. Resolves `{ code, stdout }`, where `code` is the exit code, or the name of the failure. */
+const runTool = ({ command, args, options }, { env, timeoutMs }) => within(timeoutMs, new Promise((resolve) => {
+  execFile(command, args, {
+    ...options, env, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL',
+  }, (error, stdout) => resolve({ code: error ? error.code ?? 'TIMEOUT' : 0, stdout }));
+}), { code: 'TIMEOUT', stdout: '' });
+
+const readRuntime = ({ bun, node }) => (bun
+  ? { kind: 'bun', version: bun, supported: isSupportedBunVersion(bun), minimum: MIN_BUN_VERSION_STRING }
+  : { kind: 'node', version: node, supported: isSupportedNodeVersion(node), minimum: MIN_NODE_VERSION_STRING });
+
+const describeSandbox = (launcher) => {
+  if (!launcher) return { status: 'unknown' };
+  if (launcher.available) return { status: 'available', limitsAccepted: launcher.limitsAccepted === false ? false : undefined };
+  return { status: 'unavailable', reason: SANDBOX_REASON.test(launcher.reason) ? launcher.reason : undefined };
 };
 
-const readRuntimeInfo = (host = globalThis, proc = process) => {
-  const isBun = typeof host?.Bun !== 'undefined';
-  if (isBun) {
-    const rawVersion = typeof host.Bun.version === 'string' ? host.Bun.version.trim().replace(/^v/, '') : 'unknown';
-    return {
-      kind: 'bun',
-      version: rawVersion || 'unknown',
-      supported: isSupportedBunVersion(rawVersion),
-      minimum: MIN_BUN_VERSION_STRING,
-    };
-  }
-  const rawVersion = typeof proc?.version === 'string' ? proc.version.trim().replace(/^v/, '') : 'unknown';
-  return {
-    kind: 'node',
-    version: rawVersion || 'unknown',
-    supported: isSupportedNodeVersion(rawVersion),
-    minimum: MIN_NODE_VERSION_STRING,
-  };
-};
-
-const readSandboxSummary = async (getSandboxLaunchers, timeoutMs) => {
-  if (typeof getSandboxLaunchers !== 'function') {
-    return { status: 'unknown' };
-  }
-  try {
-    const launchers = await withTimeout(Promise.resolve().then(() => getSandboxLaunchers()), timeoutMs);
-    if (launchers === TIMEOUT_SENTINEL) {
-      return { status: 'unknown', reason: 'TIMEOUT' };
-    }
-    if (!Array.isArray(launchers) || launchers.length === 0) {
-      return { status: 'unknown' };
-    }
-    const primary = launchers[0];
-    if (primary?.available === true) {
-      return {
-        status: 'available',
-        ...(primary.limitsAccepted === false ? { limitsAccepted: false } : {}),
-      };
-    }
-    const reason = typeof primary?.reason === 'string' && SANDBOX_CODE_RE.test(primary.reason)
-      ? primary.reason
-      : undefined;
-    return { status: 'unavailable', ...(reason ? { reason } : {}) };
-  } catch {
-    return { status: 'unknown' };
-  }
-};
-
-const readLiveDaemonCount = async (getLiveDaemonCount, timeoutMs) => {
-  if (typeof getLiveDaemonCount !== 'function') {
-    return null;
-  }
-  try {
-    const rawCount = await withTimeout(Promise.resolve().then(() => getLiveDaemonCount()), timeoutMs);
-    if (rawCount === TIMEOUT_SENTINEL) return null;
-    if (typeof rawCount === 'number' && Number.isInteger(rawCount) && rawCount >= 0) {
-      return rawCount;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+const readPathExt = (env) => {
+  const name = Object.keys(env).find((key) => key.toUpperCase() === 'PATHEXT');
+  const extensions = (env[name] ?? '').toLowerCase().split(';').map((extension) => extension.trim());
+  return { status: 'ok', hasExe: extensions.includes('.exe'), hasCmd: extensions.includes('.cmd'), hasBat: extensions.includes('.bat') };
 };
 
 /**
- * Collect read-only, redacted server diagnostics on demand.
- * Never includes tokens, secrets, tunnel/public URLs, usernames, LAN IPs, or
- * filesystem paths. Each probe runs independently with a bounded timeout so a
- * single failure never blanks out the rest of the report.
+ * What a bug report needs to know about this server: versions, tools, and how
+ * many daemons run. No secrets, addresses, names or paths. Every check runs on
+ * its own within a time limit, so one that fails leaves the others.
  */
 export async function collectServerDiagnostics({
-  pichamberVersion = 'unknown',
-  piVersion = null,
-  deploymentKind = 'host',
+  pichamberVersion,
+  piVersion,
+  deploymentKind,
+  distribution,
+  getLiveDaemonCount,
+  getSandboxLaunchers,
   platform = process.platform,
   arch = process.arch,
-  distribution = null,
   env = process.env,
-  getLiveDaemonCount = () => null,
-  getSandboxLaunchers = null,
+  versions = process.versions,
   findExecutable = findExecutableOnPath,
-  execFn = defaultExecFile,
-  timeoutMs = PROBE_TIMEOUT_MS,
-  globalRef = globalThis,
-  proc = process,
-  now = () => new Date(),
-} = {}) {
-  const probeDeps = { env, platform, findExecutable, execFn, timeoutMs };
-  const supportsNonoHost = platform === 'linux' || platform === 'darwin';
-  const [git, npm, gh, nono, sandbox, liveCount, windowsChecks] = await Promise.all([
-    probeToolVersion('git', probeDeps),
-    probeToolVersion('npm', probeDeps),
-    probeToolVersion('gh', probeDeps),
-    supportsNonoHost ? probeToolVersion('nono', probeDeps) : Promise.resolve({ status: 'missing' }),
-    readSandboxSummary(getSandboxLaunchers, timeoutMs),
-    readLiveDaemonCount(getLiveDaemonCount, timeoutMs),
+  run = runTool,
+  timeoutMs = CHECK_TIMEOUT_MS,
+}) {
+  const ask = async (name, args, extraEnv) => {
+    const file = findExecutable(name, { env, platform });
+    if (!file) return null;
+    const spawnable = toSpawnable(file, args, { platform, env });
+    return spawnable ? run(spawnable, { env: { ...env, ...extraEnv }, timeoutMs }) : { code: 'UNSAFE', stdout: '' };
+  };
+
+  const readToolVersion = async (name, extraEnv) => {
+    const result = await ask(name, ['--version'], extraEnv);
+    if (!result) return { status: 'missing' };
+    if (result.code !== 0) return failed({ TIMEOUT: 'TIMEOUT', ENOENT: 'MISSING' }[result.code] ?? 'PROBE_FAILED');
+    const version = readVersion(result.stdout);
+    return version ? { status: 'ok', version } : failed('UNPARSEABLE_VERSION');
+  };
+
+  const readGitConfig = async (key, values) => {
+    const result = await ask('git', ['config', '--get', key]);
+    if (!result) return failed('GIT_MISSING');
+    // Git exits with 1 for a key that is not set.
+    if (result.code === 1) return { status: 'ok', value: 'unset' };
+    if (result.code !== 0) return failed(result.code === 'TIMEOUT' ? 'TIMEOUT' : 'PROBE_FAILED');
+    return { status: 'ok', value: known(result.stdout, values) };
+  };
+
+  const readSandbox = async () => {
+    try {
+      const launchers = await within(timeoutMs, getSandboxLaunchers(), 'late');
+      return launchers === 'late' ? { status: 'unknown', reason: 'TIMEOUT' } : describeSandbox(launchers?.[0]);
+    } catch {
+      return { status: 'unknown' };
+    }
+  };
+
+  const [git, npm, gh, nono, sandbox, liveCount, windows] = await Promise.all([
+    readToolVersion('git'),
+    readToolVersion('npm'),
+    readToolVersion('gh'),
+    platform === 'linux' || platform === 'darwin' ? readToolVersion('nono', NONO_PROBE_ENV) : { status: 'missing' },
+    readSandbox(),
+    within(timeoutMs, getLiveDaemonCount(), null).catch(() => null),
     platform === 'win32'
-      ? Promise.all([
-        probeGitConfig('core.longpaths', probeDeps),
-        probeGitConfig('core.autocrlf', probeDeps),
-      ])
-      : Promise.resolve(null),
+      ? Promise.all([readGitConfig('core.longpaths', ['true', 'false']), readGitConfig('core.autocrlf', ['true', 'false', 'input'])])
+        .then(([longPaths, autocrlf]) => ({ longPaths, autocrlf, pathExt: readPathExt(env) }))
+      : undefined,
   ]);
 
   return {
-    generatedAt: now().toISOString(),
+    generatedAt: new Date().toISOString(),
     server: {
-      pichamberVersion: typeof pichamberVersion === 'string' && pichamberVersion.trim() ? pichamberVersion.trim() : 'unknown',
-      piVersion: typeof piVersion === 'string' && piVersion.trim() ? piVersion.trim() : null,
-      deploymentKind: deploymentKind === 'docker' ? 'docker' : 'host',
-      platform: typeof platform === 'string' && platform.trim() ? platform.trim() : 'unknown',
-      arch: typeof arch === 'string' && arch.trim() ? arch.trim() : 'unknown',
-      ...(platform === 'linux' && typeof distribution === 'string' && distribution.trim()
-        ? { distribution: distribution.trim() }
-        : {}),
-      runtime: readRuntimeInfo(globalRef, proc),
+      pichamberVersion,
+      piVersion,
+      deploymentKind,
+      platform,
+      arch,
+      distribution: platform === 'linux' && distribution ? distribution : undefined,
+      runtime: readRuntime(versions),
     },
     tools: { git, npm, gh, nono },
     daemons: { liveCount, sandbox },
-    ...(platform === 'win32' && windowsChecks
-      ? {
-        windows: {
-          longPaths: windowsChecks[0],
-          autocrlf: windowsChecks[1],
-          pathExt: inspectPathExt(env),
-        },
-      }
-      : {}),
+    windows,
   };
 }

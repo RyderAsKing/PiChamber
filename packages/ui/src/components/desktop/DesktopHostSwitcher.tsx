@@ -50,7 +50,7 @@ export function DesktopHostSwitcherDialog({
   React.useEffect(() => {
     if (!open) return;
     void servers.probeAll(hostList);
-    // Direct first, relay fallback, settled all at once (inside the hook).
+    // The answers show all at once (inside the hook).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hostList]);
 

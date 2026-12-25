@@ -36,49 +36,22 @@ type SortableTabsStripProps = {
   onSelect: (id: string) => void;
   onClose?: (id: string) => void;
   onReorder?: (activeId: string, overId: string) => void;
-  layoutMode?: 'scrollable' | 'fit';
-  variant?: 'default' | 'active-pill' | 'animated';
-  activePillInsetClassName?: string;
-  activePillButtonClassName?: string;
-  inactiveTabsIconOnly?: boolean;
-  animateActivePill?: boolean;
-  activePillLowercase?: boolean;
-  /** Position the active-pill indicator with left/top instead of translate3d.
-      Use when the strip lives inside an ancestor that transform-animates
-      (e.g. a sliding mobile drawer): creating a composited layer mid-slide
-      flickers in WKWebView. Tab-switch animation stays (layout transition). */
-  nonCompositedIndicator?: boolean;
-  className?: string;
 };
 
-// Keep in sync with `.pill-tabs__indicator--is-animated` in index.css.
-const PILL_SWITCH_ANIMATION_MS = 280;
-const PILL_NUDGE_PX = 4;
+// Keep in sync with `.underline-tabs__indicator--is-animated` in index.css.
+const SWITCH_ANIMATION_MS = 280;
+const NUDGE_PX = 4;
 
-const restrictToXAxis: Modifier = ({ transform }) => ({
-  ...transform,
-  y: 0,
-});
+const restrictToXAxis: Modifier = ({ transform }) => ({ ...transform, y: 0 });
 
-const SortableTabWrapper: React.FC<{ id: string; children: React.ReactNode; className?: string }> = ({ id, children, className }) => {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id });
-
+const SortableTab: React.FC<{ id: string; children: React.ReactNode }> = ({ id, children }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   return (
     <div
       ref={setNodeRef}
       data-sortable-tab-id={id}
-      style={{
-        transform: DndCSS.Transform.toString(transform),
-        transition,
-      }}
-      className={cn('h-full rounded-md', className, isDragging && 'opacity-50')}
+      style={{ transform: DndCSS.Transform.toString(transform), transition }}
+      className={cn('h-full rounded-md', isDragging && 'opacity-50')}
       {...attributes}
       {...listeners}
     >
@@ -87,584 +60,236 @@ const SortableTabWrapper: React.FC<{ id: string; children: React.ReactNode; clas
   );
 };
 
-const StaticTabWrapper: React.FC<{ id: string; children: React.ReactNode; className?: string }> = ({ id, children, className }) => (
-  <div className={cn('h-full', className)} data-sortable-tab-id={id}>{children}</div>
+const StaticTab: React.FC<{ id: string; children: React.ReactNode }> = ({ id, children }) => (
+  <div className="h-full" data-sortable-tab-id={id}>{children}</div>
 );
 
-export const SortableTabsStrip: React.FC<SortableTabsStripProps> = ({
-  items,
-  activeId,
-  onSelect,
-  onClose,
-  onReorder,
-  layoutMode = 'scrollable',
-  variant = 'default',
-  activePillInsetClassName,
-  activePillButtonClassName,
-  inactiveTabsIconOnly = false,
-  animateActivePill,
-  activePillLowercase = true,
-  nonCompositedIndicator = false,
-  className,
-}) => {
-  
+/** A mouse wheel only scrolls vertically, so it scrolls overflowing tabs sideways. Sideways swipes pass through. */
+const scrollSideways = (event: WheelEvent) => {
+  const element = event.currentTarget as HTMLElement;
+  const furthest = element.scrollWidth - element.clientWidth;
+  if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || furthest <= 0) return;
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? element.clientWidth : 1;
+  event.preventDefault();
+  element.scrollLeft = Math.min(furthest, Math.max(0, element.scrollLeft + event.deltaY * unit));
+};
+
+/** A row of underlined tabs that scrolls sideways when it overflows; drag to reorder when `onReorder` is given. */
+export const SortableTabsStrip: React.FC<SortableTabsStripProps> = ({ items, activeId, onSelect, onClose, onReorder }) => {
   const isMobile = useUIStore((state) => state.isMobile);
   const { isTablet } = useDeviceInfo();
-  const alwaysShowCloseControls = isMobile || isTablet;
+  const alwaysShowClose = isMobile || isTablet;
   const scrollRef = React.useRef<HTMLDivElement>(null);
-  const [overflow, setOverflow] = React.useState<{ left: boolean; right: boolean }>({ left: false, right: false });
-  const itemIDs = React.useMemo(() => items.map((item) => item.id), [items]);
-  const isScrollable = layoutMode === 'scrollable';
-  const isDefaultVariant = variant === 'default';
-  const isActivePillVariant = variant === 'active-pill';
-  const isAnimatedVariant = variant === 'animated';
-  const usesActivePillIndicator = isActivePillVariant || isAnimatedVariant;
-  const useUnderlineIndicator = isDefaultVariant;
-  const usesIndicator = usesActivePillIndicator || useUnderlineIndicator;
-  const useIntrinsicPillSizing = isActivePillVariant && isScrollable;
-  const showPillTrackBackground = usesActivePillIndicator;
-  const shouldAnimateActivePill = animateActivePill ?? usesActivePillIndicator;
-  const reorderEnabled = typeof onReorder === 'function';
-  const Wrapper = reorderEnabled ? SortableTabWrapper : StaticTabWrapper;
-  const tabRefs = React.useRef<Map<string, HTMLElement>>(new Map());
-  const [pillRect, setPillRect] = React.useState<{ left: number; top: number; width: number; height: number } | null>(null);
-  // Transitions stay off until the user actually switches tabs, so the initial
-  // measurement (and any container resize) repositions the indicator instantly.
-  const [pillTransitionEnabled, setPillTransitionEnabled] = React.useState(false);
+  const tabRefs = React.useRef(new Map<string, HTMLElement>());
+  const [overflow, setOverflow] = React.useState({ left: false, right: false });
+  const [line, setLine] = React.useState<{ left: number; width: number } | null>(null);
+  // Off until the user switches tabs, so the first measurement and any resize
+  // move the line instantly.
+  const [glide, setGlide] = React.useState(false);
   const [pressedId, setPressedId] = React.useState<string | null>(null);
-  const pillTransitionReadyRef = React.useRef(false);
-  const lastSwitchAtRef = React.useRef(0);
-  const previousActiveIdRef = React.useRef<string | null>(activeId);
-  const previousOrderKeyRef = React.useRef<string | null>(null);
+  const lastSwitchAt = React.useRef(0);
+  const itemIds = React.useMemo(() => items.map((item) => item.id), [items]);
+  const orderKey = itemIds.join('\x00');
+  const shown = React.useRef<{ activeId: string | null; orderKey: string } | null>(null);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
 
-  // Pressing a neighbouring tab leans the indicator toward it before the selection
-  // commits, which is what makes the control feel physical rather than snappy.
-  const pillNudge = React.useMemo(() => {
-    if (!usesIndicator || !pressedId || !activeId || pressedId === activeId) {
-      return 0;
-    }
-    const pressedIndex = items.findIndex((item) => item.id === pressedId);
-    const activeIndex = items.findIndex((item) => item.id === activeId);
-    if (pressedIndex < 0 || activeIndex < 0) {
-      return 0;
-    }
-    return pressedIndex > activeIndex ? PILL_NUDGE_PX : -PILL_NUDGE_PX;
-  }, [activeId, items, pressedId, usesIndicator]);
+  // Pressing a neighbouring tab leans the line toward it before the selection
+  // commits, which makes the control feel physical.
+  const pressedIndex = pressedId === null ? -1 : itemIds.indexOf(pressedId);
+  const activeIndex = activeId === null ? -1 : itemIds.indexOf(activeId);
+  const nudge = pressedIndex < 0 || activeIndex < 0 ? 0 : Math.sign(pressedIndex - activeIndex) * NUDGE_PX;
 
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-  );
-
-  const isSamePillRect = React.useCallback((
-    a: { left: number; top: number; width: number; height: number } | null,
-    b: { left: number; top: number; width: number; height: number } | null,
-  ) => {
-    if (!a || !b) {
-      return a === b;
-    }
-    return Math.abs(a.left - b.left) < 0.5
-      && Math.abs(a.top - b.top) < 0.5
-      && Math.abs(a.width - b.width) < 0.5
-      && Math.abs(a.height - b.height) < 0.5;
-  }, []);
-
-  const setTabRef = React.useCallback((id: string, element: HTMLElement | null) => {
-    if (element) {
-      tabRefs.current.set(id, element);
-      return;
-    }
-    tabRefs.current.delete(id);
-  }, []);
-
-  const updateActivePillRect = React.useCallback(() => {
-    if (!usesIndicator || !activeId) {
-      setPillRect((prev) => (prev === null ? prev : null));
-      return;
-    }
-
+  const measureLine = React.useCallback(() => {
     const container = scrollRef.current;
-    const activeTab = tabRefs.current.get(activeId);
-    if (!container || !activeTab) {
-      setPillRect((prev) => (prev === null ? prev : null));
-      return;
-    }
-
-    // Walk offsetParent chain to compute position relative to the scroll container.
-    // Unlike getBoundingClientRect, offsetLeft/offsetTop are unaffected by CSS
-    // transforms (e.g. dropdown entry scale animation), preventing pill mis-positioning
-    // on first render.
+    const tab = activeId ? tabRefs.current.get(activeId) : undefined;
+    // Offsets, unlike getBoundingClientRect, ignore the transform of an
+    // ancestor that is still animating in.
     let left = 0;
-    let top = 0;
-    let el: HTMLElement | null = activeTab;
-    while (el && el !== container) {
-      left += el.offsetLeft;
-      top += el.offsetTop;
-      el = el.offsetParent as HTMLElement | null;
+    for (let element = tab; element && element !== container; element = element.offsetParent as HTMLElement | undefined) {
+      left += element.offsetLeft;
     }
+    const next = container && tab ? { left, width: tab.offsetWidth } : null;
+    setLine((current) => (current && next && Math.abs(current.left - next.left) < 0.5 && Math.abs(current.width - next.width) < 0.5
+      ? current
+      : next));
+  }, [activeId]);
 
-    const nextRect = {
-      left,
-      top,
-      width: activeTab.offsetWidth,
-      height: activeTab.offsetHeight,
-    };
-
-    setPillRect((prev) => (isSamePillRect(prev, nextRect) ? prev : nextRect));
-  }, [activeId, isSamePillRect, usesIndicator]);
-
-  const updateOverflow = React.useCallback(() => {
-    if (!isScrollable) {
-      setOverflow({ left: false, right: false });
-      return;
-    }
-
+  const measureOverflow = React.useCallback(() => {
     const element = scrollRef.current;
-    if (!element) {
-      setOverflow({ left: false, right: false });
-      return;
-    }
-
-    setOverflow({
-      left: element.scrollLeft > 2,
-      right: element.scrollLeft + element.clientWidth < element.scrollWidth - 2,
-    });
-  }, [isScrollable]);
+    if (!element) return;
+    const left = element.scrollLeft > 2;
+    const right = element.scrollLeft + element.clientWidth < element.scrollWidth - 2;
+    setOverflow((current) => (current.left === left && current.right === right ? current : { left, right }));
+  }, []);
 
   React.useEffect(() => {
-    if (!isScrollable) {
-      setOverflow({ left: false, right: false });
-      return;
-    }
-
     const element = scrollRef.current;
-    if (!element) {
-      return;
-    }
-
-    updateOverflow();
-    element.addEventListener('scroll', updateOverflow, { passive: true });
-    const observer = new ResizeObserver(updateOverflow);
-    observer.observe(element);
-
-    return () => {
-      element.removeEventListener('scroll', updateOverflow);
-      observer.disconnect();
-    };
-  }, [isScrollable, items.length, updateOverflow]);
-
-  // A mouse wheel only scrolls vertically, so turn it into a sideways scroll
-  // while the tabs overflow. Trackpad swipes that are already sideways pass
-  // through untouched.
-  React.useEffect(() => {
-    if (!isScrollable) {
-      return;
-    }
-
-    const element = scrollRef.current;
-    if (!element) {
-      return;
-    }
-
-    const handleWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
-        return;
-      }
-      const maxScrollLeft = element.scrollWidth - element.clientWidth;
-      if (maxScrollLeft <= 0) {
-        return;
-      }
-      const delta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
-        ? event.deltaY * 16
-        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-          ? event.deltaY * element.clientWidth
-          : event.deltaY;
-      event.preventDefault();
-      element.scrollLeft = Math.min(maxScrollLeft, Math.max(0, element.scrollLeft + delta));
-    };
-
-    element.addEventListener('wheel', handleWheel, { passive: false });
-    return () => {
-      element.removeEventListener('wheel', handleWheel);
-    };
-  }, [isScrollable]);
-
-  React.useEffect(() => {
-    if (!usesIndicator) {
-      setPillRect(null);
-      return;
-    }
-
-    updateActivePillRect();
-
-    const element = scrollRef.current;
-    if (!element) {
-      return;
-    }
-
+    if (!element) return;
+    measureOverflow();
     const observer = new ResizeObserver(() => {
-      // Layout-driven repositioning should snap, not slide — except while a tab
-      // switch is still animating, where the active tab may legitimately resize.
-      if (performance.now() - lastSwitchAtRef.current > PILL_SWITCH_ANIMATION_MS) {
-        setPillTransitionEnabled(false);
-      }
-      updateActivePillRect();
+      measureOverflow();
+      // A resize snaps the line, except while a switch still animates, when
+      // the active tab may legitimately change size.
+      if (performance.now() - lastSwitchAt.current > SWITCH_ANIMATION_MS) setGlide(false);
+      measureLine();
     });
     observer.observe(element);
-
-    if (activeId) {
-      const activeTab = tabRefs.current.get(activeId);
-      if (activeTab) {
-        observer.observe(activeTab);
-      }
-    }
-
+    const tab = activeId ? tabRefs.current.get(activeId) : undefined;
+    if (tab) observer.observe(tab);
+    element.addEventListener('scroll', measureOverflow, { passive: true });
+    element.addEventListener('wheel', scrollSideways, { passive: false });
     return () => {
       observer.disconnect();
+      element.removeEventListener('scroll', measureOverflow);
+      element.removeEventListener('wheel', scrollSideways);
     };
-  }, [activeId, items.length, updateActivePillRect, usesIndicator]);
+  }, [activeId, items.length, measureLine, measureOverflow]);
+
+  React.useLayoutEffect(() => measureLine());
 
   React.useLayoutEffect(() => {
-    updateActivePillRect();
-  });
-
-  const itemOrderKey = itemIDs.join('\x00');
-
-  React.useLayoutEffect(() => {
-    if (!usesIndicator) {
-      pillTransitionReadyRef.current = false;
-      setPillTransitionEnabled(false);
-      return;
-    }
-
-    const orderChanged = previousOrderKeyRef.current !== itemOrderKey;
-    previousOrderKeyRef.current = itemOrderKey;
-
-    // The first pass only records that an indicator exists; animating it would
-    // slide it in from the track origin on mount.
-    if (!pillTransitionReadyRef.current) {
-      pillTransitionReadyRef.current = true;
-      previousActiveIdRef.current = activeId;
-      return;
-    }
-
-    const switched = previousActiveIdRef.current !== activeId;
-    previousActiveIdRef.current = activeId;
-
-    // Opening, closing, or reordering tabs shifts the indicator without the user
-    // switching tabs; that repositioning should snap rather than glide.
-    if (!switched || orderChanged) {
-      setPillTransitionEnabled(false);
-      return;
-    }
-
-    lastSwitchAtRef.current = performance.now();
-    setPillTransitionEnabled(true);
-  }, [activeId, itemOrderKey, usesIndicator]);
+    const before = shown.current;
+    shown.current = { activeId, orderKey };
+    if (!before) return;
+    // Opening, closing or reordering tabs moves the line without a switch: that snaps.
+    const switched = before.activeId !== activeId && before.orderKey === orderKey;
+    if (switched) lastSwitchAt.current = performance.now();
+    setGlide(switched);
+  }, [activeId, orderKey]);
 
   React.useEffect(() => {
-    if (!isScrollable || !activeId) {
-      return;
-    }
-
-    const element = scrollRef.current;
-    if (!element) {
-      return;
-    }
-
+    if (!activeId) return;
     const frame = window.requestAnimationFrame(() => {
-      const escapedID = typeof window.CSS?.escape === 'function'
-        ? window.CSS.escape(activeId)
-        : activeId.replace(/"/g, '\\"');
-      const target = element.querySelector<HTMLElement>(`[data-sortable-tab-id="${escapedID}"]`);
-      if (!target) {
-        return;
-      }
-
-      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      updateOverflow();
+      tabRefs.current.get(activeId)?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      measureOverflow();
     });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeId, items.length, measureOverflow]);
 
-    return () => {
-      window.cancelAnimationFrame(frame);
-    };
-  }, [activeId, isScrollable, items.length, updateOverflow]);
-
-  const handleDragEnd = React.useCallback((event: DragEndEvent) => {
-    if (!onReorder) {
-      return;
-    }
-
-    const { active, over } = event;
-    if (!over || active.id === over.id) {
-      return;
-    }
-
-    onReorder(String(active.id), String(over.id));
-  }, [onReorder]);
+  const Tab = onReorder ? SortableTab : StaticTab;
+  const release = () => setPressedId(null);
 
   const list = (
-    <div className={cn('relative flex h-full min-w-0 flex-1', className)}>
-      {isScrollable && overflow.left ? (
-        <div
-          className={cn(
-            'pointer-events-none absolute inset-y-0 left-0 z-20 bg-gradient-to-r to-transparent',
-            usesActivePillIndicator
-              ? 'w-8 from-[var(--surface-background)]'
-              : 'w-6 from-background'
-          )}
-        />
-      ) : null}
-      {isScrollable && overflow.right ? (
-        <div
-          className={cn(
-            'pointer-events-none absolute inset-y-0 right-0 z-20 bg-gradient-to-l to-transparent',
-            usesActivePillIndicator
-              ? 'w-8 from-[var(--surface-background)]'
-              : 'w-6 from-background'
-          )}
-        />
-      ) : null}
+    <div className="relative flex h-full min-w-0 flex-1">
+      {overflow.left ? <div className="pointer-events-none absolute inset-y-0 left-0 z-20 w-6 bg-gradient-to-r from-background to-transparent" /> : null}
+      {overflow.right ? <div className="pointer-events-none absolute inset-y-0 right-0 z-20 w-6 bg-gradient-to-l from-background to-transparent" /> : null}
       <div
         ref={scrollRef}
-        className={cn(
-          'relative flex h-full min-w-0 flex-1',
-          usesActivePillIndicator ? 'items-center overflow-x-hidden overflow-y-hidden' : 'items-stretch',
-          usesActivePillIndicator && '@container/pill-tabs',
-          usesActivePillIndicator && 'pill-tabs__track',
-          usesActivePillIndicator && (activePillInsetClassName ?? 'gap-0.5 py-0.5'),
-          useUnderlineIndicator && 'items-center overflow-y-hidden',
-          showPillTrackBackground && 'rounded-[10px] [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px] bg-[color-mix(in_srgb,var(--foreground)_4%,transparent)] p-0.5 gap-0.5',
-          isScrollable
-            ? 'overflow-x-auto scrollbar-none'
-            : 'overflow-x-hidden',
-        )}
-        style={isScrollable ? { scrollbarWidth: 'none', msOverflowStyle: 'none' } : undefined}
+        className="relative flex h-full min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden scrollbar-none"
         role="tablist"
-        aria-label={"Tabs"}
+        aria-label="Tabs"
       >
-        {usesActivePillIndicator && pillRect ? (
-          <div
-            className={cn(
-              'pointer-events-none absolute left-0 top-0 z-0 rounded-[9px] [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px] bg-[var(--surface-elevated)]',
-              // Lifted card look: hairline edge plus a soft ambient shadow rather
-              // than a hard border, so the pill reads as raised above the track.
-              'border border-[color-mix(in_srgb,var(--foreground)_7%,transparent)]',
-              'shadow-[0_1px_2px_color-mix(in_srgb,var(--foreground)_10%,transparent),0_2px_6px_color-mix(in_srgb,var(--foreground)_6%,transparent)]',
-              shouldAnimateActivePill && pillTransitionEnabled
-                && (nonCompositedIndicator ? 'pill-tabs__indicator--is-animated-layout' : 'pill-tabs__indicator--is-animated')
-            )}
-            style={nonCompositedIndicator
-              ? {
-                  left: `${pillRect.left + pillNudge}px`,
-                  top: `${pillRect.top}px`,
-                  width: `${pillRect.width}px`,
-                  height: `${pillRect.height}px`,
-                }
-              : {
-                  transform: `translate3d(${pillRect.left + pillNudge}px, ${pillRect.top}px, 0)`,
-                  width: `${pillRect.width}px`,
-                  height: `${pillRect.height}px`,
-                }}
-          />
-        ) : null}
-        {useUnderlineIndicator && pillRect ? (
+        {line ? (
           <div
             className={cn(
               'pointer-events-none absolute left-0 -bottom-px z-10 h-[3px] rounded-t-[2px] bg-[var(--primary-base)]',
-              pillTransitionEnabled && 'underline-tabs__indicator--is-animated'
+              glide && 'underline-tabs__indicator--is-animated',
             )}
-            style={{
-              transform: `translate3d(${pillRect.left + pillNudge}px, 0, 0)`,
-              width: `${pillRect.width}px`,
-            }}
+            style={{ transform: `translate3d(${line.left + nudge}px, 0, 0)`, width: `${line.width}px` }}
             aria-hidden
           />
         ) : null}
         {items.map((item) => {
           const isActive = item.id === activeId;
-          const showInactiveIconOnly = inactiveTabsIconOnly && usesActivePillIndicator && !isActive && Boolean(item.icon);
-          const shouldShowLabel = !showInactiveIconOnly;
-          const shouldShowIcon = Boolean(item.icon);
-          const useIntrinsicActiveTab = inactiveTabsIconOnly && usesActivePillIndicator && isActive && !isScrollable && !useIntrinsicPillSizing;
           const closable = item.closable !== false && Boolean(onClose);
-          const closeReplacesIcon = closable && Boolean(item.icon);
-          const wrapperClassName = (isScrollable || useIntrinsicPillSizing)
-            ? undefined
-            : usesActivePillIndicator
-              ? (useIntrinsicActiveTab
-                ? 'flex-none basis-auto'
-                : (isMobile ? 'flex-1 basis-0 min-w-0' : 'flex-1 basis-0 min-w-fit'))
-              : 'min-w-0 flex-1 basis-0';
-          const handleAuxClick = closable
-            ? (event: React.MouseEvent<HTMLDivElement>) => {
-                // Middle-click (button === 1) closes the tab. Matches browser tab behavior.
-                if (event.button !== 1) {
-                  return;
-                }
-                event.preventDefault();
-                event.stopPropagation();
-                onClose?.(item.id);
-              }
-            : undefined;
-          const handleMouseDown = closable
-            ? (event: React.MouseEvent<HTMLDivElement>) => {
-                // Prevent the browser's middle-click autoscroll affordance.
-                if (event.button === 1) {
-                  event.preventDefault();
-                }
-              }
-            : undefined;
-          const renderTabIcon = (className: string) => shouldShowIcon ? (
-            <span className={className}>
-              <span className={cn('flex items-center justify-center transition-opacity', closeReplacesIcon && (alwaysShowCloseControls ? 'opacity-0' : 'group-hover:opacity-0'))}>{item.icon}</span>
-              {closeReplacesIcon ? (
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  className={cn('absolute inset-0 z-20 flex !min-h-0 !min-w-0 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:text-foreground', alwaysShowCloseControls ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onClose?.(item.id);
-                  }}
-                  aria-label={item.closeLabel ?? `Close ${item.label} tab`}
-                  title={item.closeLabel ?? `Close ${item.label} tab`}
-                >
-                  <Icon name="close" className="h-3.5 w-3.5" />
-                </span>
-              ) : null}
-            </span>
-          ) : null;
+          const closeLabel = item.closeLabel ?? `Close ${item.label} tab`;
+          const close = (event: React.MouseEvent) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose?.(item.id);
+          };
           return (
-            <Wrapper key={item.id} id={item.id} className={wrapperClassName}>
+            <Tab key={item.id} id={item.id}>
               <div
-                ref={(element) => setTabRef(item.id, element)}
-                onAuxClick={handleAuxClick}
-                onMouseDown={handleMouseDown}
+                ref={(element) => {
+                  if (element) tabRefs.current.set(item.id, element);
+                  else tabRefs.current.delete(item.id);
+                }}
+                // A middle click closes the tab, as in a browser, and must not start autoscroll.
+                onAuxClick={closable ? (event) => { if (event.button === 1) close(event); } : undefined}
+                onMouseDown={closable ? (event) => { if (event.button === 1) event.preventDefault(); } : undefined}
                 className={cn(
-                  'group flex h-full min-w-0 flex-nowrap items-center',
-                  (isScrollable || useIntrinsicPillSizing)
-                    ? 'shrink-0'
-                    : usesActivePillIndicator
-                      ? 'w-full'
-                      : 'w-full min-w-0',
-                  usesActivePillIndicator
-                    ? 'relative z-10 bg-transparent'
-                    : isActive
-                      ? 'relative z-10 bg-transparent text-foreground'
-                      : 'relative z-10 bg-transparent text-muted-foreground hover:text-foreground'
+                  'group relative z-10 flex h-full min-w-0 shrink-0 flex-nowrap items-center bg-transparent',
+                  isActive ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
                 )}
               >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  aria-label={showInactiveIconOnly ? (item.title ?? item.label) : undefined}
                   onClick={() => onSelect(item.id)}
-                  onPointerDown={usesIndicator ? () => {
-                    setPillTransitionEnabled(true);
+                  onPointerDown={() => {
+                    setGlide(true);
                     setPressedId(item.id);
-                  } : undefined}
-                  onPointerUp={usesIndicator ? () => setPressedId(null) : undefined}
-                  onPointerLeave={usesIndicator ? () => setPressedId(null) : undefined}
-                  onPointerCancel={usesIndicator ? () => setPressedId(null) : undefined}
-                  className={cn(
-                    usesActivePillIndicator
-                      ? 'animated-tabs__button pill-tabs__button relative z-10 flex flex-1 min-w-0 flex-nowrap items-center justify-center rounded-[9px] [corner-shape:squircle] supports-[corner-shape:squircle]:rounded-[50px] text-sm font-medium transition-colors duration-150 !min-h-0'
-                      : 'flex h-full min-w-0 flex-nowrap items-center typography-micro',
-                    usesActivePillIndicator && activePillLowercase ? 'lowercase' : null,
-                    usesActivePillIndicator && (showInactiveIconOnly ? 'gap-0' : 'gap-1.5'),
-                    usesActivePillIndicator
-                      ? useIntrinsicPillSizing
-                        ? 'shrink-0 whitespace-nowrap px-3 text-center'
-                        : isScrollable
-                          ? 'max-w-56 shrink-0 px-3 text-center'
-                          : (showInactiveIconOnly
-                            ? 'px-2 !min-w-0 text-center'
-                            : useIntrinsicActiveTab
-                              ? 'shrink-0 whitespace-nowrap px-3 text-center'
-                              : 'px-3 text-center')
-                      : isScrollable
-                        ? 'max-w-56 justify-start truncate px-3 text-left'
-                        : 'w-full justify-center truncate px-3 text-center',
-                    usesActivePillIndicator
-                      ? (activePillButtonClassName ?? (isActivePillVariant ? (isMobile ? 'h-[38px]' : 'h-[31px]') : 'h-7'))
-                      : null,
-                    usesActivePillIndicator
-                      ? isActive
-                        ? 'text-foreground'
-                        : 'text-muted-foreground hover:text-foreground'
-                      : null,
-                    usesActivePillIndicator
-                      ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)] focus-visible:ring-offset-1 focus-visible:ring-offset-background'
-                      : null
-                  )}
+                  }}
+                  onPointerUp={release}
+                  onPointerLeave={release}
+                  onPointerCancel={release}
+                  className="flex h-full min-w-0 max-w-56 flex-nowrap items-center justify-start gap-1.5 truncate px-3 text-left typography-micro"
                   title={item.title ?? item.label}
                 >
-                  {usesActivePillIndicator ? (
-                    <>
-                      {renderTabIcon('relative flex h-4 w-4 shrink-0 items-center justify-center')}
-                      {shouldShowLabel ? <span className="animated-tabs__label truncate">{item.label}</span> : null}
-                    </>
-                  ) : (
-                    <span className={cn('flex min-w-0 flex-nowrap items-center gap-1.5', !isScrollable && 'justify-center')}>
-                      {renderTabIcon(cn(
+                  {item.icon ? (
+                    <span
+                      className={cn(
                         'relative flex h-4 w-4 shrink-0 items-center justify-center transition-colors duration-200 ease-out',
-                        isActive ? 'text-[var(--primary-base)]' : 'text-muted-foreground'
-                      ))}
-                      <span className="truncate leading-[1.2]">{item.label}</span>
+                        isActive ? 'text-[var(--primary-base)]' : 'text-muted-foreground',
+                      )}
+                    >
+                      <span className={cn('flex items-center justify-center transition-opacity', closable && (alwaysShowClose ? 'opacity-0' : 'group-hover:opacity-0'))}>
+                        {item.icon}
+                      </span>
+                      {closable ? (
+                        <span
+                          role="button"
+                          tabIndex={-1}
+                          className={cn(
+                            'absolute inset-0 z-20 flex !min-h-0 !min-w-0 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:text-foreground',
+                            alwaysShowClose ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+                          )}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={close}
+                          aria-label={closeLabel}
+                          title={closeLabel}
+                        >
+                          <Icon name="close" className="h-3.5 w-3.5" />
+                        </span>
+                      ) : null}
                     </span>
-                  )}
+                  ) : null}
+                  <span className="truncate leading-[1.2]">{item.label}</span>
                 </button>
-                {closable && !closeReplacesIcon ? (
+                {closable && !item.icon ? (
                   <button
                     type="button"
-                    onPointerDown={(event) => {
-                      event.stopPropagation();
-                    }}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onClose?.(item.id);
-                    }}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={close}
                     className={cn(
-                      'relative z-20 inline-flex !min-h-0 !min-w-0 items-center justify-center transition-opacity',
-                      usesActivePillIndicator
-                        ? '-ml-2.5 mr-1 h-[88%] w-5 self-center !aspect-auto rounded-md'
-                        : 'aspect-square h-[65%] min-h-4 max-h-5 rounded-sm mr-1',
-                      usesActivePillIndicator
-                        ? (isActive
-                          ? 'text-muted-foreground hover:bg-transparent hover:text-foreground'
-                          : 'text-muted-foreground opacity-0 hover:bg-transparent hover:text-foreground group-hover:opacity-100')
-                        : (isActive
-                          ? 'text-muted-foreground hover:bg-interactive-hover/60 hover:text-foreground'
-                          : 'text-muted-foreground opacity-0 hover:bg-interactive-hover/80 hover:text-foreground group-hover:opacity-100')
+                      'relative z-20 mr-1 inline-flex aspect-square h-[65%] min-h-4 !min-w-0 max-h-5 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:text-foreground',
+                      isActive ? 'hover:bg-interactive-hover/60' : 'opacity-0 hover:bg-interactive-hover/80 group-hover:opacity-100',
                     )}
-                    aria-label={item.closeLabel ?? `Close ${item.label} tab`}
-                    title={item.closeLabel ?? `Close ${item.label} tab`}
+                    aria-label={closeLabel}
+                    title={closeLabel}
                   >
                     <Icon name="close" className="h-3 w-3" />
                   </button>
                 ) : null}
               </div>
-            </Wrapper>
+            </Tab>
           );
         })}
       </div>
     </div>
   );
 
-  if (!reorderEnabled) {
-    return list;
-  }
+  if (!onReorder) return list;
 
+  const reorder = ({ active, over }: DragEndEvent) => {
+    if (over && active.id !== over.id) onReorder(String(active.id), String(over.id));
+  };
   return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={closestCenter}
-      onDragEnd={handleDragEnd}
-      modifiers={[restrictToXAxis]}
-    >
-      <SortableContext items={itemIDs} strategy={horizontalListSortingStrategy}>
+    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={reorder} modifiers={[restrictToXAxis]}>
+      <SortableContext items={itemIds} strategy={horizontalListSortingStrategy}>
         {list}
       </SortableContext>
       <DragOverlay dropAnimation={null} />

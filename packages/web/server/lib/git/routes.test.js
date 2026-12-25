@@ -164,7 +164,6 @@ describe('git routes index mutations', () => {
     expect(gitLibraries.removeWorktree).toHaveBeenCalledWith('/repo', {
       directory: '/repo-task',
       force: true,
-      allowOrphanCleanup: false,
     });
   });
 
@@ -313,7 +312,7 @@ describe('git routes index mutations', () => {
     const response = createMockResponse();
 
     await getRoute('POST', '/api/git/stage')(
-      { query: { directory: '/repo' }, body: { paths: [' ', null] } },
+      { query: { directory: '/repo' }, body: { paths: ['', null] } },
       response,
     );
 

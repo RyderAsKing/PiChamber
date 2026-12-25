@@ -1,4 +1,5 @@
-import { buildDraftTargetProjects, GLOBAL_PROJECT_ID } from '@/components/chat/composer/state/draftTargetProjects';
+import { buildDraftTargetProjects } from '@/components/chat/composer/state/draftTargetProjects';
+import { GLOBAL_PROJECT_ID } from '@/sync/global-session-directory';
 import type { Session } from '@/lib/chat/types';
 import { normalizePath } from '@/lib/pathNormalization';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';

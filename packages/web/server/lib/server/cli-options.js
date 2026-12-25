@@ -1,140 +1,56 @@
-export const parseServeCliOptions = ({
-  argv = [],
-  env = {},
-  defaultPort,
-  cloudflareProvider,
-  managedLocalMode,
-}) => {
-  const args = Array.isArray(argv) ? [...argv] : [];
-  const envPassword = env.PICHAMBER_UI_PASSWORD || env.PICHAMBER_UI_PASSWORD || null;
-  const envCfTunnel = env.PICHAMBER_TRY_CF_TUNNEL === 'true';
-  const envTunnelProvider = env.PICHAMBER_TUNNEL_PROVIDER || undefined;
-  const envTunnelMode = env.PICHAMBER_TUNNEL_MODE || undefined;
-  const envTunnelConfigRaw = env.PICHAMBER_TUNNEL_CONFIG;
-  const envTunnelConfig = typeof envTunnelConfigRaw === 'string'
-    ? (envTunnelConfigRaw.trim().length > 0 ? envTunnelConfigRaw.trim() : null)
-    : undefined;
-  const envTunnelToken = env.PICHAMBER_TUNNEL_TOKEN || undefined;
-  const envTunnelHostname = env.PICHAMBER_TUNNEL_HOSTNAME || undefined;
-  const envApiOnly = env.PICHAMBER_API_ONLY === '1' || env.PICHAMBER_API_ONLY === 'true';
+const trimmed = (value) => value?.trim();
+
+// What each value option sets, given its value (undefined when none followed).
+const VALUE_OPTIONS = {
+  host: (value) => ({ host: trimmed(value) || undefined }),
+  'ui-password': (value = '') => ({ uiPassword: value }),
+  // Present with no value stays '' so startup rejects it rather than falling
+  // back to PICHAMBER_PUBLIC_URL.
+  'public-url': (value = '') => ({ publicUrl: trimmed(value) }),
+  'tunnel-provider': (value) => (value === undefined ? {} : { tunnelProvider: value }),
+  'tunnel-mode': (value) => (value === undefined ? {} : { tunnelMode: value }),
+  'tunnel-config': (value = null) => ({ tunnelConfigPath: value }),
+  'tunnel-token': (value) => (value === undefined ? {} : { tunnelToken: value }),
+  'tunnel-hostname': (value) => (value === undefined ? {} : { tunnelHostname: value }),
+  tunnel: (value = null) => ({ tunnelProvider: 'cloudflare', tunnelMode: 'managed-local', tunnelConfigPath: value }),
+};
+
+const FLAGS = {
+  'api-only': { apiOnly: true },
+  'try-cf-tunnel': { tryCfTunnel: true },
+};
+
+export const parseServeCliOptions = ({ argv, env, defaultPort }) => {
+  const parsePort = (value) => {
+    const port = parseInt(value ?? '', 10);
+    return { port: Number.isFinite(port) ? port : defaultPort };
+  };
+  const valueOptions = { ...VALUE_OPTIONS, port: parsePort, p: parsePort };
 
   const options = {
     port: defaultPort,
     host: undefined,
-    uiPassword: envPassword,
-    tryCfTunnel: envCfTunnel,
-    tunnelProvider: envTunnelProvider,
-    tunnelMode: envTunnelMode,
-    tunnelConfigPath: envTunnelConfig,
-    tunnelToken: envTunnelToken,
-    tunnelHostname: envTunnelHostname,
-    apiOnly: envApiOnly,
+    uiPassword: env.PICHAMBER_UI_PASSWORD || null,
+    tryCfTunnel: env.PICHAMBER_TRY_CF_TUNNEL === 'true',
+    tunnelProvider: env.PICHAMBER_TUNNEL_PROVIDER || undefined,
+    tunnelMode: env.PICHAMBER_TUNNEL_MODE || undefined,
+    // Set but empty means "the default config", which null says.
+    tunnelConfigPath: env.PICHAMBER_TUNNEL_CONFIG === undefined ? undefined : trimmed(env.PICHAMBER_TUNNEL_CONFIG) || null,
+    tunnelToken: env.PICHAMBER_TUNNEL_TOKEN || undefined,
+    tunnelHostname: env.PICHAMBER_TUNNEL_HOSTNAME || undefined,
+    apiOnly: env.PICHAMBER_API_ONLY === '1' || env.PICHAMBER_API_ONLY === 'true',
   };
 
-  const consumeValue = (currentIndex, inlineValue) => {
-    if (typeof inlineValue === 'string') {
-      return { value: inlineValue, nextIndex: currentIndex };
+  for (let i = 0; i < argv.length; i += 1) {
+    const [, name, inlineValue] = argv[i].match(/^--([^=]*)(?:=(.*))?$/s) ?? [];
+    if (Object.hasOwn(FLAGS, name)) Object.assign(options, FLAGS[name]);
+    if (!Object.hasOwn(valueOptions, name)) continue;
+    let value = inlineValue;
+    if (value === undefined && argv[i + 1]?.startsWith('--') === false) {
+      i += 1;
+      value = argv[i];
     }
-    const nextArg = args[currentIndex + 1];
-    if (typeof nextArg === 'string' && !nextArg.startsWith('--')) {
-      return { value: nextArg, nextIndex: currentIndex + 1 };
-    }
-    return { value: undefined, nextIndex: currentIndex };
-  };
-
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (!arg.startsWith('--')) {
-      continue;
-    }
-
-    const eqIndex = arg.indexOf('=');
-    const optionName = eqIndex >= 0 ? arg.slice(2, eqIndex) : arg.slice(2);
-    const inlineValue = eqIndex >= 0 ? arg.slice(eqIndex + 1) : undefined;
-
-    if (optionName === 'port' || optionName === 'p') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      const parsedPort = parseInt(value ?? '', 10);
-      options.port = Number.isFinite(parsedPort) ? parsedPort : defaultPort;
-      continue;
-    }
-
-    if (optionName === 'host') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.host = typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
-      continue;
-    }
-
-    if (optionName === 'ui-password') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.uiPassword = typeof value === 'string' ? value : '';
-      continue;
-    }
-
-    if (optionName === 'public-url') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      // Present with no value stays '' so startup rejects it rather than
-      // falling back to PICHAMBER_PUBLIC_URL.
-      options.publicUrl = typeof value === 'string' ? value.trim() : '';
-      continue;
-    }
-
-    if (optionName === 'api-only') {
-      options.apiOnly = true;
-      continue;
-    }
-
-    if (optionName === 'try-cf-tunnel') {
-      options.tryCfTunnel = true;
-      continue;
-    }
-
-    if (optionName === 'tunnel-provider') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.tunnelProvider = typeof value === 'string' ? value : options.tunnelProvider;
-      continue;
-    }
-
-    if (optionName === 'tunnel-mode') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.tunnelMode = typeof value === 'string' ? value : options.tunnelMode;
-      continue;
-    }
-
-    if (optionName === 'tunnel-config') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.tunnelConfigPath = typeof value === 'string' ? value : null;
-      continue;
-    }
-
-    if (optionName === 'tunnel-token') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.tunnelToken = typeof value === 'string' ? value : options.tunnelToken;
-      continue;
-    }
-
-    if (optionName === 'tunnel-hostname') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.tunnelHostname = typeof value === 'string' ? value : options.tunnelHostname;
-      continue;
-    }
-
-    if (optionName === 'tunnel') {
-      const { value, nextIndex } = consumeValue(i, inlineValue);
-      i = nextIndex;
-      options.tunnelProvider = cloudflareProvider;
-      options.tunnelMode = managedLocalMode;
-      options.tunnelConfigPath = typeof value === 'string' ? value : null;
-    }
+    Object.assign(options, valueOptions[name](value));
   }
 
   return options;

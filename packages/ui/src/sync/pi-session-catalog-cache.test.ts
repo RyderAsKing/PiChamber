@@ -1,213 +1,129 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { PiSessionStore } from '@/apps/pi-session-store';
-import { piClient } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import {
-  createPiSessionCatalogCache,
-  type PiSessionCatalogCache,
-} from '@/sync/pi-session-catalog-cache';
-import {
-  applyDirectoryListToCatalog,
-  initialCatalog,
-} from '@/sync/pi-session-catalog';
+import { applyDirectoryListToCatalog, initialCatalog } from '@/sync/pi-session-catalog';
+import { createPiSessionCatalogCache, type PiSessionCatalogCache } from '@/sync/pi-session-catalog-cache';
 
-const createMemoryStorage = (): Storage => {
+import { FakePi } from './__tests__/fake-pi';
+
+const STORAGE_KEY = 'pichamber.piSessionCatalog.v1';
+
+const memoryStorage = (): Storage => {
   const values = new Map<string, string>();
   return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => { values.set(key, value); },
-    removeItem: (key) => { values.delete(key); },
-    clear: () => { values.clear(); },
-    key: (index) => [...values.keys()][index] ?? null,
-    get length() { return values.size; },
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
   } as Storage;
 };
 
-const listedSession = (id: string, directory: string, updatedAt: number) => ({
-  session: {
-    id,
-    directory,
-    title: `Session ${id}`,
-    parentId: null,
-    createdAt: updatedAt - 1,
-    updatedAt,
-    messageCount: 2,
-  },
-  preview: `Preview ${id}`,
-  updatedAt,
+let pi: FakePi;
+let storage: Storage;
+let cache: PiSessionCatalogCache;
+beforeEach(() => {
+  pi = new FakePi();
+  storage = memoryStorage();
+  cache = createPiSessionCatalogCache(storage);
+});
+afterEach(() => {
+  cache.dispose();
+  pi.dispose();
 });
 
-const authoritativeCatalog = (directory: string, ids: readonly string[]) => (
-  applyDirectoryListToCatalog(
-    initialCatalog(),
-    directory,
-    ids.map((id, index) => listedSession(id, directory, 100 + index)),
-    200,
-  )
+/** A catalog that listed these sessions of `/repo`. */
+const listed = (...ids: string[]) => applyDirectoryListToCatalog(
+  initialCatalog(),
+  '/repo',
+  ids.map((id) => ({
+    session: { id, directory: '/repo', title: `Session ${id}`, createdAt: 1, updatedAt: 2, messageCount: 2 },
+    preview: `Preview ${id}`,
+    updatedAt: 2,
+  })),
+  10,
 );
-
-const caches: PiSessionCatalogCache[] = [];
-const cacheFor = (storage: Storage): PiSessionCatalogCache => {
-  const cache = createPiSessionCatalogCache(storage, { flushDelayMs: 0 });
-  caches.push(cache);
-  return cache;
+const save = (runtimeKey: string, catalog = listed('s1')) => {
+  cache.schedule(runtimeKey, catalog);
+  cache.flush();
+};
+const savedIds = (runtimeKey: string) => {
+  const saved = cache.read(runtimeKey);
+  return saved && [...saved.byId.keys()];
 };
 
-afterEach(() => {
-  for (const cache of caches.splice(0)) cache.dispose();
+describe('starting from the saved session list', () => {
+  let store: PiSessionStore;
+  beforeEach(() => {
+    save(getRuntimeKey(), listed('s1', 's2'));
+    store = new PiSessionStore(cache);
+  });
+  afterEach(() => store.dispose());
+
+  test('shows the saved rows before asking the server, as not yet confirmed', () => {
+    expect([...store.getState().catalog.byId.keys()]).toEqual(['s1', 's2']);
+    expect(store.getState().catalog.listStatusByDirectory.get('/repo')).toBe('idle');
+    expect(pi.requests).toEqual([]);
+  });
+
+  test('a folder that turns out to be empty is saved as empty', async () => {
+    await store.refreshDirectoryCatalog('/repo');
+    expect(store.getState().catalog.byId.size).toBe(0);
+    store.dispose();
+    expect(cache.read(getRuntimeKey())?.byDirectory.get('/repo')).toEqual([]);
+  });
+
+  test('a listing that fails loses neither the rows nor what is saved', async () => {
+    pi.fail('listSessions', new Error('offline'));
+    await store.refreshDirectoryCatalog('/repo');
+    expect(store.getState().catalog.byId.size).toBe(2);
+    expect(store.getState().catalog.listStatusByDirectory.get('/repo')).toBe('failed');
+    store.dispose();
+    expect(savedIds(getRuntimeKey())).toEqual(['s1', 's2']);
+  });
 });
 
-describe('Pi session catalog startup cache', () => {
-  test('hydrates cached rows before any authoritative directory request', () => {
-    const storage = createMemoryStorage();
-    const cache = cacheFor(storage);
-    const runtimeKey = getRuntimeKey();
-    cache.schedule(runtimeKey, authoritativeCatalog('/workspace/a', ['one', 'two']));
-    cache.flush();
-    expect(cache.read(runtimeKey)?.byId.size).toBe(2);
-
-    let requestedRuntimeKey = '';
-    const readSizes: number[] = [];
-    const observingCache: PiSessionCatalogCache = {
-      ...cache,
-      read: (key) => {
-        requestedRuntimeKey = key;
-        const restored = cache.read(runtimeKey);
-        readSizes.push(restored?.byId.size ?? -1);
-        return restored;
-      },
-    };
-    const store = new PiSessionStore(observingCache);
-    try {
-      expect(requestedRuntimeKey).toBe(runtimeKey);
-      expect(readSizes).toEqual([2]);
-      expect([...store.getState().catalog.byId.values()].map((row) => row.id)).toEqual(['one', 'two']);
-      expect(store.getState().catalog.listStatusByDirectory.get('/workspace/a')).toBe('idle');
-    } finally {
-      store.dispose();
-    }
+test('a saved row keeps its details but not what the session was doing or asking', () => {
+  const catalog = listed('s1');
+  const row = catalog.byId.get('s1')!;
+  save('server', {
+    ...catalog,
+    byId: new Map([['s1', {
+      ...row, lifecycle: 'busy' as const, pendingInput: { count: 1, kind: 'input' as const, since: 5 },
+    }]]),
   });
-
-  test('successful empty revalidation replaces cached rows and persists an empty tombstone', async () => {
-    const storage = createMemoryStorage();
-    const cache = cacheFor(storage);
-    const runtimeKey = getRuntimeKey();
-    cache.schedule(runtimeKey, authoritativeCatalog('/workspace/a', ['one']));
-    cache.flush();
-    const originalListSessions = piClient.listSessions;
-    piClient.listSessions = (async () => ({ sessions: [] })) as typeof piClient.listSessions;
-
-    const store = new PiSessionStore(cache);
-    try {
-      await store.refreshDirectoryCatalog('/workspace/a');
-      expect(store.getState().catalog.byId.size).toBe(0);
-      expect(store.getState().catalog.byDirectory.get('/workspace/a')).toEqual([]);
-      expect(store.getState().catalog.listStatusByDirectory.get('/workspace/a')).toBe('ready');
-    } finally {
-      piClient.listSessions = originalListSessions;
-      store.dispose();
-    }
-
-    const restored = cache.read(runtimeKey);
-    expect(restored?.byDirectory.get('/workspace/a')).toEqual([]);
-    expect(restored?.listStatusByDirectory.get('/workspace/a')).toBe('idle');
+  expect(cache.read('server')?.byId.get('s1')).toEqual({
+    id: 's1', directory: '/repo', parentId: null, title: 'Session s1', archived: false, createdAt: 1, updatedAt: 2,
+    preview: 'Preview s1', messageCount: 2, lifecycle: 'idle',
   });
+});
 
-  test('failed revalidation preserves cached rows and the next warm-start snapshot', async () => {
-    const storage = createMemoryStorage();
-    const cache = cacheFor(storage);
-    const runtimeKey = getRuntimeKey();
-    cache.schedule(runtimeKey, authoritativeCatalog('/workspace/a', ['one']));
-    cache.flush();
-    const originalListSessions = piClient.listSessions;
-    piClient.listSessions = (async () => { throw new Error('offline'); }) as typeof piClient.listSessions;
+test('each server has its own list, and only the four saved last are kept', () => {
+  cache.schedule('server-0', listed('s0'));
+  cache.schedule('server-1', listed('s1'));
+  cache.flush();
+  expect(savedIds('server-0')).toEqual(['s0']);
+  expect(savedIds('server-1')).toEqual(['s1']);
+  for (const number of [2, 3, 4]) save(`server-${number}`, listed(`s${number}`));
+  expect(savedIds('server-0')).toBeNull();
+  expect(savedIds('server-1')).toEqual(['s1']);
+  expect(savedIds('server-4')).toEqual(['s4']);
+});
 
-    const store = new PiSessionStore(cache);
-    try {
-      const result = await store.refreshDirectoryCatalog('/workspace/a');
-      expect(result.ok).toBe(false);
-      expect(store.getState().catalog.byId.has('one')).toBe(true);
-      expect(store.getState().catalog.listStatusByDirectory.get('/workspace/a')).toBe('failed');
-    } finally {
-      piClient.listSessions = originalListSessions;
-      store.dispose();
-    }
-
-    expect(cache.read(runtimeKey)?.byId.has('one')).toBe(true);
-  });
-
-  test('restores stable metadata but never restores historical live activity', () => {
-    const storage = createMemoryStorage();
-    const writer = cacheFor(storage);
-    const catalog = authoritativeCatalog('/workspace/a', ['one']);
-    const row = catalog.byId.get('one');
-    expect(row).toBeDefined();
-    const busyCatalog = {
-      ...catalog,
-      byId: new Map(catalog.byId).set('one', { ...row!, lifecycle: 'busy' as const, hydrated: true }),
-    };
-    writer.schedule('runtime-a', busyCatalog);
-    writer.flush();
-
-    const restored = writer.read('runtime-a');
-    const restoredRow = restored?.byId.get('one');
-    expect({
-      title: restoredRow?.title,
-      preview: restoredRow?.preview,
-      messageCount: restoredRow?.messageCount,
-      lifecycle: restoredRow?.lifecycle,
-      hydrated: restoredRow?.hydrated,
-    }).toEqual({
-      title: 'Session one',
-      preview: 'Preview one',
-      messageCount: 2,
-      lifecycle: 'idle',
-      hydrated: false,
-    });
-    expect(restored?.listStatusByDirectory.get('/workspace/a')).toBe('idle');
-  });
-
-  test('distinguishes a missing runtime from a cached authoritative-empty directory', () => {
-    const storage = createMemoryStorage();
-    const cache = cacheFor(storage);
-    const empty = applyDirectoryListToCatalog(initialCatalog(), '/workspace/empty', [], 100);
-    cache.schedule('runtime-a', empty);
-    cache.flush();
-
-    expect(cache.read('missing-runtime')).toBeNull();
-    const restored = cache.read('runtime-a');
-    expect(restored).not.toBeNull();
-    expect(restored?.byDirectory.get('/workspace/empty')).toEqual([]);
-    expect(restored?.listStatusByDirectory.get('/workspace/empty')).toBe('idle');
-  });
-
-  test('rejects a malformed snapshot instead of granting it partial authority', () => {
-    const storage = createMemoryStorage();
-    storage.setItem('pichamber.piSessionCatalog.v1', JSON.stringify({
-      version: 1,
-      runtimes: {
-        'runtime-a': {
-          updatedAt: 1,
-          directories: [{ directory: '/workspace/a', sessions: [{ id: '', title: 'broken' }] }],
-        },
-      },
-    }));
-    const cache = cacheFor(storage);
-
-    expect(cache.read('runtime-a')).toBeNull();
-  });
-
-  test('serializes pending snapshots per runtime without cross-runtime replacement', () => {
-    const storage = createMemoryStorage();
-    const cache = cacheFor(storage);
-    cache.schedule('runtime-a', authoritativeCatalog('/workspace/a', ['one']));
-    cache.schedule('runtime-b', authoritativeCatalog('/workspace/b', ['two']));
-    cache.flush();
-
-    expect(cache.read('runtime-a')?.byId.has('one')).toBe(true);
-    expect(cache.read('runtime-a')?.byId.has('two')).toBe(false);
-    expect(cache.read('runtime-b')?.byId.has('two')).toBe(true);
-    expect(cache.read('runtime-b')?.byId.has('one')).toBe(false);
-  });
+test('one damaged entry makes the whole list unusable instead of partly right', () => {
+  const read = (change: (saved: { directories: Array<{ directory: string; sessions: Array<Record<string, unknown>> }> }) => void) => {
+    save('server', listed('s1', 's2'));
+    const envelope = JSON.parse(storage.getItem(STORAGE_KEY)!);
+    change(envelope.runtimes.server);
+    storage.setItem(STORAGE_KEY, JSON.stringify(envelope));
+    return savedIds('server');
+  };
+  expect(read(() => undefined)).toEqual(['s1', 's2']);
+  for (const damage of [
+    { id: '' }, { id: 's2' }, { id: 'x'.repeat(600) }, { parentId: 5 }, { title: null }, { archived: 'no' },
+    { createdAt: -1 }, { updatedAt: 'today' }, { preview: 5 }, { messageCount: 1.5 },
+  ]) {
+    expect(read((saved) => Object.assign(saved.directories[0].sessions[0], damage))).toBeNull();
+  }
+  expect(read((saved) => { saved.directories.push(saved.directories[0]); })).toBeNull();
+  storage.setItem(STORAGE_KEY, 'not json');
+  expect(savedIds('server')).toBeNull();
 });

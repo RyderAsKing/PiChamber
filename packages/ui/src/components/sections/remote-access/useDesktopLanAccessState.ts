@@ -8,16 +8,15 @@ import {
 } from '@/lib/desktop';
 import { runtimeFetch } from '@/lib/runtime-fetch';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
+import { errorMessage } from '@/lib/errorMessage';
 
 /**
  * Desktop LAN access + desktop UI password (remote-access controls).
  *
- * Moved out of DesktopNetworkSettings so each control lives in exactly one
- * place: the LAN toggle renders in Remote Access → Ways to connect and the
- * password field renders in Remote Access → Security. Both share one draft
- * state (one hook instance per page) and one save-and-restart flow, matching
- * the previous General-page behavior exactly. Partial writes merge
- * server-side, so either section's Save button persisting both keys is safe.
+ * The LAN toggle is in Remote Access → Ways to connect and the password in
+ * Remote Access → Security. Both share one draft (one hook instance per page)
+ * and one save-and-restart flow. Partial writes merge server-side, so either
+ * section's Save button persisting both keys is safe.
  */
 export interface DesktopLanAccessState {
   isLocalDesktop: boolean;
@@ -93,7 +92,7 @@ export const useDesktopLanAccessState = (): DesktopLanAccessState => {
         setError(null);
       } catch (cause) {
         if (!cancelled) {
-          setError(cause instanceof Error ? cause.message : 'Failed to load desktop settings');
+          setError(errorMessage(cause, 'Failed to load desktop settings'));
         }
       } finally {
         if (!cancelled) {
@@ -188,7 +187,7 @@ export const useDesktopLanAccessState = (): DesktopLanAccessState => {
         throw new Error('Saved, but failed to restart app');
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Failed to save desktop settings');
+      setError(errorMessage(cause, 'Failed to save desktop settings'));
       setIsSaving(false);
     }
   }, [draftPassword, draftValue, isDirty]);

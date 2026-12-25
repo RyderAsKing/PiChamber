@@ -2,18 +2,15 @@ import { create } from 'zustand';
 
 import { piClient } from '@/lib/pi/client';
 import type { PiPluginStateValue, PiPluginView } from '@/lib/pi/protocol';
-import { getRuntimeKey } from '@/lib/runtime-switch';
+import { createServerCache, EMPTY_ENTRY, withPending, type CacheEntry } from './serverCache';
 
 /**
  * Plugin list per directory, as the server resolves it. `''` holds the
  * global view (no directory). See `DOCUMENTATION.md` for the contract.
  */
-export interface PluginsEntry {
-  /** `null` until the first successful read. Kept when a later read fails. */
+export interface PluginsEntry extends CacheEntry {
+  /** `null` until the first successful read. */
   plugins: PiPluginView[] | null;
-  status: 'loading' | 'ready' | 'error';
-  error: string | null;
-  loadedAt: number;
 }
 
 interface PluginsStore {
@@ -26,256 +23,124 @@ interface PluginsStore {
   resetForRuntimeSwitch: () => void;
 }
 
-/** A read newer than this is reused instead of fetched again. */
+interface PluginWrite {
+  id: string;
+  pendingKey: string;
+  /** The only entry the write shows in; every entry when left out. */
+  entryKey?: string;
+  /** `plugin` with the written value taken from `source`. */
+  take: (plugin: PiPluginView, source: PiPluginView) => PiPluginView;
+  /** The written value, shown before the server answers. */
+  wanted: Partial<PiPluginView>;
+  send: (runtimeKey: string) => Promise<PiPluginView>;
+}
+
 const FRESH_MS = 5_000;
 
 const keyFor = (directory?: string | null): string => directory?.trim() ?? '';
 
-const errorMessage = (error: unknown): string => (
-  error instanceof Error && error.message ? error.message : 'Could not reach the server.'
-);
+const cache = createServerCache();
 
-let generation = 0;
-let writeSeq = 0;
-const inFlight = new Map<string, Promise<void>>();
-/** Highest write sequence started per plugin; reads older than it keep local state. */
-const lastWriteByPlugin = new Map<string, number>();
+export const usePluginsStore = create<PluginsStore>()((set, get) => {
+  const updatePlugin = (id: string, entryKey: string | undefined, update: (plugin: PiPluginView, key: string) => PiPluginView) => {
+    set((state) => ({
+      entries: Object.fromEntries(Object.entries(state.entries).map(([key, entry]) => [key, (
+        entryKey === undefined || key === entryKey
+          ? { ...entry, plugins: entry.plugins?.map((plugin) => (plugin.id === id ? update(plugin, key) : plugin)) ?? null }
+          : entry
+      )])),
+    }));
+  };
 
-const replacePlugin = (
-  entries: Record<string, PluginsEntry>,
-  directoryKey: string | null,
-  id: string,
-  update: (plugin: PiPluginView, entryKey: string) => PiPluginView,
-): Record<string, PluginsEntry> => {
-  let changed = false;
-  const next: Record<string, PluginsEntry> = {};
-  for (const [entryKey, entry] of Object.entries(entries)) {
-    if ((directoryKey !== null && entryKey !== directoryKey) || !entry.plugins) {
-      next[entryKey] = entry;
-      continue;
+  /** Read every loaded entry but one again, after any read that may predate the write. */
+  const reloadEntries = (except?: string) => {
+    for (const key of Object.keys(get().entries)) {
+      if (key !== except) void cache.settled(key).then(() => get().load(key, { force: true }));
     }
-    let entryChanged = false;
-    const plugins = entry.plugins.map((plugin) => {
-      if (plugin.id !== id) return plugin;
-      const updated = update(plugin, entryKey);
-      if (updated !== plugin) entryChanged = true;
-      return updated;
+  };
+
+  const write = async ({ id, pendingKey, entryKey, take, wanted, send }: PluginWrite): Promise<boolean> => {
+    if (get().pending[pendingKey]) return false;
+    const { runtimeKey, isCurrent } = cache.run();
+    cache.noteWrite(id);
+    const before = new Map<string, PiPluginView>();
+    set((state) => ({ pending: withPending(state.pending, pendingKey, true) }));
+    updatePlugin(id, entryKey, (plugin, key) => {
+      before.set(key, plugin);
+      return take(plugin, { ...plugin, ...wanted });
     });
-    next[entryKey] = entryChanged ? { ...entry, plugins } : entry;
-    changed ||= entryChanged;
-  }
-  return changed ? next : entries;
-};
-
-/**
- * A failed write is rolled back to what this page last knew, which may be
- * older than the server (another tab, or the write landed before it failed).
- * Read every loaded folder again so the server decides.
- */
-const reloadAfterFailedWrite = (writeGeneration: number, runtimeKey: string): void => {
-  if (writeGeneration !== generation || getRuntimeKey() !== runtimeKey) return;
-  const { entries, load } = usePluginsStore.getState();
-  for (const entryKey of Object.keys(entries)) void load(entryKey || null, { force: true });
-};
-
-export const usePluginsStore = create<PluginsStore>()((set, get) => ({
-  entries: {},
-  pending: {},
-
-  load: async (directory, options) => {
-    const entryKey = keyFor(directory);
-    const existing = get().entries[entryKey];
-    if (!options?.force && existing?.status === 'ready' && Date.now() - existing.loadedAt < FRESH_MS) {
-      return;
-    }
-    const running = inFlight.get(entryKey);
-    if (running) return running;
-
-    const runtimeKey = getRuntimeKey();
-    const loadGeneration = generation;
-    const seqAtStart = writeSeq;
-    set((state) => ({
-      entries: {
-        ...state.entries,
-        [entryKey]: {
-          plugins: state.entries[entryKey]?.plugins ?? null,
-          status: 'loading',
-          error: null,
-          loadedAt: state.entries[entryKey]?.loadedAt ?? 0,
-        },
-      },
-    }));
-
-    const request = (async () => {
-      try {
-        const response = await piClient.listPlugins(entryKey || undefined, { runtimeKey });
-        if (loadGeneration !== generation || getRuntimeKey() !== runtimeKey) return;
-        set((state) => {
-          const current = state.entries[entryKey]?.plugins ?? null;
-          // A write that started after this read keeps its local value.
-          const plugins = response.plugins.map((plugin) => {
-            const local = current?.find((item) => item.id === plugin.id);
-            const touched = (lastWriteByPlugin.get(plugin.id) ?? 0) > seqAtStart;
-            return local && touched ? local : plugin;
-          });
-          return {
-            entries: {
-              ...state.entries,
-              [entryKey]: { plugins, status: 'ready', error: null, loadedAt: Date.now() },
-            },
-          };
-        });
-      } catch (error) {
-        if (loadGeneration !== generation || getRuntimeKey() !== runtimeKey) return;
-        set((state) => ({
-          entries: {
-            ...state.entries,
-            [entryKey]: {
-              plugins: state.entries[entryKey]?.plugins ?? null,
-              status: 'error',
-              error: errorMessage(error),
-              loadedAt: state.entries[entryKey]?.loadedAt ?? 0,
-            },
-          },
-        }));
-      } finally {
-        if (loadGeneration === generation) inFlight.delete(entryKey);
-      }
-    })();
-    inFlight.set(entryKey, request);
-    return request;
-  },
-
-  setEnabled: async (id, enabled) => {
-    const pendingKey = id;
-    if (get().pending[pendingKey]) return false;
-    const runtimeKey = getRuntimeKey();
-    const writeGeneration = generation;
-    const seq = ++writeSeq;
-    lastWriteByPlugin.set(id, seq);
-    const previous = new Map<string, boolean>();
-
-    set((state) => ({
-      pending: { ...state.pending, [pendingKey]: true },
-      entries: replacePlugin(state.entries, null, id, (plugin, entryKey) => {
-        previous.set(entryKey, plugin.enabled);
-        return plugin.enabled === enabled ? plugin : { ...plugin, enabled };
-      }),
-    }));
-
-    const settle = (ok: boolean, view?: PiPluginView) => {
-      if (writeGeneration !== generation || getRuntimeKey() !== runtimeKey) return;
-      set((state) => {
-        const pending = { ...state.pending };
-        delete pending[pendingKey];
-        const entries = replacePlugin(state.entries, null, id, (plugin, entryKey) => {
-          if (ok && view) return { ...plugin, enabled: view.enabled, impact: view.impact, impactError: view.impactError };
-          // Roll back only while nothing newer changed it.
-          if (lastWriteByPlugin.get(id) !== seq || plugin.enabled !== enabled) return plugin;
-          const before = previous.get(entryKey);
-          return before === undefined ? plugin : { ...plugin, enabled: before };
-        });
-        return { pending, entries };
-      });
-    };
-
+    let view: PiPluginView | null = null;
     try {
-      const view = await piClient.setPluginEnabled(id, enabled, { runtimeKey });
-      settle(true, view);
-      return true;
+      view = await send(runtimeKey);
     } catch {
-      settle(false);
-      reloadAfterFailedWrite(writeGeneration, runtimeKey);
-      return false;
+      // Put back below, then the server decides: the write may have landed.
     }
-  },
+    if (!isCurrent()) return view !== null;
+    updatePlugin(id, entryKey, (plugin, key) => (view
+      ? { ...take(plugin, view), impact: view.impact, impactError: view.impactError }
+      : take(plugin, before.get(key) ?? plugin)));
+    set((state) => ({ pending: withPending(state.pending, pendingKey, false) }));
+    if (!view) reloadEntries();
+    return view !== null;
+  };
 
-  setState: async (id, key, value, directory) => {
-    const pendingKey = `${id}\n${key}`;
-    if (get().pending[pendingKey]) return false;
-    const runtimeKey = getRuntimeKey();
-    const writeGeneration = generation;
-    const seq = ++writeSeq;
-    lastWriteByPlugin.set(id, seq);
-    const directoryKey = keyFor(directory);
+  return {
+    entries: {},
+    pending: {},
 
-    const anyView = Object.values(get().entries)
-      .flatMap((entry) => entry.plugins ?? [])
-      .find((plugin) => plugin.id === id);
-    const field = anyView?.stateSchema[key];
-    if (!field) return false;
-    // A project value changes one directory; a global value shows everywhere
-    // that has no project value of its own, which only the server knows, so
-    // other directories are read again once the write lands.
-    const scopeKey = field.scope === 'project' ? directoryKey : null;
-    if (field.scope === 'project' && !directoryKey) return false;
-    const previous = new Map<string, PiPluginStateValue | undefined>();
-
-    set((state) => ({
-      pending: { ...state.pending, [pendingKey]: true },
-      entries: replacePlugin(state.entries, scopeKey ?? directoryKey, id, (plugin, entryKey) => {
-        previous.set(entryKey, plugin.state[key]);
-        return plugin.state[key] === value ? plugin : { ...plugin, state: { ...plugin.state, [key]: value } };
-      }),
-    }));
-
-    const settle = (view?: PiPluginView) => {
-      if (writeGeneration !== generation || getRuntimeKey() !== runtimeKey) return;
-      set((state) => {
-        const pending = { ...state.pending };
-        delete pending[pendingKey];
-        let entries = state.entries;
-        if (view) {
-          entries = replacePlugin(entries, directoryKey, id, () => view);
-          if (!scopeKey) {
-            // Mark the other directories stale so their next read refetches.
-            const stale: Record<string, PluginsEntry> = {};
-            for (const [entryKey, entry] of Object.entries(entries)) {
-              stale[entryKey] = entryKey === directoryKey ? entry : { ...entry, loadedAt: 0 };
-            }
-            entries = stale;
-          }
-        } else {
-          entries = replacePlugin(entries, scopeKey ?? directoryKey, id, (plugin, entryKey) => {
-            if (lastWriteByPlugin.get(id) !== seq || plugin.state[key] !== value) return plugin;
-            const before = previous.get(entryKey);
-            if (before === undefined) return plugin;
-            return { ...plugin, state: { ...plugin.state, [key]: before } };
-          });
-        }
-        return { pending, entries };
+    load: (directory, options) => {
+      const key = keyFor(directory);
+      return cache.load<PluginsEntry, { plugins: PiPluginView[] }>({
+        key,
+        force: options?.force,
+        maxAgeMs: FRESH_MS,
+        empty: { ...EMPTY_ENTRY, plugins: null },
+        get: () => get().entries[key],
+        put: (entry) => set((state) => ({ entries: { ...state.entries, [key]: entry } })),
+        read: (runtimeKey) => piClient.listPlugins(key || undefined, { runtimeKey }),
+        merge: (answer, current, overtakenBy) => ({
+          plugins: answer.plugins.map((plugin) => (
+            overtakenBy.includes(plugin.id) ? current.plugins?.find(({ id }) => id === plugin.id) ?? plugin : plugin
+          )),
+        }),
       });
-    };
+    },
 
-    try {
-      const view = await piClient.setPluginState(
+    setEnabled: (id, enabled) => write({
+      id,
+      pendingKey: id,
+      wanted: { enabled },
+      take: (plugin, source) => ({ ...plugin, enabled: source.enabled }),
+      send: (runtimeKey) => piClient.setPluginEnabled(id, enabled, { runtimeKey }),
+    }),
+
+    setState: async (id, key, value, directory) => {
+      const entryKey = keyFor(directory);
+      const scope = Object.values(get().entries)
+        .flatMap((entry) => entry.plugins ?? [])
+        .find((plugin) => plugin.id === id)?.stateSchema[key]?.scope;
+      if (!scope || (scope === 'project' && !entryKey)) return false;
+      const { isCurrent } = cache.run();
+      const saved = await write({
         id,
-        { key, value, ...(directoryKey ? { directory: directoryKey } : {}) },
-        { runtimeKey },
-      );
-      settle(view);
-      if (!scopeKey && writeGeneration === generation && getRuntimeKey() === runtimeKey) {
-        // Other folders show the new global value unless they have their own;
-        // read them again so an open composer or page updates now.
-        for (const entryKey of Object.keys(get().entries)) {
-          if (entryKey !== directoryKey) void get().load(entryKey || null, { force: true });
-        }
-      }
-      return true;
-    } catch {
-      settle();
-      reloadAfterFailedWrite(writeGeneration, runtimeKey);
-      return false;
-    }
-  },
+        pendingKey: `${id}\n${key}`,
+        entryKey,
+        wanted: { state: { [key]: value } },
+        take: (plugin, source) => ({ ...plugin, state: { ...plugin.state, [key]: source.state[key] } }),
+        send: (runtimeKey) => piClient.setPluginState(id, { key, value, ...(entryKey ? { directory: entryKey } : {}) }, { runtimeKey }),
+      });
+      // Other folders show a new global value unless they have their own, which
+      // only the server knows.
+      if (saved && scope === 'global' && isCurrent()) reloadEntries(entryKey);
+      return saved;
+    },
 
-  resetForRuntimeSwitch: () => {
-    generation += 1;
-    inFlight.clear();
-    lastWriteByPlugin.clear();
-    set({ entries: {}, pending: {} });
-  },
-}));
+    resetForRuntimeSwitch: () => {
+      cache.reset();
+      set({ entries: {}, pending: {} });
+    },
+  };
+});
 
 const EMPTY_PLUGINS: PiPluginView[] = [];
 

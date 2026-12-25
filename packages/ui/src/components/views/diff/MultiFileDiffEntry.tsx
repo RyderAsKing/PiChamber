@@ -5,8 +5,8 @@ import type { GitDiffSource } from '@/lib/api/types';
 import { useGitStore } from '@/stores/useGitStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { describeGitChange } from '../git/gitChangeDescriptors';
+import { isConflictedStatusFile } from '../git/gitStatusPredicates';
 import { DiffViewToggle } from '@/components/chat/message/DiffViewToggle';
-import type { DiffViewMode } from '@/components/chat/message/types';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
@@ -17,9 +17,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/components/ui';
-import { cn } from '@/lib/utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { isImageFile } from '@/lib/toolHelpers';
+import { isImageFile } from '@/lib/fileTypes';
 import { InlineDiffViewer } from './InlineDiffViewer';
 import { FileDiffActions } from './FileDiffActions';
 import { createTextDiffDataFromPatch, formatDiffTotals } from './diffFormatters';
@@ -31,16 +30,15 @@ import {
   LARGE_DIFF_CHANGED_LINES,
 } from './diffConstants';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { errorMessage } from '@/lib/errorMessage';
 
 export interface MultiFileDiffEntryProps {
   directory: string;
   file: FileEntry;
   layout: 'inline' | 'side-by-side';
   wrapLines: boolean;
-  isSelected: boolean;
   isExpanded: boolean;
   isMounted: boolean;
-  onSelect: (path: string) => void;
   onExpandedChange: (path: string, expanded: boolean) => void;
   registerSectionRef: (path: string, node: HTMLDivElement | null) => void;
   showOpenInEditorAction?: boolean;
@@ -62,10 +60,8 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
   file,
   layout,
   wrapLines,
-  isSelected,
   isExpanded,
   isMounted,
-  onSelect,
   onExpandedChange,
   registerSectionRef,
   showOpenInEditorAction = false,
@@ -102,7 +98,9 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
 
   const descriptor = React.useMemo(() => describeGitChange(file), [file]);
   const renderSideBySide = layout === 'side-by-side';
-  const desiredContextMode: DiffContextMode = loadFullFiles ? 'full' : 'patch';
+  const dir = file.path.slice(0, Math.max(0, file.path.lastIndexOf('/')));
+  // An image has no patch: asking for one would load it again on every answer.
+  const desiredContextMode: DiffContextMode = loadFullFiles || isImageFile(file.path) ? 'full' : 'patch';
   const fileStatusKey = `${file.index}:${file.working_dir}:${file.insertions}:${file.deletions}`;
 
   const diffData = React.useMemo<DiffData | null>(() => {
@@ -119,14 +117,6 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
     sectionRef.current = node;
     registerSectionRef(file.path, node);
   }, [file.path, registerSectionRef]);
-
-  const handleOpenChange = React.useCallback((open: boolean) => {
-    onExpandedChange(file.path, open);
-  }, [file.path, onExpandedChange]);
-
-  const handleSelect = React.useCallback(() => {
-    onSelect(file.path);
-  }, [file.path, onSelect]);
 
   React.useEffect(() => {
     setLoadedDiff(null);
@@ -185,7 +175,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
       })
       .catch((error) => {
         if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
+        const message = errorMessage(error);
         setDiffLoadError(message);
         setIsLoading(false);
       });
@@ -199,9 +189,8 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
   }, [desiredContextMode, diffData, diffDataMatchesContextMode, diffRetryNonce, diffSource, directory, file.path, fileStatusKey, git, initialDiffData, isExpanded, isMounted, loadFullFiles, setDiff]);
 
   const handleToggle = React.useCallback(() => {
-    handleOpenChange(!isExpanded);
-    handleSelect();
-  }, [handleOpenChange, handleSelect, isExpanded]);
+    onExpandedChange(file.path, !isExpanded);
+  }, [file.path, isExpanded, onExpandedChange]);
 
   const handleFileAction = React.useCallback(async (action: FileDiffAction) => {
     if (!directory || fileAction !== null) {
@@ -218,14 +207,11 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
         await git.revertGitFile(directory, file.path, { scope: 'working' });
       }
       setDiffRetryNonce((nonce) => nonce + 1);
+      // A read begun before the change would answer with the files as they were.
+      useGitStore.getState().dropRunningStatus(directory);
       await fetchStatus(directory, git);
     } catch (error) {
-      const fallbackMessage = action === 'unstage'
-        ? 'Failed to unstage changes'
-        : action === 'stage'
-          ? 'Failed to stage changes'
-          : 'Failed to revert changes';
-      toast.error(error instanceof Error ? error.message : fallbackMessage);
+      toast.error(errorMessage(error, `Failed to ${action === 'discard' ? 'revert' : action} changes`));
     } finally {
       setFileAction((current) => (current === action ? null : current));
     }
@@ -234,14 +220,9 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
   return (
     <div
       ref={setSectionRef}
-      className={cn(
-        'scroll-mt-9 border-b border-[var(--interactive-border)]/40 last:border-b-0'
-      )}
+      className="scroll-mt-9 border-b border-[var(--interactive-border)]/40 last:border-b-0"
     >
-      <div className={cn(
-        'z-30 border-b border-[var(--interactive-border)]/35 bg-[var(--surface-elevated)]/90 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface-elevated)]/80',
-        'sticky top-0'
-      )}>
+      <div className="sticky top-0 z-30 border-b border-[var(--interactive-border)]/35 bg-[var(--surface-elevated)]/90 backdrop-blur-md supports-[backdrop-filter]:bg-[var(--surface-elevated)]/80">
         <div
           role="button"
           tabIndex={0}
@@ -253,13 +234,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
               handleToggle();
             }
           }}
-          className={cn(
-            'cursor-pointer',
-            'group/header relative grid min-h-9 w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-hidden px-3 py-2',
-            'bg-transparent',
-            'text-muted-foreground hover:text-foreground',
-            isSelected ? 'bg-[var(--interactive-selection)]/35' : null
-          )}
+          className="group/header relative grid min-h-9 w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-2 overflow-hidden px-3 py-2 text-muted-foreground hover:text-foreground"
         >
           <div className="absolute inset-0 pointer-events-none group-hover/header:bg-[var(--interactive-hover)]/50" />
           <div className="relative flex min-w-0 flex-1 items-center gap-2">
@@ -284,37 +259,20 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
             >
               <span className="flex min-w-0 items-center gap-2">
                 <FileTypeIcon filePath={file.path} className="h-3.5 w-3.5 flex-shrink-0 align-middle" />
-                {(() => {
-                  const lastSlash = file.path.lastIndexOf('/');
-                  if (lastSlash === -1) {
-                    return (
-                      <span
-                        className="block min-w-0 truncate typography-ui-label text-foreground"
-                        style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}
-                      >
-                        {file.path}
-                      </span>
-                    );
-                  }
-
-                  const dir = file.path.slice(0, lastSlash);
-                  const name = file.path.slice(lastSlash + 1);
-
-                  return (
-                    <span className="flex min-w-0 items-baseline overflow-hidden">
-                      <span
-                        className="min-w-0 truncate typography-ui-label text-muted-foreground"
-                        style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}
-                      >
-                        {dir}
-                      </span>
-                      <span className="flex-shrink-0 typography-ui-label">
-                        <span className="text-muted-foreground">/</span>
-                        <span className="text-foreground">{name}</span>
-                      </span>
+                <span className="flex min-w-0 items-baseline overflow-hidden">
+                  {dir ? (
+                    <span
+                      className="min-w-0 truncate text-muted-foreground"
+                      style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}
+                    >
+                      {dir}
                     </span>
-                  );
-                })()}
+                  ) : null}
+                  <span className={dir ? 'flex-shrink-0' : 'min-w-0 truncate'}>
+                    {dir ? <span className="text-muted-foreground">/</span> : null}
+                    <span className="text-foreground">{file.path.slice(dir ? dir.length + 1 : 0)}</span>
+                  </span>
+                </span>
               </span>
             </span>
           </div>
@@ -344,11 +302,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
             ) : null}
             <DiffViewToggle
               mode={renderSideBySide ? 'side-by-side' : 'unified'}
-              onModeChange={(mode: DiffViewMode) => {
-                const nextLayout: 'inline' | 'side-by-side' =
-                  mode === 'side-by-side' ? 'side-by-side' : 'inline';
-                setDiffFileLayout(file.path, nextLayout);
-              }}
+              onModeChange={(mode) => setDiffFileLayout(file.path, mode === 'side-by-side' ? mode : 'inline')}
               className="opacity-70"
             />
             <DropdownMenu>
@@ -470,6 +424,7 @@ export const MultiFileDiffEntry = React.memo<MultiFileDiffEntryProps>(function M
                     filePath={file.path}
                     staged={staged}
                     partlyStaged={partlyStaged}
+                    conflicted={isConflictedStatusFile(file)}
                     busyAction={fileAction}
                     disabled={fileAction !== null}
                     onAction={handleFileAction}

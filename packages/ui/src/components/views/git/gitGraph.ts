@@ -101,6 +101,7 @@ export function assignLanes(commits: GitLogEntry[]): LanedCommit[] {
 
     // Open new lanes for additional parents (merge commits)
     const extraParentLanes: number[] = [];
+    const openedLanes = new Set<number>();
     for (let p = 1; p < commit.parents.length; p++) {
       const parentHash = commit.parents[p];
       // Check if another lane is already waiting for this parent
@@ -111,7 +112,7 @@ export function assignLanes(commits: GitLogEntry[]): LanedCommit[] {
         const freeLane = activeLanes.indexOf(null);
         const newLane = freeLane !== -1 ? freeLane : activeLanes.length;
         activeLanes[newLane] = parentHash;
-        if (newLane === activeLanes.length) activeLanes.push(parentHash);
+        openedLanes.add(newLane);
         extraParentLanes.push(newLane);
       }
     }
@@ -151,11 +152,12 @@ export function assignLanes(commits: GitLogEntry[]): LanedCommit[] {
       });
     }
 
-    // Passing-through lanes (active but not this commit's lane or extra parent lanes)
+    // Passing-through lanes: active above this row too. A lane this commit opens
+    // starts here, but one that was already waiting for the same parent runs on.
     for (let lane = 0; lane < activeLanes.length; lane++) {
       if (activeLanes[lane] === null) continue;
       if (lane === assignedLane) continue;
-      if (extraParentLanes.includes(lane)) continue;
+      if (openedLanes.has(lane)) continue;
       connectors.push({
         fromLane: lane,
         toLane: lane,

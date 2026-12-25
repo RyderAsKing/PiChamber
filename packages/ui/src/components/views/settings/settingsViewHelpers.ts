@@ -1,4 +1,5 @@
 import { isWebRuntime } from '@/lib/desktop';
+import { isBrowserTab } from '@/lib/device';
 import {
   type SettingsPageMeta,
   type SettingsPageSlug,
@@ -21,7 +22,6 @@ export const pageOrder: SettingsPageSlug[] = [
   'projects',
   'remote-access',
   'servers',
-  'tunnel',
   'git',
   'providers',
   'behavior',
@@ -40,7 +40,7 @@ export function isPageAvailable(
 
 export function buildRuntimeContext(isDesktop: boolean, isMobile: boolean, isCapacitor = false): SettingsRuntimeContext {
   const isWeb = !isDesktop && isWebRuntime();
-  return { isWeb, isDesktop, isMobile, isCapacitor };
+  return { isWeb, isDesktop, isMobile, isCapacitor, isInstalled: !isBrowserTab() };
 }
 
 export function nextUniqueName(baseName: string, existingNames: Iterable<string>): string {

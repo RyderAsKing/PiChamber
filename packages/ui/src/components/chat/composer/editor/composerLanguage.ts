@@ -50,9 +50,8 @@ const languageContextField = StateField.define<ComposerLanguageContext>({
     },
 });
 
-export const EMPTY_CONTEXT: ComposerLanguageContext = {
+const EMPTY_CONTEXT: ComposerLanguageContext = {
     inputMode: 'normal',
-    knownAgentNames: new Set(),
     confirmedMentions: new Set(),
     knownSlashNames: new Set(),
     knownSnippetTriggers: new Set(),

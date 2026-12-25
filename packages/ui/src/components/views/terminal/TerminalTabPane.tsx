@@ -1,105 +1,63 @@
 import React from 'react';
-
-import { EMPTY_TERMINAL_BUFFER, useTerminalStore } from '@/stores/useTerminalStore';
-import type { TerminalAPI } from '@/lib/api/types';
+import { TerminalViewport, type TerminalController } from '@/components/terminal/TerminalViewport';
 import type { TerminalTheme } from '@/lib/terminalTheme';
-import {
-  TerminalViewport,
-  type TerminalController,
-} from '@/components/terminal/TerminalViewport';
 import { cn } from '@/lib/utils';
+import { useTerminalStore, type TerminalTab } from '@/stores/useTerminalStore';
 
-type Props = {
+type TerminalTabPaneProps = {
   directory: string;
-  tabId: string;
-  sessionId: string | null;
-  sessionKey: string;
+  tab: TerminalTab;
   isActive: boolean;
-  isTerminalVisible: boolean;
-  terminal: TerminalAPI;
+  isVisible: boolean;
   theme: TerminalTheme;
   fontFamily: string;
   fontSize: number;
   enableTouchScroll: boolean;
-  lastViewportSizeRef: React.MutableRefObject<{ cols: number; rows: number } | null>;
   onInput: (data: string) => void;
-  controllerRef?: React.MutableRefObject<TerminalController | null>;
+  onResize: (sessionId: string | null, cols: number, rows: number) => void;
+  /** Holds the shown tab's terminal. */
+  controllerRef: React.RefObject<TerminalController | null>;
 };
 
 /**
- * One mounted renderer per terminal tab. Panes stay mounted while hidden so a
- * full-screen program keeps its VT state across tab switches; only the active
- * pane draws, focuses, and reports sizes.
+ * One tab's screen. It stays mounted while another tab is shown, so that a
+ * full-screen program keeps its state; only the shown one takes focus and
+ * tells its size.
  */
-export const TerminalTabPane: React.FC<Props> = ({
-  directory,
-  tabId,
-  sessionId,
-  sessionKey,
-  isActive,
-  isTerminalVisible,
-  terminal,
-  theme,
-  fontFamily,
-  fontSize,
-  enableTouchScroll,
-  lastViewportSizeRef,
-  onInput,
-  controllerRef,
-}) => {
-  const chunks = useTerminalStore((s) =>
-    directory && tabId ? s.getBuffer(directory, tabId).chunks : EMPTY_TERMINAL_BUFFER.chunks,
-  );
-  const innerRef = React.useRef<TerminalController | null>(null);
-  const visible = isActive && isTerminalVisible;
-
-  const setController = React.useCallback(
-    (controller: TerminalController | null) => {
-      innerRef.current = controller;
-      if (controllerRef) controllerRef.current = isActive ? controller : controllerRef.current;
-      if (!isActive && controllerRef && controllerRef.current === controller) {
-        controllerRef.current = null;
-      }
-    },
-    [controllerRef, isActive],
-  );
+export const TerminalTabPane = ({ directory, tab, isActive, isVisible, controllerRef, onResize, ...viewport }: TerminalTabPaneProps) => {
+  const chunks = useTerminalStore((state) => state.getBuffer(directory, tab.id).chunks);
+  const sessionKey = `${directory}::${tab.id}`;
+  const sessionId = tab.terminalSessionId;
+  const isShown = isActive && isVisible;
+  const ownRef = React.useRef<TerminalController | null>(null);
 
   React.useEffect(() => {
-    if (!isActive || !isTerminalVisible) return;
-    const frame = requestAnimationFrame(() => {
-      innerRef.current?.fit();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [isActive, isTerminalVisible, sessionKey, sessionId]);
+    if (!isActive) return;
+    controllerRef.current = ownRef.current;
+    return () => { controllerRef.current = null; };
+  }, [controllerRef, isActive]);
 
-  const handleResize = React.useCallback(
-    (cols: number, rows: number) => {
-      if (!isActive) return;
-      const previous = lastViewportSizeRef.current;
-      if (!previous || previous.cols !== cols || previous.rows !== rows) {
-        lastViewportSizeRef.current = { cols, rows };
-      }
-      if (!sessionId) return;
-      void terminal.resize({ sessionId, cols, rows }).catch(() => {});
-    },
-    [isActive, lastViewportSizeRef, sessionId, terminal],
+  React.useEffect(() => {
+    if (!isShown) return;
+    const frame = requestAnimationFrame(() => ownRef.current?.fit());
+    return () => cancelAnimationFrame(frame);
+  }, [isShown, sessionId]);
+
+  const resize = React.useCallback(
+    (cols: number, rows: number) => { if (isActive) onResize(sessionId, cols, rows); },
+    [isActive, onResize, sessionId],
   );
 
   return (
     <div className={cn('h-full w-full', isActive ? 'block' : 'hidden')} aria-hidden={!isActive}>
       <TerminalViewport
-        key={sessionKey}
-        ref={setController}
+        ref={ownRef}
         sessionKey={sessionKey}
         chunks={chunks}
-        onInput={onInput}
-        onResize={handleResize}
-        theme={theme}
-        fontFamily={fontFamily}
-        fontSize={fontSize}
-        enableTouchScroll={enableTouchScroll}
-        autoFocus={visible}
-        isVisible={visible}
+        onResize={resize}
+        autoFocus={isShown}
+        isVisible={isShown}
+        {...viewport}
       />
     </div>
   );

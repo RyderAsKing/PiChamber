@@ -70,6 +70,8 @@ const runTests = (copy, timeout) => new Promise((resolve) => {
   const timer = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), timeout);
   child.on('close', (_code, signal) => {
     clearTimeout(timer);
+    // A broken stop path leaves its session daemons running, outside the group.
+    spawnSync('pkill', ['-9', '-f', `${copy}/`]);
     if (signal || !fs.existsSync(report)) return resolve(null);
     const text = fs.readFileSync(report, 'utf8');
     resolve(new Map(packageDir === 'packages/ui'

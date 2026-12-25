@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { Icon } from '@/components/icon/Icon';
-import { SimpleMarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 
 type SnippetEditorMode = 'write' | 'preview';
 
@@ -129,7 +129,6 @@ export const SnippetMarkdownEditor: React.FC<SnippetMarkdownEditorProps> = ({
             onChange={(event) => onChange(event.target.value)}
             placeholder={placeholder}
             simple
-            fillContainer={false}
             outerClassName="border-0 ring-0 rounded-none bg-transparent"
             className={cn(
               'min-h-[220px] w-full bg-transparent px-3 py-3 font-mono typography-meta leading-6',
@@ -142,7 +141,7 @@ export const SnippetMarkdownEditor: React.FC<SnippetMarkdownEditorProps> = ({
       ) : (
         <div className="min-h-[220px] px-4 py-4 @xl:px-6" style={{ minHeight }}>
           {hasContent ? (
-            <SimpleMarkdownRenderer content={value} className="max-w-none" />
+            <MarkdownRenderer content={value} className="max-w-none" />
           ) : (
             <div className="flex min-h-[180px] flex-col items-center justify-center gap-2 py-10 text-center">
               <Icon name="file-text" className="size-6 text-subtle-foreground" aria-hidden />

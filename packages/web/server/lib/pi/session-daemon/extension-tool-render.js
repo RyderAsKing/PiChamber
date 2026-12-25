@@ -1,379 +1,174 @@
-import { createExtensionKeybindingHints } from './extension-keybindings.js';
-
+// Draws the tool calls of extensions that bring their own renderer, as Pi's
+// terminal would, into ANSI lines a browser can show.
 export const TOOL_RENDER_WIDTH = 100;
 export const MAX_TOOL_RENDER_LINES = 200;
 export const MAX_TOOL_RENDER_LINE_CHARS = 2000;
 export const TOOL_RENDER_THROTTLE_MS = 250;
 
-const THEME_KEY = Symbol.for('@earendil-works/pi-coding-agent:theme');
-const THEME_KEY_OLD = Symbol.for('@mariozechner/pi-coding-agent:theme');
+const THEME_KEYS = ['@earendil-works/pi-coding-agent:theme', '@mariozechner/pi-coding-agent:theme'].map((name) => Symbol.for(name));
 
-export function installExtensionGlobalTheme(theme) {
-  if (!globalThis[THEME_KEY]) {
-    globalThis[THEME_KEY] = theme;
-    globalThis[THEME_KEY_OLD] = theme;
-  }
-}
-
-const sanitizeLines = (lines) => {
-  if (!Array.isArray(lines)) return undefined;
-  const sanitized = [];
-  const limit = Math.min(lines.length, MAX_TOOL_RENDER_LINES);
-  for (let i = 0; i < limit; i += 1) {
-    const line = lines[i];
-    if (line !== undefined && line !== null) {
-      // pi-tui pads lines to the render width; the UI wraps nothing, so drop the padding.
-      sanitized.push(String(line).replace(/ +$/, '').slice(0, MAX_TOOL_RENDER_LINE_CHARS));
-    } else {
-      sanitized.push('');
-    }
-  }
-  return sanitized.length > 0 ? sanitized : undefined;
+/** Extensions that import Pi's theme read it from here. */
+export const installExtensionGlobalTheme = (theme) => {
+  if (globalThis[THEME_KEYS[0]]) return;
+  for (const key of THEME_KEYS) globalThis[key] = theme;
 };
 
-// Render one TUI component to sanitized ANSI lines. Shared by tool renders
-// and extension message renders so both sides keep the same width and bounds.
-export const renderComponentLines = (component, width = TOOL_RENDER_WIDTH) => {
+/**
+ * The `KeybindingHints` Pi passes to renderers. Pi's keybindings are terminal
+ * shortcuts, and PiChamber binds none of them: a row expands on click, not
+ * with `ctrl+o`. So there is no key, and a hint is only its description: Pi's
+ * `(40 more lines, ctrl+o to expand)` reads `(40 more lines, to expand)`.
+ */
+export const createKeybindingHints = (theme) => ({
+  keyText: () => '',
+  keyHint: (_keybinding, description) => {
+    const text = String(description ?? '');
+    return theme ? theme.fg('muted', text) : text;
+  },
+});
+
+/** The lines of a TUI component, bounded. Undefined when it draws nothing or fails. */
+export const renderComponentLines = (createComponent) => {
   try {
-    if (!component || typeof component.render !== 'function') return undefined;
-    return sanitizeLines(component.render(width));
+    const lines = createComponent()?.render(TOOL_RENDER_WIDTH);
+    if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    // pi-tui pads lines to the render width; the UI wraps nothing, so drop the padding.
+    return lines.slice(0, MAX_TOOL_RENDER_LINES).map((line) => String(line ?? '').replace(/ +$/, '').slice(0, MAX_TOOL_RENDER_LINE_CHARS));
   } catch {
     return undefined;
   }
 };
 
-export function createExtensionToolRenderer({
-  theme,
-  schedule = setTimeout,
-  cancel = clearTimeout,
-  now = Date.now,
-} = {}) {
-  const entries = new Map();
-  const settledMemo = new WeakMap();
-  const { keyText, keyHint } = createExtensionKeybindingHints({ theme });
-
-  const renderCallSlot = (entry, definition, args, cwd) => {
-    if (typeof definition?.renderCall !== 'function') return undefined;
-    try {
-      const context = {
-        args,
-        toolCallId: entry.toolCallId || '',
-        invalidate: () => scheduleTrailing(entry),
-        lastComponent: entry.lastComponents?.call,
-        state: entry.state || {},
-        cwd: cwd || '',
-        executionStarted: true,
-        argsComplete: true,
-        isPartial: false,
-        expanded: false,
-        showImages: false,
-        isError: false,
-        keyText,
-        keyHint,
-      };
-      const component = definition.renderCall(args, theme, context);
-      if (entry.lastComponents) entry.lastComponents.call = component;
-      return renderComponentLines(component);
-    } catch {}
+/** A renderer an extension registered, asked of its session's runner. */
+export const findRenderer = (ask) => {
+  try {
+    return ask();
+  } catch {
     return undefined;
+  }
+};
+
+/** A render of `{ call?, result?, resultExpanded? }`, or undefined when nothing was drawn. */
+const withoutEmpty = (slots) => {
+  const drawn = Object.entries(slots).filter(([, lines]) => lines);
+  return drawn.length > 0 ? Object.fromEntries(drawn) : undefined;
+};
+
+export const createExtensionToolRenderer = ({ theme }) => {
+  /** Running calls: what Pi keeps for a renderer between draws, and the last update. */
+  const running = new Map();
+  /** Renders of finished calls, by their result message: a result belongs to one call. */
+  const settled = new WeakMap();
+  const hints = createKeybindingHints(theme);
+  const keyOf = ({ sessionId, toolCallId }) => `${sessionId}\u0000${toolCallId}`;
+  const createEntry = (call) => ({ call, state: {}, components: {}, callLines: undefined, lastRenderAt: 0, timer: undefined, publish: undefined });
+  const entryFor = (call) => {
+    const key = keyOf(call);
+    if (!running.has(key)) running.set(key, createEntry(call));
+    return running.get(key);
   };
 
-  const renderResultSlot = (entry, definition, result, { expanded = false, isPartial = false, isError = false, args, cwd } = {}) => {
-    if (typeof definition?.renderResult !== 'function') return undefined;
-    const slot = expanded ? 'resultExpanded' : 'result';
-    try {
-      const context = {
-        args: args ?? entry.latest?.args,
-        toolCallId: entry.toolCallId || '',
-        invalidate: () => scheduleTrailing(entry),
-        lastComponent: entry.lastComponents?.[slot],
-        state: entry.state || {},
-        cwd: cwd || '',
-        executionStarted: true,
-        argsComplete: true,
-        isPartial,
-        expanded,
-        showImages: false,
-        isError,
-        keyText,
-        keyHint,
-      };
-      const component = definition.renderResult(result, { expanded, isPartial }, theme, context);
-      if (entry.lastComponents) entry.lastComponents[slot] = component;
-      return renderComponentLines(component);
-    } catch {}
-    return undefined;
+  const drawSlot = (entry, slot, { isPartial = false, isError = false }, draw) => renderComponentLines(() => {
+    const { toolCallId, args, cwd } = entry.call;
+    const component = draw(args, {
+      args,
+      toolCallId,
+      invalidate: () => scheduleRender(entry),
+      lastComponent: entry.components[slot],
+      state: entry.state,
+      cwd,
+      executionStarted: true,
+      argsComplete: true,
+      isPartial,
+      expanded: slot === 'resultExpanded',
+      showImages: false,
+      isError,
+      ...hints,
+    });
+    entry.components[slot] = component;
+    return component;
+  });
+
+  const drawCall = (entry) => {
+    const { definition } = entry.call;
+    entry.callLines = definition.renderCall && drawSlot(entry, 'call', {}, (args, context) => definition.renderCall(args, theme, context));
   };
 
-  const scheduleTrailing = (entry) => {
-    if (!entry || entry.timer || !entry.latest?.publish) return;
-    const elapsed = now() - entry.lastRenderAt;
-    const delay = Math.max(0, TOOL_RENDER_THROTTLE_MS - elapsed);
-    entry.timer = schedule(() => {
-      entry.timer = undefined;
-      entry.lastRenderAt = now();
-      const latest = entry.latest;
-      if (!latest || typeof latest.publish !== 'function' || !latest.definition) return;
-      const { definition, args, cwd, result, isError, publish } = latest;
-
-      const render = renderPartial(entry, definition, { args, cwd, result, isError: isError ?? false });
-      if (render) {
-        publish(render);
-      }
-    }, delay);
+  /** Both forms of the result: an expanded row never shows the folded one, and its "expand" hints, while the tool runs. */
+  const draw = (entry, result, options = {}) => {
+    const { definition } = entry.call;
+    if (!entry.callLines) drawCall(entry);
+    const drawResult = (slot) => definition.renderResult && drawSlot(entry, slot, options, (_args, context) => (
+      definition.renderResult(result, { expanded: context.expanded, isPartial: context.isPartial }, theme, context)));
+    return withoutEmpty({ call: entry.callLines, result: drawResult('result'), resultExpanded: drawResult('resultExpanded') });
   };
 
-  // Partial renders include the expanded slot too, so an expanded row never shows
-  // the collapsed render (and its "expand" hints) while the tool is still running.
-  const renderPartial = (entry, definition, { args, cwd, result, isError }) => {
-    if (entry.callLines === undefined && typeof definition?.renderCall === 'function') {
-      entry.callLines = renderCallSlot(entry, definition, args, cwd);
-    }
-    const options = { isPartial: true, isError, args, cwd };
-    const resultLines = renderResultSlot(entry, definition, result, { ...options, expanded: false });
-    const resultExpandedLines = renderResultSlot(entry, definition, result, { ...options, expanded: true });
-
-    const render = {};
-    if (entry.callLines && entry.callLines.length > 0) render.call = entry.callLines;
-    if (resultLines && resultLines.length > 0) render.result = resultLines;
-    if (resultExpandedLines && resultExpandedLines.length > 0) render.resultExpanded = resultExpandedLines;
-    if (Object.keys(render).length === 0) return undefined;
-    entry.liveRender = render;
+  const drawUpdate = (entry) => {
+    entry.lastRenderAt = Date.now();
+    const render = draw(entry, entry.result, { isPartial: true });
+    if (render) entry.live = render;
     return render;
   };
-
-  const resolve = (session, toolName) => {
-    if (!session || typeof toolName !== 'string') return undefined;
-    try {
-      const getToolDef = session?.extensionRunner?.getToolDefinition;
-      if (typeof getToolDef !== 'function') return undefined;
-      const def = getToolDef.call(session.extensionRunner, toolName);
-      if (!def || typeof def !== 'object') return undefined;
-      if (typeof def.renderCall === 'function' || typeof def.renderResult === 'function') {
-        return def;
-      }
-    } catch {}
-    return undefined;
-  };
-
-  const renderCall = (entryOrCtx, definition, args, cwd) => {
-    const entry = entryOrCtx && typeof entryOrCtx === 'object' ? entryOrCtx : { state: {}, lastComponents: {}, toolCallId: '' };
-    return renderCallSlot(entry, definition, args, cwd);
-  };
-
-  const renderResult = (entryOrCtx, definition, result, options = {}) => {
-    const entry = entryOrCtx && typeof entryOrCtx === 'object' ? entryOrCtx : { state: {}, lastComponents: {}, toolCallId: '' };
-    return renderResultSlot(entry, definition, result, options);
-  };
-
-  const onStart = ({ sessionId, toolCallId, definition, args, cwd }) => {
-    const key = `${sessionId}\u0000${toolCallId}`;
-    let entry = entries.get(key);
-    if (!entry) {
-      entry = {
-        sessionId,
-        toolCallId,
-        state: {},
-        lastComponents: { call: undefined, result: undefined, resultExpanded: undefined },
-        callLines: undefined,
-        lastRenderAt: 0,
-        timer: undefined,
-        latest: undefined,
-      };
-      entries.set(key, entry);
-    }
-    entry.lastRenderAt = now();
-    if (typeof definition?.renderCall === 'function') {
-      entry.callLines = renderCallSlot(entry, definition, args, cwd);
-    }
-    if (entry.callLines && entry.callLines.length > 0) {
-      entry.liveRender = { call: entry.callLines };
-      return entry.liveRender;
-    }
-    return undefined;
-  };
-
-  // Latest render published for a running tool, so a client that opens the
-  // session mid-run sees the working state without waiting for the next update.
-  const getLiveRender = (sessionId, toolCallId) => entries.get(`${sessionId}\u0000${toolCallId}`)?.liveRender;
-
-  const onUpdate = ({ sessionId, toolCallId, definition, args, cwd, partialResult, publish }) => {
-    const key = `${sessionId}\u0000${toolCallId}`;
-    let entry = entries.get(key);
-    if (!entry) {
-      entry = {
-        sessionId,
-        toolCallId,
-        state: {},
-        lastComponents: { call: undefined, result: undefined, resultExpanded: undefined },
-        callLines: undefined,
-        lastRenderAt: 0,
-        timer: undefined,
-        latest: undefined,
-      };
-      entries.set(key, entry);
-    }
-
-    entry.latest = {
-      definition,
-      args,
-      cwd,
-      result: partialResult,
-      isError: false,
-      publish,
-    };
-
-    const currentTime = now();
-    if (currentTime - entry.lastRenderAt >= TOOL_RENDER_THROTTLE_MS) {
-      if (entry.timer) {
-        cancel(entry.timer);
-        entry.timer = undefined;
-      }
-      entry.lastRenderAt = currentTime;
-
-      return renderPartial(entry, definition, { args, cwd, result: partialResult, isError: false });
-    }
-
-    scheduleTrailing(entry);
-    return undefined;
-  };
-
-  const onEnd = ({ sessionId, toolCallId, definition, args, cwd, result, isError }) => {
-    const key = `${sessionId}\u0000${toolCallId}`;
-    const entry = entries.get(key) || {
-      sessionId,
-      toolCallId,
-      state: {},
-      lastComponents: { call: undefined, result: undefined, resultExpanded: undefined },
-      callLines: undefined,
-      lastRenderAt: 0,
-      timer: undefined,
-      latest: undefined,
-    };
-
-    if (entry.timer) {
-      cancel(entry.timer);
+  function scheduleRender(entry) {
+    if (!entry.publish) return;
+    entry.timer ??= setTimeout(() => {
       entry.timer = undefined;
-    }
-    entries.delete(key);
-    entry.latest = undefined;
+      const render = drawUpdate(entry);
+      if (render) entry.publish?.(render);
+    }, Math.max(0, TOOL_RENDER_THROTTLE_MS - (Date.now() - entry.lastRenderAt)));
+  }
 
-    let call = entry.callLines;
-    if (call === undefined && typeof definition?.renderCall === 'function') {
-      call = renderCallSlot(entry, definition, args, cwd);
-    }
-
-    const resultCollapsed = renderResultSlot(entry, definition, result, {
-      expanded: false,
-      isPartial: false,
-      isError: isError === true,
-      args,
-      cwd,
-    });
-
-    const resultExpanded = renderResultSlot(entry, definition, result, {
-      expanded: true,
-      isPartial: false,
-      isError: isError === true,
-      args,
-      cwd,
-    });
-
-    const render = {};
-    if (call && call.length > 0) render.call = call;
-    if (resultCollapsed && resultCollapsed.length > 0) render.result = resultCollapsed;
-    if (resultExpanded && resultExpanded.length > 0) render.resultExpanded = resultExpanded;
-
-    return Object.keys(render).length > 0 ? render : undefined;
-  };
-
-  // Memoized by the toolResult message alone: one result object belongs to one
-  // history entry, so its tool call's args, cwd, and isError never vary.
-  const renderSettled = (definition, { toolCallId, args, cwd, result, isError }) => {
-    if (result && (typeof result === 'object' || typeof result === 'function')) {
-      if (settledMemo.has(result)) {
-        return settledMemo.get(result);
-      }
-    }
-
-    const entry = {
-      toolCallId,
-      state: {},
-      lastComponents: { call: undefined, result: undefined, resultExpanded: undefined },
-    };
-
-    let call;
-    if (typeof definition?.renderCall === 'function') {
-      call = renderCallSlot(entry, definition, args, cwd);
-    }
-
-    let resultCollapsed;
-    let resultExpanded;
-    if (typeof definition?.renderResult === 'function') {
-      resultCollapsed = renderResultSlot(entry, definition, result, {
-        expanded: false,
-        isPartial: false,
-        isError: isError === true,
-        args,
-        cwd,
-      });
-      resultExpanded = renderResultSlot(entry, definition, result, {
-        expanded: true,
-        isPartial: false,
-        isError: isError === true,
-        args,
-        cwd,
-      });
-    }
-
-    const render = {};
-    if (call && call.length > 0) render.call = call;
-    if (resultCollapsed && resultCollapsed.length > 0) render.result = resultCollapsed;
-    if (resultExpanded && resultExpanded.length > 0) render.resultExpanded = resultExpanded;
-
-    const output = Object.keys(render).length > 0 ? render : undefined;
-    if (result && (typeof result === 'object' || typeof result === 'function')) {
-      settledMemo.set(result, output);
-    }
-    return output;
-  };
-
-  const clearSession = (sessionId) => {
-    if (typeof sessionId !== 'string') return;
-    const prefix = `${sessionId}\u0000`;
-    for (const [key, entry] of entries.entries()) {
-      if (key.startsWith(prefix)) {
-        if (entry.timer) {
-          cancel(entry.timer);
-          entry.timer = undefined;
-        }
-        entry.latest = undefined;
-        entries.delete(key);
-      }
-    }
-  };
-
-  const dispose = () => {
-    for (const entry of entries.values()) {
-      if (entry.timer) {
-        cancel(entry.timer);
-        entry.timer = undefined;
-      }
-      entry.latest = undefined;
-    }
-    entries.clear();
+  const stop = (entry) => {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.publish = undefined;
+    running.delete(keyOf(entry.call));
   };
 
   return {
-    resolve,
-    renderCall,
-    renderResult,
-    onStart,
-    onUpdate,
-    onEnd,
-    getLiveRender,
-    renderSettled,
-    clearSession,
-    dispose,
+    /** The definition of a tool that draws itself. */
+    resolve(session, toolName) {
+      const definition = findRenderer(() => session?.extensionRunner?.getToolDefinition(toolName));
+      return definition?.renderCall || definition?.renderResult ? definition : undefined;
+    },
+
+    onStart(call) {
+      const entry = entryFor(call);
+      entry.lastRenderAt = Date.now();
+      drawCall(entry);
+      entry.live = withoutEmpty({ call: entry.callLines });
+      return entry.live;
+    },
+    /** The render of an update, or undefined when it follows the last one too closely: `publish` gets it later. */
+    onUpdate({ partialResult, publish, ...call }) {
+      const entry = entryFor(call);
+      Object.assign(entry, { call, result: partialResult, publish });
+      if (Date.now() - entry.lastRenderAt >= TOOL_RENDER_THROTTLE_MS) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+        return drawUpdate(entry);
+      }
+      scheduleRender(entry);
+      return undefined;
+    },
+    onEnd({ result, isError, ...call }) {
+      const entry = running.get(keyOf(call)) ?? createEntry(call);
+      stop(entry);
+      return draw(entry, result, { isError });
+    },
+    /** The latest render of a running tool, for a client that opens the session mid-run. */
+    getLiveRender: (sessionId, toolCallId) => running.get(keyOf({ sessionId, toolCallId }))?.live,
+
+    renderSettled(definition, { result, isError, ...call }) {
+      if (!settled.has(result)) settled.set(result, draw(createEntry({ ...call, definition }), result, { isError }));
+      return settled.get(result);
+    },
+
+    clearSession(sessionId) {
+      for (const entry of [...running.values()]) if (entry.call.sessionId === sessionId) stop(entry);
+    },
+    dispose() {
+      for (const entry of [...running.values()]) stop(entry);
+    },
   };
-}
+};

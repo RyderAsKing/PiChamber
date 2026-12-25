@@ -1,269 +1,142 @@
 import React from 'react';
-import {
-  DndContext,
-  MouseSensor,
-  TouchSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  useSortable,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
+import { DndContext, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { showingRailPanel, useRailPanels } from '@/components/extensions/railPanels';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
-import { ContextProgressIcon } from '@/components/ui/ContextProgressIcon';
+import { ContextGauge, ContextUsageDetails } from '@/components/ui/ContextUsageDisplay';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useContextUsage } from '@/hooks/useContextUsage';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { useDeviceInfo } from '@/lib/device';
-import { useConfigStore } from '@/stores/useConfigStore';
-import { useSelectionStore } from '@/sync/selection-store';
-import { useSessionMessageRecords } from '@/sync/sync-context';
+import { getEffectiveShortcutPrefix, isShortcutPrefixHeld } from '@/lib/shortcuts';
+import { isRailPanelId, reorderRailGroup } from '@/lib/surfaces/panels';
+import { getContextRailItems, getGitRailPresentation, sortContextSurfaces, toGitHubRailScopeState } from '@/lib/surfaces/registry';
+import { cn } from '@/lib/utils';
+import { useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
+import { useGitStatus, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
+import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { computeCacheHitRate, computePiContextWindowTokens, extractSessionMessageBreakdown, type PiUsageLike } from '@/stores/utils/tokenUtils';
-import {
-  getGitRailPresentation,
-  getVisibleContextRailSurfaces,
-  sortContextSurfaces,
-} from '@/lib/surfaces/registry';
-import { isRailPanelId, reorderRailGroup, type RailPanelEntry } from '@/lib/surfaces/panels';
-import {
-  getEffectiveShortcutPrefix,
-  isShortcutPrefixHeld,
-} from '@/lib/shortcuts';
-import { cn } from '@/lib/utils';
-import { useGitStatus, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
-import { useGitHubScopeStore } from '@/stores/useGitHubScopeStore';
-import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
 
-const RAIL_TOOLTIP_DELAY_MS = 150;
-// Hold the surface-switch modifier for this long before revealing the order
-// number badges on the rail icons.
-const RAIL_NUMBER_HOLD_DELAY_MS = 500;
-const EMPTY_TABS: never[] = [];
+const NUMBERS_DELAY_MS = 500;
 
-type RailItemProps = {
-  /** Sortable id: a surface id or a panel's rail id. */
-  itemId: string;
+const DOT_CLASS = {
+  info: 'bg-[var(--status-info)]',
+  warning: 'bg-[var(--status-warning)]',
+  error: 'bg-[var(--status-error)]',
+};
+
+const badgeClass = 'absolute flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] leading-none';
+
+/**
+ * Whether to number the rail's buttons: true once the panel shortcut's
+ * modifiers have been held for a moment, until they are released or a digit
+ * is pressed with them.
+ */
+const useRailNumbers = (): boolean => {
+  const prefix = useUIStore((state) => getEffectiveShortcutPrefix('switch_context_surface', state.shortcutOverrides));
+  const [shown, setShown] = React.useState(false);
+  React.useEffect(() => {
+    const held = new Set<string>();
+    let timer: number | undefined;
+    let used = false;
+    const hide = () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      setShown(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      if (event.type === 'keydown') held.add(key);
+      else held.delete(key);
+      const armed = isShortcutPrefixHeld(prefix, held);
+      used = armed && (used || (event.type === 'keydown' && /^\d$/.test(key)));
+      if (!armed || used) hide();
+      else timer ??= window.setTimeout(() => setShown(true), NUMBERS_DELAY_MS);
+    };
+    const onBlur = () => {
+      held.clear();
+      used = false;
+      hide();
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('blur', onBlur);
+      hide();
+    };
+  }, [prefix]);
+  return shown;
+};
+
+const RailButton: React.FC<{
+  id: string;
   icon: IconName;
-  /** The Context surface draws its live usage ring. */
-  isContext?: boolean;
-  isActive: boolean;
-  showActivityDot: boolean;
-  /** The dot's tone; info unless a panel asks for attention. */
-  dotTone?: 'info' | 'warning' | 'error';
   label: string;
   description: string;
-  /** Numeric badge (e.g. the Git changed-files count); takes precedence over the activity dot. */
-  badgeCount?: number | null;
-  /** Accessible label that includes the badge count; falls back to `label`. */
-  badgeAriaLabel?: string | null;
-  /** Extra tooltip line describing the badge; rendered under the description. */
-  badgeDescription?: string | null;
-  orderNumber?: number | null;
-  showOrderNumber?: boolean;
-  onSelect: () => void;
-  /** Context menu items (panels: Hide from rail). */
+  active: boolean;
+  /** Its place on the rail while the shortcut's keys are held. */
+  number: number | null;
+  count?: number;
+  /** What the count is of; the count alone when absent. */
+  countLabel?: string;
+  dot?: keyof typeof DOT_CLASS | null;
+  /** Drawn in place of the icon, with its own tooltip. */
+  gauge?: React.ReactNode;
+  tooltip?: React.ReactNode;
   menu?: React.ReactNode;
-  /** When set and surface is "context", renders the live circular chart instead of the static icon. */
-  chartPercentage?: number | null;
-  /** Rich tooltip data that mirrors the mobile popover (progress + token breakdown + cache). */
-  chartDetails?: {
-    percentage: number;
-    totalTokens: number;
-    contextLimit: number;
-    outputLimit: number;
-    cacheRead: number | null;
-    cacheWrite: number | null;
-    cacheHitPercent: number | null;
-    hasData: boolean;
-  } | null;
-};
-
-const formatTokensCompact = (value: number): string => {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return String(value);
-};
-
-const getRailNumericLimit = (limit: unknown, key: 'context' | 'output'): number | undefined => {
-  if (!limit || typeof limit !== 'object') return undefined;
-  const v = (limit as Partial<Record<'context' | 'output', unknown>>)[key];
-  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
-};
-
-// The badge corner is 16px tall; cap large counts so the pill stays compact
-// on the 36px rail button (matching the order-number badge's footprint).
-const formatRailBadgeCount = (count: number): string => (count > 99 ? '99+' : String(count));
-
-const getRailPercentageColor = (pct: number): string => {
-  if (pct >= 90) return 'text-[var(--status-error)]';
-  if (pct >= 75) return 'text-[var(--status-warning)]';
-  return 'text-[var(--status-success)]';
-};
-
-const ContextPanelRailItem: React.FC<RailItemProps> = ({
-  itemId,
-  icon,
-  isContext = false,
-  isActive,
-  showActivityDot,
-  dotTone = 'info',
-  label,
-  description,
-  badgeCount,
-  badgeAriaLabel,
-  badgeDescription,
-  orderNumber,
-  showOrderNumber,
-  onSelect,
-  menu,
-  chartPercentage,
-  chartDetails,
-}) => {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: itemId,
-  });
-
-  const displayBadgeCount = badgeCount != null && badgeCount > 0 ? formatRailBadgeCount(badgeCount) : null;
-
-  const tooltip = (
-    <Tooltip delayDuration={RAIL_TOOLTIP_DELAY_MS}>
+  onSelect: () => void;
+}> = ({ id, icon, label, description, active, number, count = 0, countLabel, dot, gauge, tooltip, menu, onSelect }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const button = (
+    <Tooltip delayDuration={150}>
       <TooltipTrigger asChild>
         <button
           type="button"
           {...attributes}
           {...listeners}
           onClick={onSelect}
-          aria-label={badgeAriaLabel ?? label}
-          aria-pressed={isActive}
+          aria-label={count > 0 ? `${label}, ${countLabel ?? count}` : label}
+          aria-pressed={active}
           className={cn(
             'flex h-9 w-9 touch-none select-none items-center justify-center rounded-md transition-colors',
-            // The open panel's button keeps a fill, so the rail shows where you are.
-            isActive
+            active
               ? 'bg-interactive-selection text-foreground'
               : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
           )}
         >
-          {isContext && typeof chartPercentage === 'number' ? (
-            <ContextProgressIcon percentage={chartPercentage} className="size-[18px] -rotate-90" />
-          ) : (
-            <Icon name={icon} className="h-[18px] w-[18px]" />
-          )}
-          {showOrderNumber && orderNumber != null ? (
-            <span
-              aria-hidden="true"
-              className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-surface-muted px-1 text-[0.625rem] font-medium leading-none text-muted-foreground"
-            >
-              {orderNumber === 10 ? '0' : orderNumber}
+          {gauge ?? <Icon name={icon} className="size-[18px]" />}
+          {number !== null ? (
+            <span aria-hidden="true" className={cn(badgeClass, 'right-0 top-0 bg-surface-muted font-medium text-muted-foreground')}>
+              {number % 10}
             </span>
-          ) : displayBadgeCount ? (
-            <span
-              aria-hidden="true"
-              // Muted digits on the muted surface sat at almost the same
-              // luminance as the glyph they overlap. The count is a live
-              // signal, so it takes the info tone on its own opaque chip.
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.625rem] font-semibold leading-none"
-              style={{
-                backgroundColor: 'var(--status-info-background)',
-                color: 'var(--status-info)',
-              }}
-            >
-              {displayBadgeCount}
+          ) : dot ? (
+            <span aria-hidden="true" className={cn('absolute right-1 top-1 h-1.5 w-1.5 rounded-full', DOT_CLASS[dot])} />
+          ) : count > 0 ? (
+            <span aria-hidden="true" className={cn(badgeClass, '-right-0.5 -top-0.5 bg-[var(--status-info-background)] font-semibold text-status-info')}>
+              {count > 99 ? '99+' : count}
             </span>
-          ) : showActivityDot ? (
-            <span
-              aria-hidden="true"
-              className={cn(
-                'absolute right-1 top-1 h-1.5 w-1.5 rounded-full',
-                dotTone === 'error' ? 'bg-[var(--status-error)]' : dotTone === 'warning' ? 'bg-[var(--status-warning)]' : 'bg-[var(--status-info)]',
-              )}
-            />
           ) : null}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="left" sideOffset={8} className={isContext && chartDetails ? 'p-0 border-0 bg-transparent shadow-none' : undefined}>
-        {isContext && chartDetails ? (
-          <div className="w-[300px] overflow-hidden rounded-lg border border-border/70 bg-[var(--surface-elevated)] p-2 shadow-[0_8px_24px_rgb(0_0_0_/_0.18)]">
-            <div className="space-y-1">
-              <div className="flex min-w-0 items-center gap-3 rounded-xl px-2.5 py-2.5">
-                <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-                  <ContextProgressIcon percentage={chartDetails.percentage} className="size-[18px] -rotate-90" />
-                </span>
-                <span className="shrink-0 typography-ui-label text-muted-foreground">{label}</span>
-                <span className="min-w-0 flex-1 truncate text-right typography-ui-label font-medium text-foreground">
-                  {chartDetails.hasData ? (
-                    <span className="inline-flex items-baseline gap-1.5 tabular-nums">
-                      <span className={cn('font-semibold', getRailPercentageColor(chartDetails.percentage))}>{chartDetails.percentage.toFixed(1)}%</span>
-                      <span className="text-muted-foreground">{`${formatTokensCompact(chartDetails.totalTokens)}/${formatTokensCompact(chartDetails.contextLimit)}`}</span>
-                    </span>
-                  ) : (
-                    <span className="typography-micro text-muted-foreground">{"No data yet"}</span>
-                  )}
-                </span>
-              </div>
-              {chartDetails.hasData ? (
-                <>
-                  <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                    <span className="text-muted-foreground">{"Used tokens"}</span>
-                    <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.totalTokens)}</span>
-                  </div>
-                  <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                    <span className="text-muted-foreground">{"Context limit"}</span>
-                    <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.contextLimit)}</span>
-                  </div>
-                  <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                    <span className="text-muted-foreground">{"Output limit"}</span>
-                    <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.outputLimit)}</span>
-                  </div>
-                  {typeof chartDetails.cacheRead === 'number' && typeof chartDetails.cacheWrite === 'number' ? (
-                    <>
-                      <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                        <span className="text-muted-foreground">{"Cache read"}</span>
-                        <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.cacheRead)}</span>
-                      </div>
-                      <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                        <span className="text-muted-foreground">{"Cache write"}</span>
-                        <span className="font-medium text-foreground tabular-nums">{formatTokensCompact(chartDetails.cacheWrite)}</span>
-                      </div>
-                    </>
-                  ) : null}
-                  {typeof chartDetails.cacheHitPercent === 'number' ? (
-                    <div className="flex justify-between rounded-xl px-2.5 py-1.5 typography-micro">
-                      <span className="text-muted-foreground">{"Cache hit"}</span>
-                      <span className="font-medium text-foreground tabular-nums">{`${chartDetails.cacheHitPercent.toFixed(1)}%`}</span>
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <div className="px-2.5 py-2 typography-micro text-muted-foreground">
-                  {description}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
+      <TooltipContent side="left" sideOffset={8}>
+        {tooltip ?? (
           <div className="flex flex-col gap-0.5">
             <span>{label}</span>
             <span className="typography-micro text-muted-foreground">{description}</span>
-            {badgeDescription ? (
-              <span className="typography-micro text-muted-foreground">{badgeDescription}</span>
-            ) : null}
+            {count > 0 && countLabel ? <span className="typography-micro text-muted-foreground">{countLabel}</span> : null}
           </div>
         )}
       </TooltipContent>
     </Tooltip>
   );
-
   return (
     <div
       ref={setNodeRef}
@@ -272,394 +145,150 @@ const ContextPanelRailItem: React.FC<RailItemProps> = ({
     >
       {menu ? (
         <ContextMenu>
-          <ContextMenuTrigger render={<div />}>{tooltip}</ContextMenuTrigger>
+          <ContextMenuTrigger render={<div />}>{button}</ContextMenuTrigger>
           <ContextMenuContent className="min-w-[160px]">{menu}</ContextMenuContent>
         </ContextMenu>
-      ) : tooltip}
+      ) : button}
     </div>
   );
 };
 
-export const ContextPanelRail: React.FC = () => {
-  const effectiveDirectory = useEffectiveDirectory();
-  const directoryKey = effectiveDirectory ? normalizeContextPanelDirectoryKey(effectiveDirectory) : '';
-
-  const panelState = useUIStore((state) => (directoryKey ? state.contextPanelByDirectory[directoryKey] : undefined));
-  const contextRailOrder = useUIStore((state) => state.contextRailOrder);
-  const setContextRailOrder = useUIStore((state) => state.setContextRailOrder);
-  const openContextSurface = useUIStore((state) => state.openContextSurface);
-  const openContextRailPanel = useUIStore((state) => state.openContextRailPanel);
-  const contextRailHidden = useUIStore((state) => state.contextRailHidden);
-  const setContextRailPanelHidden = useUIStore((state) => state.setContextRailPanelHidden);
-  const closeContextRailPanel = useUIStore((state) => state.closeContextRailPanel);
-  const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
-  const { screenWidth } = useDeviceInfo();
-  const { git, github } = useRuntimeAPIs();
-  const gitStatus = useGitStatus(directoryKey || null);
-  const isGitRepo = useIsGitRepo(directoryKey || null);
-  const ensureStatus = useGitStore((state) => state.ensureStatus);
-  const ensureGitHubScope = useGitHubScopeStore((state) => state.ensureScope);
-
-  React.useEffect(() => {
-    if (!directoryKey) return;
-    void ensureStatus(directoryKey, git);
-  }, [directoryKey, ensureStatus, git]);
-
-  React.useEffect(() => {
-    if (!directoryKey || !github) return;
-    void ensureGitHubScope(directoryKey, github);
-  }, [directoryKey, ensureGitHubScope, github]);
-
-  const surfaceSwitchPrefix = React.useMemo(
-    () => getEffectiveShortcutPrefix('switch_context_surface', shortcutOverrides),
-    [shortcutOverrides],
+/** Text of the session's extension widgets, and whether it changed since the Extensions panel last showed it. */
+const useUnseenWidgets = (sessionId: string | null, showing: boolean): { any: boolean; unseen: boolean } => {
+  // The reducer replaces the map when a widget changes, so the reference is enough while a reply streams.
+  const widgets = usePiSessionSnapshot(
+    (state) => (sessionId ? state.reducer.bySession.get(sessionId)?.extensionWidgets : undefined),
+    undefined,
+    sessionId ? `session:${sessionId}` : 'chrome',
   );
-  const [revealNumbers, setRevealNumbers] = React.useState(false);
-
-  // While the surface-switch modifier is held for RAIL_NUMBER_HOLD_DELAY_MS,
-  // reveal the order number badges so users can see which digit maps to which
-  // rail icon. Releasing (or losing focus) dismisses them, and pressing a
-  // number key while the chord is armed consumes them for this hold — they
-  // only come back on the next press-and-hold.
+  const text = React.useMemo(
+    () => (widgets?.size ? [...widgets].map(([key, widget]) => `${key}:${widget.lines.join('\n')}`).join(';') : ''),
+    [widgets],
+  );
+  const seen = React.useRef<Record<string, string>>({});
   React.useEffect(() => {
-    const held = new Set<string>();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let consumedWhileHeld = false;
+    if (showing && sessionId) seen.current[sessionId] = text;
+  }, [sessionId, showing, text]);
+  return { any: text !== '', unseen: !showing && text !== '' && seen.current[sessionId ?? ''] !== text };
+};
 
-    const isDigitKey = (key: string) => key.length === 1 && key >= '0' && key <= '9';
+export const ContextPanelRail: React.FC = () => {
+  const directory = normalizeContextPanelDirectoryKey(useEffectiveDirectory() ?? '');
+  const sessionId = useSessionUIStore((state) => state.currentSessionId);
+  const isDraft = useSessionUIStore((state) => Boolean(state.newSessionDraft?.open));
+  const panelState = useUIStore((state) => state.contextPanelByDirectory[directory]);
+  const railOrder = useUIStore((state) => state.contextRailOrder);
+  const railHidden = useUIStore((state) => state.contextRailHidden);
+  const { openContextSurface, openContextRailPanel, closeContextRailPanel, setContextRailPanelHidden, setContextRailOrder } = useUIStore.getState();
 
-    const update = () => {
-      const armed = isShortcutPrefixHeld(surfaceSwitchPrefix, held);
-      if (armed) {
-        if (!consumedWhileHeld && timer === null) {
-          timer = setTimeout(() => setRevealNumbers(true), RAIL_NUMBER_HOLD_DELAY_MS);
-        }
-      } else {
-        consumedWhileHeld = false;
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        setRevealNumbers(false);
-      }
-    };
+  const { git, github } = useRuntimeAPIs();
+  const isGitRepo = useIsGitRepo(directory || null);
+  const changedFiles = useGitStatus(directory || null)?.files.length ?? 0;
+  const githubScope = useGitHubScopeStore((state) => state.entriesByDirectory[directory]);
+  React.useEffect(() => {
+    if (!directory) return;
+    void useGitStore.getState().ensureStatus(directory, git);
+    if (github) void useGitHubScopeStore.getState().ensureScope(directory, github);
+  }, [directory, git, github]);
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      held.add(e.key.toLowerCase());
-      if (isDigitKey(e.key) && isShortcutPrefixHeld(surfaceSwitchPrefix, held)) {
-        consumedWhileHeld = true;
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        setRevealNumbers(false);
-        return;
-      }
-      update();
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      held.delete(e.key.toLowerCase());
-      update();
-    };
-    const onWindowBlur = () => {
-      held.clear();
-      consumedWhileHeld = false;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      setRevealNumbers(false);
-    };
-
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('blur', onWindowBlur);
-
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keyup', onKeyUp, true);
-      window.removeEventListener('blur', onWindowBlur);
-      if (timer !== null) {
-        clearTimeout(timer);
-      }
-    };
-  }, [surfaceSwitchPrefix]);
+  const showNumbers = useRailNumbers();
+  const usage = useContextUsage(isDraft ? null : sessionId);
+  const percentage = usage?.percentage ?? null;
+  const activeTab = panelState?.isOpen ? panelState.tabs.find((tab) => tab.id === panelState.activeTabId) : undefined;
+  const widgets = useUnseenWidgets(sessionId, activeTab?.mode === 'extensions');
+  // Panels that are hidden or over the limit are listed in Extensions, which carries their dot.
+  const { rail, overflow } = useRailPanels(sessionId, railOrder, railHidden, showingRailPanel(panelState));
+  const overflowDot = (['error', 'warning'] as const).find((tone) => overflow.some((panel) => panel.attention === tone));
+  const items = getContextRailItems({
+    railOrder,
+    tabs: panelState?.tabs ?? [],
+    githubScope: toGitHubRailScopeState(githubScope),
+    hasExtensionContent: widgets.any || overflow.length > 0,
+    panels: rail,
+  });
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 6 } }),
   );
-
-  const tabs = panelState?.tabs ?? EMPTY_TABS;
-  const activeTab = tabs.find((tab) => tab.id === panelState?.activeTabId) ?? null;
-  const activeMode = panelState?.isOpen ? activeTab?.mode ?? null : null;
-  const activePanelRailId = activeMode === 'extension-panel' ? activeTab?.targetPath ?? null : null;
-  const changedFilesCount = gitStatus?.files.length ?? 0;
-
-  // ── Live context chart for the "Context" rail entry ──────────────────────
-  // Mirrors the header / tablet logic so the rail badge is the same live
-  // signal wherever the user sees it: a circular progress that opens the
-  // context panel on click and surfaces the token breakdown (including cache)
-  // on hover.
-  const currentSessionId = useSessionUIStore((s) => s.currentSessionId);
-  const isNewSessionDraftOpen = useSessionUIStore((s) => Boolean(s.newSessionDraft?.open));
-  const providers = useConfigStore((s) => s.providers);
-  const currentProviderId = useConfigStore((s) => s.currentProviderId);
-  const currentModelId = useConfigStore((s) => s.currentModelId);
-  const currentModel = useConfigStore((s) => s.getCurrentModel());
-  const getModelMetadata = useConfigStore((s) => s.getModelMetadata);
-  useConfigStore((s) => s.modelsMetadata.size);
-  const savedSessionModel = useSelectionStore(
-    React.useCallback(
-      (s) => (currentSessionId ? s.sessionModelSelections.get(currentSessionId) ?? null : null),
-      [currentSessionId],
-    ),
-  );
-  const railMessageRecords = useSessionMessageRecords(currentSessionId ?? '', effectiveDirectory ?? undefined);
-  const railContextMessage = React.useMemo(() => {
-    for (let i = railMessageRecords.length - 1; i >= 0; i -= 1) {
-      const rec = railMessageRecords[i];
-      if (rec?.info.role !== 'assistant') continue;
-      try {
-        if (extractSessionMessageBreakdown(rec as unknown as { info: { usage?: PiUsageLike; tokens?: unknown } & Record<string, unknown>; parts: Array<{ tokens?: unknown } & Record<string, unknown>> }).total > 0) return rec;
-      } catch {
-        continue;
-      }
-    }
-    return null;
-  }, [railMessageRecords]);
-  const railLatestUserModel = React.useMemo(() => {
-    for (let i = railMessageRecords.length - 1; i >= 0; i -= 1) {
-      const m = railMessageRecords[i]?.info as typeof railMessageRecords[number]['info'] & { model?: { providerID?: string; modelID?: string; providerId?: string; modelId?: string } };
-      if (m.role !== 'user') continue;
-      const mm = m.model;
-      const p = mm?.providerID ?? mm?.providerId;
-      const mid = mm?.modelID ?? mm?.modelId;
-      if (typeof p === 'string' && p.trim() && typeof mid === 'string' && mid.trim()) return { providerID: p, modelID: mid };
-    }
-    return null;
-  }, [railMessageRecords]);
-  const railModelRef = railLatestUserModel
-    ?? (() => {
-      const m = railContextMessage?.info.model as { providerID?: string; providerId?: string; modelID?: string; modelId?: string } | undefined;
-      const p = m?.providerID ?? m?.providerId;
-      const mid = m?.modelID ?? m?.modelId;
-      return p && mid ? { providerID: p, modelID: mid } : null;
-    })()
-    ?? (savedSessionModel ? { providerID: savedSessionModel.providerId, modelID: savedSessionModel.modelId } : null)
-    ?? (currentProviderId && currentModelId ? { providerID: currentProviderId, modelID: currentModelId } : null);
-  const railProvider = railModelRef ? providers.find((e) => e.id === railModelRef.providerID) : undefined;
-  const railLiveModel = railProvider?.models.find((m) => m.id === railModelRef?.modelID);
-  const railMetadata = railModelRef ? getModelMetadata(railModelRef.providerID, railModelRef.modelID) : undefined;
-  const railContextLimit = getRailNumericLimit((railLiveModel as { limit?: unknown } | undefined)?.limit, 'context')
-    ?? railMetadata?.limit?.context
-    ?? getRailNumericLimit((currentModel as { limit?: unknown } | undefined)?.limit, 'context')
-    ?? 0;
-  const railOutputLimit = getRailNumericLimit((railLiveModel as { limit?: unknown } | undefined)?.limit, 'output')
-    ?? railMetadata?.limit?.output
-    ?? getRailNumericLimit((currentModel as { limit?: unknown } | undefined)?.limit, 'output')
-    ?? 0;
-  const railBreakdown = railContextMessage ? (() => { try { return extractSessionMessageBreakdown(railContextMessage as unknown as { info: { usage?: PiUsageLike; tokens?: unknown } & Record<string, unknown>; parts: Array<{ tokens?: unknown } & Record<string, unknown>> }); } catch { return null; } })() : null;
-  const railUsage = (railContextMessage?.info as { usage?: PiUsageLike } | undefined)?.usage;
-  const railTotalTokens = railUsage ? computePiContextWindowTokens(railUsage) : railBreakdown?.total ?? 0;
-  const railPercentage = !isNewSessionDraftOpen && railTotalTokens > 0 && railContextLimit > 0
-    ? Math.min((railTotalTokens / railContextLimit) * 100, 999)
-    : 0;
-  // An empty ring reads as a stalled spinner, so the rail shows the plain
-  // Context icon until the session has reported token usage.
-  const railHasUsage = !isNewSessionDraftOpen && !!railContextMessage && railTotalTokens > 0 && railContextLimit > 0;
-  const railChartPercentage = railHasUsage ? railPercentage : null;
-  const railCacheHit = railBreakdown ? computeCacheHitRate({ input: railBreakdown.input, cache: { read: railBreakdown.cacheRead, write: railBreakdown.cacheWrite } }) : null;
-  const railCacheHitPercent = railCacheHit?.hasInput ? railCacheHit.percent : null;
-  const railChartDetails = React.useMemo(() => {
-    const hasData = !!railContextMessage && railTotalTokens > 0 && railContextLimit > 0;
-    return {
-      percentage: railPercentage,
-      totalTokens: railTotalTokens,
-      contextLimit: railContextLimit,
-      outputLimit: railOutputLimit,
-      cacheRead: railBreakdown?.cacheRead ?? null,
-      cacheWrite: railBreakdown?.cacheWrite ?? null,
-      cacheHitPercent: railCacheHitPercent,
-      hasData,
-    };
-  }, [railBreakdown, railCacheHitPercent, railContextLimit, railContextMessage, railOutputLimit, railPercentage, railTotalTokens]);
-
-  // The Extensions surface shows Pi-native `ctx.ui.setWidget` content only.
-  // The reducer replaces the widget map copy-on-write, so selecting the
-  // reference is cheap during streaming; the signature is recomputed only when
-  // it changes, which lets in-place widget updates raise the activity dot.
-  const extensionWidgets = usePiSessionSnapshot(
-    (state) => (currentSessionId ? state.reducer.bySession.get(currentSessionId)?.extensionWidgets : undefined),
-    (a, b) => a === b,
-    currentSessionId ? `session:${currentSessionId}` : 'chrome',
-  );
-  const extensionSignature = React.useMemo(() => {
-    if (!extensionWidgets?.size) return '';
-    return [...extensionWidgets.entries()]
-      .map(([key, widget]) => `${key}:${widget.lines.join('\n')}`)
-      .join(';');
-  }, [extensionWidgets]);
-
-  // Panels: native plugins' (Agents) and the session's extensions', after
-  // the built-ins. Those hidden or over the limit are listed in Extensions,
-  // which then comes onto the rail and carries their attention dot.
-  const railPanels = useRailPanels(currentSessionId, contextRailOrder, contextRailHidden, showingRailPanel(panelState));
-  const overflowAttention = railPanels.overflow.some((panel) => panel.attention === 'error')
-    ? 'error'
-    : railPanels.overflow.some((panel) => panel.attention === 'warning') ? 'warning' : null;
-
-  const hasExtensionContent = extensionSignature !== '' || railPanels.overflow.length > 0;
-  const lastSeenExtSigRef = React.useRef<Record<string, string>>({});
-
-  React.useEffect(() => {
-    if (activeMode === 'extensions' && currentSessionId && extensionSignature) {
-      lastSeenExtSigRef.current[currentSessionId] = extensionSignature;
-    }
-  }, [activeMode, currentSessionId, extensionSignature]);
-
-  const lastSeenSig = currentSessionId ? (lastSeenExtSigRef.current[currentSessionId] ?? '') : '';
-  const showExtActivityDot = Boolean(
-    activeMode !== 'extensions' &&
-    extensionSignature !== '' &&
-    lastSeenSig !== extensionSignature
-  );
-
-  const githubScopeEntry = useGitHubScopeStore((state) => (directoryKey ? state.entriesByDirectory[directoryKey] ?? null : null));
-  const githubScope = React.useMemo(() => {
-    if (!githubScopeEntry) return { isLoading: true, hasResult: false, hasGitHubRepo: false, hasError: false };
-    const repos = githubScopeEntry.scope?.repositories ?? [];
-    return {
-      isLoading: githubScopeEntry.isLoading,
-      hasResult: Boolean(githubScopeEntry.scope || githubScopeEntry.error),
-      hasGitHubRepo: repos.some((entry) => Boolean(entry.host && entry.owner && entry.repo && !entry.disabledReason)),
-      hasError: Boolean(githubScopeEntry.error && !githubScopeEntry.scope),
-    };
-  }, [githubScopeEntry]);
-
-  const surfaces = React.useMemo(() => {
-    return getVisibleContextRailSurfaces({
-      railOrder: contextRailOrder,
-      screenWidth,
-      tabs,
-      githubScope,
-      hasExtensionContent,
-    });
-  }, [contextRailOrder, screenWidth, tabs, githubScope, hasExtensionContent]);
-
-  const panelRailIds = React.useMemo(() => railPanels.rail.map((panel) => panel.railId as string), [railPanels.rail]);
-
-  // Built-ins and panels sort in their own groups; a drag across the divider
-  // does nothing. Ids outside the dragged group keep their place, so an
-  // absent panel's spot survives.
-  const handleDragEnd = React.useCallback((event: DragEndEvent) => {
-    const { active, over } = event;
-    if (!over || active.id === over.id) {
-      return;
-    }
-    const activeId = String(active.id);
-    const overId = String(over.id);
-    const railOrder = useUIStore.getState().contextRailOrder;
-    const panelDrag = isRailPanelId(activeId);
-    if (panelDrag !== isRailPanelId(overId)) return;
-    const groupIds = panelDrag
-      ? panelRailIds
-      : sortContextSurfaces(railOrder).map((surface) => surface.id as string);
-    const next = reorderRailGroup(railOrder, groupIds, activeId, overId);
+  // Built-ins and panels each sort among themselves. Ids that are not on the
+  // rail now keep their place, so a panel comes back where it was.
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    const [from, to] = [String(active.id), String(over?.id ?? '')];
+    if (!to || isRailPanelId(from) !== isRailPanelId(to)) return;
+    const order = useUIStore.getState().contextRailOrder;
+    const group: string[] = (isRailPanelId(from) ? rail.map((panel) => panel.railId) : sortContextSurfaces(order).map((surface) => surface.id));
+    const next = reorderRailGroup(order, group, from, to);
     if (next) setContextRailOrder(next);
-  }, [panelRailIds, setContextRailOrder]);
+  };
 
-  // A panel this session does not run is on the rail only for its open tab:
-  // Close removes it. Hiding it would close the tab too and leave no row in
-  // the Extensions panel to bring it back from.
-  const panelMenu = (panel: RailPanelEntry) => (panel.absent ? (
-    <ContextMenuItem onClick={() => closeContextRailPanel(directoryKey, panel.railId)}>
-      <Icon name="close" className="mr-2 h-3.5 w-3.5" />
-      <span>{"Close"}</span>
-    </ContextMenuItem>
-  ) : (
-    <ContextMenuItem onClick={() => setContextRailPanelHidden(panel.railId, true)}>
-      <Icon name="eye-off" className="mr-2 h-3.5 w-3.5" />
-      <span>{"Hide from rail"}</span>
-    </ContextMenuItem>
-  ));
+  if (!directory) return null;
 
-  if (!directoryKey) {
-    return null;
-  }
+  const buttons = items.map((item, index) => {
+    const number = showNumbers ? index + 1 : null;
+    if (item.kind === 'panel') {
+      const { panel } = item;
+      return (
+        <RailButton
+          key={panel.railId}
+          id={panel.railId}
+          icon={panel.icon}
+          label={panel.label}
+          description={panel.description}
+          active={activeTab?.mode === 'extension-panel' && activeTab.targetPath === panel.railId}
+          number={number}
+          dot={panel.attention}
+          count={panel.count}
+          onSelect={() => openContextRailPanel(directory, panel.railId, panel.label)}
+          // One this session does not run is here only for its open tab, so it
+          // is closed: hidden, it would leave no row to bring it back from.
+          menu={panel.absent ? (
+            <ContextMenuItem onClick={() => closeContextRailPanel(directory, panel.railId)}>
+              <Icon name="close" className="mr-2 h-3.5 w-3.5" />
+              Close
+            </ContextMenuItem>
+          ) : (
+            <ContextMenuItem onClick={() => setContextRailPanelHidden(panel.railId, true)}>
+              <Icon name="eye-off" className="mr-2 h-3.5 w-3.5" />
+              Hide from rail
+            </ContextMenuItem>
+          )}
+        />
+      );
+    }
+    const surface = item.id === 'git' ? { ...item.surface, ...getGitRailPresentation(isGitRepo) } : item.surface;
+    return (
+      <RailButton
+        key={surface.id}
+        id={surface.id}
+        icon={surface.icon}
+        label={surface.label}
+        description={surface.description}
+        active={activeTab?.mode === surface.mode}
+        number={number}
+        onSelect={() => openContextSurface(directory, surface.mode)}
+        {...(surface.id === 'git' && isGitRepo ? { count: changedFiles, countLabel: `${changedFiles} changed ${changedFiles === 1 ? 'file' : 'files'}` } : {})}
+        {...(surface.id === 'extensions' ? { dot: overflowDot ?? (widgets.unseen ? 'info' : null) } : {})}
+        // An empty ring looks stalled, so the plain icon stays until there are numbers.
+        {...(surface.id === 'context' && usage && percentage !== null ? {
+          gauge: <ContextGauge percentage={percentage} />,
+          tooltip: <ContextUsageDetails usage={{ ...usage, percentage }} className="w-48 py-1" />,
+        } : {})}
+      />
+    );
+  });
+  const surfaceCount = items.length - rail.length;
 
   return (
-    <nav
-      aria-label={"Panel surfaces"}
-      className="flex h-full w-11 flex-shrink-0 flex-col items-center gap-1 bg-background py-2"
-    >
+    <nav aria-label="Panel surfaces" className="flex h-full w-11 flex-shrink-0 flex-col items-center gap-1 bg-background py-2">
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-        <SortableContext items={surfaces.map((surface) => surface.id)} strategy={verticalListSortingStrategy}>
-          {surfaces.map((surface, index) => {
-            const gitPresentation = surface.id === 'git' ? getGitRailPresentation(isGitRepo) : null;
-            const railSurface = gitPresentation ? { ...surface, ...gitPresentation } : surface;
-            const label = railSurface.label;
-            const gitChangedCount = surface.id === 'git' && isGitRepo === true ? changedFilesCount : 0;
-            const badgeCount = gitChangedCount > 0 ? gitChangedCount : null;
-            const isContextSurface = surface.id === 'context';
-            const isExtensions = surface.id === 'extensions';
-            const showActivityDot = isExtensions ? showExtActivityDot || overflowAttention !== null : false;
-            return (
-              <ContextPanelRailItem
-                key={surface.id}
-                itemId={surface.id}
-                icon={railSurface.icon}
-                isContext={isContextSurface}
-                isActive={activeMode === surface.mode}
-                showActivityDot={showActivityDot}
-                dotTone={isExtensions && overflowAttention ? overflowAttention : 'info'}
-                label={label}
-                description={railSurface.description}
-                badgeCount={badgeCount}
-                badgeAriaLabel={badgeCount !== null
-                  ? (badgeCount === 1 ? `${label}, ${badgeCount} changed file` : `${label}, ${badgeCount} changed files`)
-                  : null}
-                badgeDescription={badgeCount !== null
-                  ? (badgeCount === 1 ? `${badgeCount} changed file` : `${badgeCount} changed files`)
-                  : null}
-                chartPercentage={isContextSurface ? railChartPercentage : undefined}
-                chartDetails={isContextSurface ? railChartDetails : undefined}
-                orderNumber={index + 1}
-                showOrderNumber={revealNumbers}
-                onSelect={() => openContextSurface(directoryKey, surface.mode)}
-              />
-            );
-          })}
+        <SortableContext items={items.slice(0, surfaceCount).map((item) => item.id)} strategy={verticalListSortingStrategy}>
+          {buttons.slice(0, surfaceCount)}
         </SortableContext>
-        {railPanels.rail.length > 0 ? (
-          <>
-            <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" />
-            <SortableContext items={panelRailIds} strategy={verticalListSortingStrategy}>
-              {railPanels.rail.map((panel, index) => {
-                const count = panel.count ?? null;
-                return (
-                  <ContextPanelRailItem
-                    key={panel.railId}
-                    itemId={panel.railId}
-                    icon={panel.icon}
-                    isActive={activePanelRailId === panel.railId}
-                    showActivityDot={Boolean(panel.attention)}
-                    dotTone={panel.attention ?? 'info'}
-                    label={panel.label}
-                    description={panel.description}
-                    // An attention dot outranks the count, so a warning is never hidden.
-                    badgeCount={panel.attention ? null : count}
-                    badgeAriaLabel={count ? `${panel.label}, ${count}` : null}
-                    orderNumber={surfaces.length + index + 1}
-                    showOrderNumber={revealNumbers}
-                    onSelect={() => openContextRailPanel(directoryKey, panel.railId, panel.label)}
-                    menu={panelMenu(panel)}
-                  />
-                );
-              })}
-            </SortableContext>
-          </>
-        ) : null}
+        {rail.length > 0 ? <div aria-hidden="true" className="my-1 h-px w-5 shrink-0 bg-border/70" /> : null}
+        <SortableContext items={rail.map((panel) => panel.railId)} strategy={verticalListSortingStrategy}>
+          {buttons.slice(surfaceCount)}
+        </SortableContext>
       </DndContext>
     </nav>
   );

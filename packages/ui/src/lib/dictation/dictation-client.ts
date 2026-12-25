@@ -1,6 +1,5 @@
 import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from '@/lib/runtime-auth';
-import { openRuntimeWebSocket } from '@/lib/relay/runtime-socket';
-import type { RelayTunnelWebSocket } from '@/lib/relay/tunnel-client';
+import { openRuntimeWebSocket, type RuntimeWebSocket } from '@/lib/runtime-socket';
 import { getRuntimeUrlResolver } from '@/lib/runtime-url';
 
 const SOCKET_OPEN = 1;
@@ -21,10 +20,11 @@ const id = (): string => typeof crypto.randomUUID === 'function'
 
 export class DictationClient {
   private readonly recordingId = id();
-  private socket: RelayTunnelWebSocket | null = null;
+  private socket: RuntimeWebSocket | null = null;
   private socketStarted = false;
   private chunks: Uint8Array[] = [];
   private audioBytes = 0;
+  private full = false;
   private finishing = false;
   private cancelled = false;
   private failures = 0;
@@ -38,14 +38,17 @@ export class DictationClient {
     private readonly providerConfigId: string,
     private readonly onState: (state: ConnectionState) => void,
     private readonly onError: (error: Error) => void,
+    /** The recording is as long as the server takes. What it holds can still be finished. */
+    private readonly onFull: () => void,
   ) {}
 
   begin(): void { void this.connect(); }
 
   append(chunk: Uint8Array): void {
-    if (this.cancelled || this.finishing || !chunk.byteLength) return;
+    if (this.cancelled || this.finishing || this.full || !chunk.byteLength) return;
     if (this.audioBytes + chunk.byteLength > MAX_AUDIO_BYTES) {
-      this.fail(new Error('Recording reached the five minute limit'));
+      this.full = true;
+      this.onFull();
       return;
     }
     const retained = chunk.slice();
@@ -90,7 +93,6 @@ export class DictationClient {
       const urlAuthToken = await refreshRuntimeUrlAuthToken();
       if (this.cancelled || generation !== this.generation) return;
       const socket = openRuntimeWebSocket(getRuntimeUrlResolver().websocket('/api/stt/ws', undefined, urlAuthToken));
-      socket.binaryType = 'arraybuffer';
       this.socket = socket;
       let opened = false;
       socket.onopen = () => {

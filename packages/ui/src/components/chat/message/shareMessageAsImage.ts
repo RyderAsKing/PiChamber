@@ -1,102 +1,37 @@
 import { toast } from '@/components/ui';
 import { saveOrShareFile } from '@/lib/nativeFileSave';
 
-export async function shareMessageAsImage(
-  messageId: string,
-  requestedSourceElement?: HTMLElement | null,
-): Promise<void> {
-  const sourceElement = requestedSourceElement;
-  if (!sourceElement) return;
+const PADDING_PX = 24;
 
-  let wrapper: HTMLDivElement | null = null;
+export async function shareMessageAsImage(messageId: string, source: HTMLElement | null | undefined): Promise<void> {
+  if (!source) return;
+
+  const wrapper = document.createElement('div');
   try {
     const { toPng } = await import('html-to-image');
-    const originalElement = sourceElement;
-    const computedStyle = window.getComputedStyle(originalElement);
-    const rootStyle = window.getComputedStyle(document.documentElement);
-    const resolvedBackgroundColor =
-      rootStyle.getPropertyValue('--surface-background').trim() ||
-      computedStyle.backgroundColor ||
-      window.getComputedStyle(document.body).backgroundColor;
-    const paddingSize = 24;
-
-    wrapper = document.createElement('div');
+    const sourceStyle = window.getComputedStyle(source);
+    const backgroundColor = window.getComputedStyle(document.documentElement).getPropertyValue('--surface-background').trim()
+      || sourceStyle.backgroundColor;
     wrapper.setAttribute('data-message-image-export', 'true');
-    wrapper.style.cssText = `
-      padding: ${paddingSize}px;
-      background-color: ${resolvedBackgroundColor};
-      display: inline-block;
-    `;
+    wrapper.style.cssText = `padding: ${PADDING_PX}px; background-color: ${backgroundColor}; display: inline-block;`;
 
-    const clone = originalElement.cloneNode(true) as HTMLElement;
-    clone.style.cssText = `
-      ${computedStyle.cssText}
-      transform: none;
-      contain: none;
-    `;
-
-    const actionRows = clone.querySelectorAll<HTMLElement>('[data-message-actions="true"]');
-    actionRows.forEach((row) => {
-      row.style.display = 'none';
-    });
-    const actionGroups = clone.querySelectorAll<HTMLElement>('[data-message-action-group="true"]');
-    actionGroups.forEach((group) => {
-      group.style.display = 'none';
-    });
-
-    const timestampElements = clone.querySelectorAll<HTMLElement>('[aria-label^="Message time:"]');
-    const footerRowsAdjusted = new Set<HTMLElement>();
-    timestampElements.forEach((element) => {
-      const label = element.getAttribute('aria-label');
-      const timestamp = label?.replace('Message time:', '').trim();
-      if (!timestamp || element.textContent?.includes(timestamp)) {
-        return;
-      }
-
-      const timestampText = document.createElement('span');
-      timestampText.style.marginLeft = '4px';
-      timestampText.textContent = timestamp;
-      element.appendChild(timestampText);
-
-      const metaGroup = element.parentElement;
-      const footerRow = metaGroup?.parentElement as HTMLElement | null;
-      if (!footerRow || footerRowsAdjusted.has(footerRow)) {
-        return;
-      }
-
-      footerRow.style.justifyContent = 'flex-start';
-      footerRowsAdjusted.add(footerRow);
-    });
-
+    const clone = source.cloneNode(true) as HTMLElement;
+    clone.style.cssText = `${sourceStyle.cssText} transform: none; contain: none;`;
     wrapper.appendChild(clone);
     document.body.appendChild(wrapper);
 
-    const dataUrl = await toPng(wrapper, {
-      quality: 1,
-      pixelRatio: 2,
-      backgroundColor: resolvedBackgroundColor,
-    });
-
-    const fileName = `message-${messageId}.png`;
-
     const result = await saveOrShareFile({
-      filename: fileName,
+      filename: `message-${messageId}.png`,
       mimeType: 'image/png',
-      data: dataUrl,
+      data: await toPng(wrapper, { quality: 1, pixelRatio: 2, backgroundColor }),
       intent: 'share',
     });
-
-    if (result === 'downloaded') {
-      toast.success('Image saved');
-    } else if (result === 'shared') {
-      toast.success('Image shared');
-    }
+    if (result === 'downloaded') toast.success('Image saved');
+    else if (result === 'shared') toast.success('Image shared');
   } catch (error) {
     console.error('Failed to generate image:', error);
     toast.error('Failed to generate image');
   } finally {
-    if (wrapper && wrapper.parentNode) {
-      wrapper.parentNode.removeChild(wrapper);
-    }
+    wrapper.remove();
   }
 }

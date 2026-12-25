@@ -66,7 +66,6 @@ export function captureViewportLayout() {
       standalone: window.matchMedia('(display-mode: standalone)').matches,
       capacitor: root.classList.contains('oc-capacitor-app'),
       browserKeyboardOpen: root.classList.contains('oc-browser-keyboard-open'),
-      browserFullscreen: root.classList.contains('oc-browser-kb-fullscreen'),
     },
     root: readRect(root),
     body: readRect(document.body),

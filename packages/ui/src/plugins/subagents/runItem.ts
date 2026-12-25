@@ -15,12 +15,11 @@ const RUN_STATUS: Record<SubagentStatus, NonNullable<ExtensionItem['status']>> =
   aborted: { label: 'Stopped', tone: 'neutral', state: 'stopped' },
 };
 
-const providerOf = (model?: string) => splitRunModel(model)?.providerId ?? '';
-
 /** The run as an item: the tool it is on while working, its usage once done. */
 export const runItem = (run: SubagentRun, id: string, meta?: string): ExtensionItem => {
-  const provider = providerOf(run.model);
-  const last = run.activity[run.activity.length - 1];
+  const provider = splitRunModel(run.model)?.providerId;
+  const last = run.activity.at(-1);
+  const shownMeta = meta ?? (run.status === 'done' ? formatRunUsage(run.usage) : '');
   return {
     id,
     title: run.agent,
@@ -29,6 +28,6 @@ export const runItem = (run: SubagentRun, id: string, meta?: string): ExtensionI
     ...(provider ? { icon: { provider } } : {}),
     status: RUN_STATUS[run.status],
     ...(run.status === 'running' && last?.kind === 'tool' ? { step: last.text } : {}),
-    ...(meta ? { meta } : run.status === 'done' && formatRunUsage(run.usage) ? { meta: formatRunUsage(run.usage) } : {}),
+    ...(shownMeta ? { meta: shownMeta } : {}),
   };
 };

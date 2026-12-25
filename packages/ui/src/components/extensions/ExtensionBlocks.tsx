@@ -4,7 +4,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { Icon } from '@/components/icon/Icon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import type { ExtensionBlock, ExtensionItem } from '@/lib/pi/extension-blocks';
-import type { ExtensionUiComponentBody, ExtensionUiStep } from '@/lib/pi/extension-ui';
+import type { ExtensionUiComponent, ExtensionUiStep } from '@/lib/pi/extension-ui';
 import { cn } from '@/lib/utils';
 import { ExtensionActionRow } from './ExtensionActionButton';
 import { ExtensionItems } from './ExtensionItems';
@@ -66,10 +66,10 @@ const ExtensionSteps: React.FC<{ steps: readonly ExtensionUiStep[] }> = ({ steps
 );
 
 /** The card components: what `pichamber.card` draws, and the same blocks in panels and tool views. */
-export const ExtensionComponentBody: React.FC<{ component: ExtensionUiComponentBody; messageId: string }> = ({ component, messageId }) => {
+export const ExtensionComponentBody: React.FC<{ component: ExtensionUiComponent; messageId: string }> = ({ component, messageId }) => {
     switch (component.component) {
         case 'markdown':
-            return <MarkdownRenderer messageId={messageId} content={component.body} className="text-sm" />;
+            return <MarkdownRenderer cacheKey={messageId} content={component.body} className="text-sm" />;
         case 'kv':
             return (
                 <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 gap-y-1.5 text-sm">

@@ -1,14 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  chmod,
-  mkdir,
-  readFile,
-  readlink,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 
 import { writeFileAtomic } from "../fs/atomic-write.js";
@@ -189,13 +180,12 @@ const assertUniqueInBucket = (snippets, candidate, ignoreId) => {
 
 export const createPiSnippetsStore = ({
   file = join(resolvePiChamberDataDir(), "pi", "snippets.json"),
-  fs = { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile },
 } = {}) => {
   let mutation = Promise.resolve();
 
   const readRaw = async () => {
     try {
-      const raw = await fs.readFile(file, "utf8");
+      const raw = await readFile(file, "utf8");
       if (Buffer.byteLength(raw) > MAX_FILE_BYTES) throw invalid();
       return validateSnapshot(JSON.parse(raw));
     } catch (error) {
@@ -211,9 +201,7 @@ export const createPiSnippetsStore = ({
 
   const writeRaw = async (snapshot) => {
     const validated = validateSnapshot(snapshot);
-    await writeFileAtomic(file, `${JSON.stringify(validated, null, 2)}\n`, {
-      fs,
-    });
+    await writeFileAtomic(file, `${JSON.stringify(validated, null, 2)}\n`);
     return validated;
   };
 

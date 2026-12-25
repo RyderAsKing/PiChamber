@@ -5,7 +5,7 @@ import { useExtensionTextClass } from '@/components/chat/extension/custom/extens
 import { Icon } from '@/components/icon/Icon';
 import { Button } from '@/components/ui/button';
 import { stripAnsi } from '@/lib/pi/ansi';
-import { renderRestatesText, tidyMessageRender } from '@/lib/pi/extension-ui';
+import { renderRestatesText, tidyMessageRender } from '@/lib/pi/message-render';
 import { hasColumns, isTerminalReport } from '@/lib/pi/terminal-report';
 import type { PiExtensionMessageRender } from '@/lib/pi/types';
 import { cn } from '@/lib/utils';
@@ -116,7 +116,7 @@ export const ExtensionNoteRow: React.FC<ExtensionNoteRowProps> = ({
                         name="arrow-right-s"
                         aria-hidden="true"
                         className={cn(
-                            'size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] duration-150 group-hover/extension-note:opacity-100 group-focus-visible/extension-note:opacity-100',
+                            'size-3.5 shrink-0 text-muted-foreground opacity-0 transition-[opacity,rotate] duration-150 group-hover/extension-note:opacity-100 group-focus-visible/extension-note:opacity-100',
                             isDetailsOpen && 'rotate-90 opacity-100',
                         )}
                     />
@@ -185,7 +185,7 @@ export const ExtensionNoteRow: React.FC<ExtensionNoteRowProps> = ({
                     <span aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 top-0 w-px bg-[var(--tools-border)]" />
                     {hasText && (
                         <div className="w-full min-w-0 break-words pb-1 pt-1">
-                            <MarkdownRenderer messageId={messageId} content={text} variant="assistant" />
+                            <MarkdownRenderer cacheKey={messageId} content={text} />
                         </div>
                     )}
                     {hasPayload && (
@@ -201,7 +201,7 @@ export const ExtensionNoteRow: React.FC<ExtensionNoteRowProps> = ({
                 <TerminalReport text={text} />
             ) : (
                 <FoldedBody lineCount={text.split('\n').filter((line) => line.trim()).length} className="w-full min-w-0 break-words pb-1 pt-1">
-                    <MarkdownRenderer messageId={messageId} content={text} variant="assistant" />
+                    <MarkdownRenderer cacheKey={messageId} content={text} />
                 </FoldedBody>
             ))}
         </div>

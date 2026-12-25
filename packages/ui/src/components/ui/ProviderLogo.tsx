@@ -6,21 +6,14 @@ interface ProviderLogoProps {
     providerId: string;
     alt?: string;
     className?: string;
-    onError?: () => void;
 }
 
 export const ProviderLogo: React.FC<ProviderLogoProps> = ({
     providerId,
     alt,
     className,
-    onError: externalOnError
 }) => {
-    const { src, onError: handleInternalError, hasLogo } = useProviderLogo(providerId);
-
-    const handleError = React.useCallback(() => {
-        handleInternalError();
-        externalOnError?.();
-    }, [handleInternalError, externalOnError]);
+    const { src, onError, hasLogo } = useProviderLogo(providerId);
 
     if (!hasLogo || !src) {
         return null;
@@ -35,7 +28,7 @@ export const ProviderLogo: React.FC<ProviderLogoProps> = ({
             decoding="async"
             fetchPriority="high"
             draggable={false}
-            onError={handleError}
+            onError={onError}
         />
     );
 };

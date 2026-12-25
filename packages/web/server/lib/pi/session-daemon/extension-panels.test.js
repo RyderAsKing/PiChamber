@@ -1,8 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createComposerControls, parseComposerControl } from './extension-controls.js';
 import {
-  MAX_PANELS_PER_SESSION,
-  PANEL_CALL_BURST,
   createExtensionPanels,
   normalizeExtensionPanel,
   normalizeExtensionPanelEvent,
@@ -10,352 +9,367 @@ import {
 } from './extension-panels.js';
 
 const BODY = { blocks: [{ component: 'markdown', props: { body: 'Two agents working.' } }] };
+const TOO_BIG = { blocks: Array.from({ length: 100 }, () => ({ component: 'code', props: { code: 'x'.repeat(3_000) } })) };
+const OK = { ok: true };
 
-// A clock and timers the test moves by hand.
-const createFakeTimers = () => {
-  let time = 0;
-  let nextId = 1;
-  const timers = new Map();
-  return {
-    now: () => time,
-    setTimer: (callback, ms) => {
-      const id = nextId;
-      nextId += 1;
-      timers.set(id, { at: time + ms, callback });
-      return id;
-    },
-    clearTimer: (id) => { timers.delete(id); },
-    advance(ms) {
-      const until = time + ms;
-      for (;;) {
-        const due = [...timers.entries()].filter(([, timer]) => timer.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
-        if (!due) break;
-        timers.delete(due[0]);
-        time = due[1].at;
-        due[1].callback();
-      }
-      time = until;
-    },
-    pending: () => timers.size,
+describe('one panel call', () => {
+  it.each([
+    ['cleans its text', { id: 'crew', title: ` Crew\nboard ${'x'.repeat(50)}`, icon: 'robot-2', badge: ` ${'b'.repeat(30)} `, count: 2, attention: 'warning', body: BODY, extra: 1 },
+      { patch: { id: 'crew', title: `Crew board ${'x'.repeat(29)}`, icon: 'robot-2', badge: 'b'.repeat(24), count: 2, attention: 'warning', body: BODY } }],
+    ['keeps a zero count', { id: 'crew', count: 0 }, { patch: { id: 'crew', count: 0 } }],
+    ['clears with null', { id: 'crew', attention: null, badge: null }, { patch: { id: 'crew', attention: null, badge: null } }],
+    ['removes, whatever else it says', { id: 'crew', remove: true, title: 'ignored' }, { remove: true, id: 'crew' }],
+    ['carries a page with data', { id: 'crew', body: { html: '<p>Hi</p>', data: { n: 1, skip: undefined } } },
+      { patch: { id: 'crew', body: { html: '<p>Hi</p>', data: { n: 1 } } } }],
+    ['carries data alone', { id: 'crew', body: { data: [1, 2] } }, { patch: { id: 'crew', body: { data: [1, 2] } } }],
+  ])('%s', (_name, call, parsed) => {
+    expect(parseExtensionPanelPatch(call)).toEqual(parsed);
+  });
+
+  it.each([
+    [null, /object/],
+    [{ id: 'Crew' }, /`id`/],
+    [{ id: 'x'.repeat(41) }, /`id`/],
+    [{ id: 'crew', title: ' ' }, /`title`/],
+    [{ id: 'crew', icon: '../x' }, /`icon`/],
+    [{ id: 'crew', badge: 3 }, /`badge`/],
+    [{ id: 'crew', count: 1000 }, /`count`/],
+    [{ id: 'crew', count: 1.5 }, /`count`/],
+    [{ id: 'crew', attention: 'info' }, /`attention`/],
+    [{ id: 'crew', body: [] }, /`body`/],
+    [{ id: 'crew', body: { html: '' } }, /`body.html`/],
+    [{ id: 'crew', body: { html: 3 } }, /`body.html`/],
+    [{ id: 'crew', body: { html: '<p>', blocks: [] } }, /not both/],
+    [{ id: 'crew', body: { html: '<p>', data: { n: 1n } } }, /JSON/],
+    [{ id: 'crew', body: { blocks: [{ component: 'chart' }] } }, /component/],
+  ])('names what is wrong (%#)', (call, reason) => {
+    expect(parseExtensionPanelPatch(call).error).toMatch(reason);
+  });
+});
+
+// The server's route checks every panel a daemon sends with these.
+describe('a panel on its way to a client', () => {
+  const page = { id: 'board', title: 'Board', body: { html: '<p>' } };
+  const header = { id: 'board', title: 'Board' };
+  const withData = (data) => ({ ...header, body: { data } });
+
+  it.each([
+    [{ ...page, extra: 1 }, page],
+    [{ id: 'board', count: 1 }, null],
+    [{ id: 'board', remove: true }, null],
+    [withData(1), null],
+    [{ ...header, body: TOO_BIG }, null],
+  ])('is whole, clean and small enough (%#)', (sent, passed) => {
+    expect(normalizeExtensionPanel(sent)).toEqual(passed);
+  });
+
+  it.each([
+    [{ panel: page }, { panel: page }],
+    [{ id: 'board', removed: true }, { id: 'board', removed: true }],
+    [{ id: 'Bad', removed: true }, null],
+    [{ panel: header, keepBody: true }, { panel: header, keepBody: true }],
+    [{ panel: page, keepBody: true }, { panel: page }],
+    [{ panel: withData({ n: 2 }), keepHtml: true }, { panel: withData({ n: 2 }), keepHtml: true }],
+    [{ panel: page, keepHtml: true }, null],
+    [{ panel: withData('x'.repeat(300_000)), keepHtml: true }, null],
+    [{ panel: 'board' }, null],
+  ])('is an event of a known shape (%#)', (sent, passed) => {
+    expect(normalizeExtensionPanelEvent(sent)).toEqual(passed);
+  });
+});
+
+describe('a session\'s panels', () => {
+  let events;
+  let panels;
+  const set = (panel, sessionId = 's1') => panels.set(sessionId, panel);
+  const published = () => events.splice(0);
+  const settle = (ms = 100) => {
+    vi.advanceTimersByTime(ms);
+    return published();
   };
-};
+  /** Use up the 60 calls a session may make at once. */
+  const spendBurst = (panel) => {
+    for (let index = 0; index < 60; index += 1) set(panel);
+  };
+  const fill = () => {
+    for (let index = 0; index < 8; index += 1) expect(set({ id: `p${index}`, title: `P${index}` })).toEqual(OK);
+  };
 
-const setup = () => {
-  const timers = createFakeTimers();
-  const events = [];
-  const panels = createExtensionPanels({
-    publish: (sessionId, payload) => events.push({ sessionId, ...payload }),
-    now: timers.now,
-    setTimer: timers.setTimer,
-    clearTimer: timers.clearTimer,
+  beforeEach(() => {
+    vi.useFakeTimers();
+    events = [];
+    panels = createExtensionPanels({ publish: (sessionId, payload) => events.push({ sessionId, ...payload }) });
   });
-  return { timers, events, panels };
-};
+  afterEach(() => vi.useRealTimers());
 
-describe('parseExtensionPanelPatch', () => {
-  it('cleans the fields given and leaves the rest out', () => {
-    expect(parseExtensionPanelPatch({ id: 'crew', title: ` Crew\nboard ${'x'.repeat(50)}`, icon: 'robot-2', badge: ` ${'b'.repeat(30)} `, count: 2, attention: 'warning', body: BODY, extra: 1 }))
-      .toEqual({ patch: { id: 'crew', title: `Crew board ${'x'.repeat(29)}`, icon: 'robot-2', badge: 'b'.repeat(24), count: 2, attention: 'warning', body: BODY } });
-    expect(parseExtensionPanelPatch({ id: 'crew', count: 0 })).toEqual({ patch: { id: 'crew', count: 0 } });
-    expect(parseExtensionPanelPatch({ id: 'crew', attention: null, badge: null })).toEqual({ patch: { id: 'crew', attention: null, badge: null } });
-    expect(parseExtensionPanelPatch({ id: 'crew', remove: true, title: 'ignored' })).toEqual({ remove: true, id: 'crew' });
-  });
-
-  it('names what is wrong', () => {
-    for (const [bad, reason] of [
-      [null, /object/],
-      [{ id: 'Crew' }, /`id`/],
-      [{ id: 'x'.repeat(41) }, /`id`/],
-      [{ id: 'crew', title: ' ' }, /`title`/],
-      [{ id: 'crew', icon: '../x' }, /`icon`/],
-      [{ id: 'crew', badge: 3 }, /`badge`/],
-      [{ id: 'crew', count: 1000 }, /`count`/],
-      [{ id: 'crew', count: 1.5 }, /`count`/],
-      [{ id: 'crew', attention: 'info' }, /`attention`/],
-      [{ id: 'crew', body: [] }, /`body`/],
-      [{ id: 'crew', body: { html: '' } }, /`body.html`/],
-      [{ id: 'crew', body: { html: 3 } }, /`body.html`/],
-      [{ id: 'crew', body: { html: '<p>', blocks: [] } }, /not both/],
-      [{ id: 'crew', body: { html: '<p>', data: { n: 1n } } }, /JSON/],
-      [{ id: 'crew', body: { blocks: [{ component: 'chart' }] } }, /component/],
-    ]) {
-      expect(parseExtensionPanelPatch(bad).error).toMatch(reason);
-    }
-  });
-});
-
-describe('HTML bodies', () => {
-  it('takes { html, data? }, and data alone as an update', () => {
-    expect(parseExtensionPanelPatch({ id: 'board', title: 'Board', body: { html: '<p>Hi</p>', data: { n: 1, skip: undefined } } }))
-      .toEqual({ patch: { id: 'board', title: 'Board', body: { html: '<p>Hi</p>', data: { n: 1 } } } });
-    expect(parseExtensionPanelPatch({ id: 'board', body: { data: [1, 2] } })).toEqual({ patch: { id: 'board', body: { data: [1, 2] } } });
-    // A whole panel needs its page.
-    expect(normalizeExtensionPanel({ id: 'board', title: 'Board', body: { html: '<p>' } })).toEqual({ id: 'board', title: 'Board', body: { html: '<p>' } });
-    expect(normalizeExtensionPanel({ id: 'board', title: 'Board', body: { data: 1 } })).toBeNull();
+  it('merge field by field, and publish the latest state once per 100 ms', () => {
+    expect(set({ id: 'crew', title: 'Crew', badge: '2 working', count: 2, body: BODY })).toEqual(OK);
+    expect(set({ id: 'crew', count: 1, attention: 'error' })).toEqual(OK);
+    const crew = { id: 'crew', title: 'Crew', badge: '2 working', count: 1, attention: 'error', body: BODY };
+    expect(panels.snapshot('s1')).toEqual([crew]);
+    expect(settle(99)).toEqual([]);
+    expect(settle(1)).toEqual([{ sessionId: 's1', panel: crew }]);
+    set({ id: 'crew', attention: null, body: null });
+    expect(settle()).toEqual([{ sessionId: 's1', panel: { id: 'crew', title: 'Crew', badge: '2 working', count: 1 } }]);
+    // The same state again is no news.
+    set({ id: 'crew', count: 1 });
+    expect(settle()).toEqual([]);
   });
 
-  it('keeps the page for a data-only update, and sends the data alone while the page is unchanged', () => {
-    const { timers, events, panels } = setup();
-    expect(panels.set('s1', { id: 'board', title: 'Board', body: { data: 1 } }).error).toMatch(/no `body.html`/);
-    panels.set('s1', { id: 'board', title: 'Board', body: { html: '<p>Page</p>', data: { n: 1 } } });
-    timers.advance(100);
-    panels.set('s1', { id: 'board', body: { data: { n: 2 } } });
-    timers.advance(100);
-    panels.set('s1', { id: 'board', count: 3 });
-    timers.advance(100);
-    panels.set('s1', { id: 'board', body: { html: '<p>New</p>' } });
-    timers.advance(100);
-    expect(events).toEqual([
-      { sessionId: 's1', panel: { id: 'board', title: 'Board', body: { html: '<p>Page</p>', data: { n: 1 } } } },
-      { sessionId: 's1', panel: { id: 'board', title: 'Board', body: { data: { n: 2 } } }, keepHtml: true },
-      { sessionId: 's1', panel: { id: 'board', title: 'Board', count: 3 }, keepBody: true },
-      { sessionId: 's1', panel: { id: 'board', title: 'Board', count: 3, body: { html: '<p>New</p>' } } },
-    ]);
-    // Snapshots are always whole.
-    expect(panels.snapshot('s1')[0].body).toEqual({ html: '<p>New</p>' });
+  it('send only what changed of a body, while snapshots stay whole', () => {
+    const board = { id: 'board', title: 'Board' };
+    expect(set({ ...board, body: { data: 1 } }).error).toMatch(/no `body.html`/);
+    const page = { ...board, body: { html: '<p>Page</p>', data: { n: 1 } } };
+    set(page);
+    expect(settle()).toEqual([{ sessionId: 's1', panel: page }]);
+    set({ id: 'board', body: { data: { n: 2 } } });
+    expect(settle()).toEqual([{ sessionId: 's1', panel: { ...board, body: { data: { n: 2 } } }, keepHtml: true }]);
+    set({ id: 'board', count: 3 });
+    expect(settle()).toEqual([{ sessionId: 's1', panel: { ...board, count: 3 }, keepBody: true }]);
+    expect(panels.snapshot('s1')).toEqual([{ ...board, count: 3, body: { html: '<p>Page</p>', data: { n: 2 } } }]);
+    set({ id: 'board', body: BODY });
+    expect(settle()).toEqual([{ sessionId: 's1', panel: { ...board, count: 3, body: BODY } }]);
   });
 
-  it('a data-only update held behind a page keeps that page', () => {
-    const { timers, panels } = setup();
-    for (let index = 0; index < PANEL_CALL_BURST; index += 1) panels.set('s1', { id: 'other', title: 'Other', count: index });
-    panels.set('s1', { id: 'board', title: 'Board', body: { html: '<p>Page</p>', data: 1 } });
-    panels.set('s1', { id: 'board', body: { data: 2 } });
-    timers.advance(100);
-    expect(panels.snapshot('s1').find((panel) => panel.id === 'board').body).toEqual({ html: '<p>Page</p>', data: 2 });
-  });
-});
-
-describe('normalizeExtensionPanelEvent', () => {
-  it('checks each event shape', () => {
-    const panel = { id: 'board', title: 'Board', body: { html: '<p>' } };
-    expect(normalizeExtensionPanelEvent({ panel })).toEqual({ panel });
-    expect(normalizeExtensionPanelEvent({ id: 'board', removed: true })).toEqual({ id: 'board', removed: true });
-    expect(normalizeExtensionPanelEvent({ id: 'Bad', removed: true })).toBeNull();
-    expect(normalizeExtensionPanelEvent({ panel: { id: 'board', title: 'Board' }, keepBody: true })).toEqual({ panel: { id: 'board', title: 'Board' }, keepBody: true });
-    expect(normalizeExtensionPanelEvent({ panel, keepBody: true })).toEqual({ panel });
-    expect(normalizeExtensionPanelEvent({ panel: { id: 'board', title: 'Board', body: { data: { n: 2 } } }, keepHtml: true }))
-      .toEqual({ panel: { id: 'board', title: 'Board', body: { data: { n: 2 } } }, keepHtml: true });
-    // keepHtml carries data only.
-    expect(normalizeExtensionPanelEvent({ panel, keepHtml: true })).toBeNull();
-    expect(normalizeExtensionPanelEvent({ panel: { id: 'board', title: 'Board', body: { data: 'x'.repeat(300_000) } }, keepHtml: true })).toBeNull();
-  });
-});
-
-describe('normalizeExtensionPanel', () => {
-  it('takes a whole panel and refuses one without a title or over 256 KB', () => {
-    expect(normalizeExtensionPanel({ id: 'crew', title: 'Crew', count: 1, extra: 1 })).toEqual({ id: 'crew', title: 'Crew', count: 1 });
-    expect(normalizeExtensionPanel({ id: 'crew', count: 1 })).toBeNull();
-    expect(normalizeExtensionPanel({ id: 'crew', remove: true })).toBeNull();
-    const big = { blocks: Array.from({ length: 100 }, () => ({ component: 'code', props: { code: 'x'.repeat(3_000) } })) };
-    expect(normalizeExtensionPanel({ id: 'crew', title: 'Crew', body: big })).toBeNull();
-  });
-});
-
-describe('createExtensionPanels', () => {
-  it('merges top-level fields and publishes the latest state once per 100 ms', () => {
-    const { timers, events, panels } = setup();
-    expect(panels.set('s1', { id: 'crew', title: 'Crew', badge: '2 working', count: 2, body: BODY })).toEqual({ ok: true });
-    expect(panels.set('s1', { id: 'crew', count: 1, attention: 'error' })).toEqual({ ok: true });
-    // The snapshot is current at once; the event waits for the window.
-    expect(panels.snapshot('s1')).toEqual([{ id: 'crew', title: 'Crew', badge: '2 working', count: 1, attention: 'error', body: BODY }]);
-    expect(events).toEqual([]);
-    timers.advance(99);
-    expect(events).toEqual([]);
-    timers.advance(1);
-    expect(events).toEqual([{ sessionId: 's1', panel: { id: 'crew', title: 'Crew', badge: '2 working', count: 1, attention: 'error', body: BODY } }]);
-
-    // `null` clears an optional field; missing fields stay.
-    panels.set('s1', { id: 'crew', attention: null, body: null });
-    timers.advance(100);
-    expect(events.at(-1).panel).toEqual({ id: 'crew', title: 'Crew', badge: '2 working', count: 1 });
-  });
-
-  it('publishes a removal at once and drops the pending update', () => {
-    const { timers, events, panels } = setup();
-    panels.set('s1', { id: 'crew', title: 'Crew' });
-    timers.advance(100);
-    panels.set('s1', { id: 'crew', count: 4 });
-    expect(panels.set('s1', { id: 'crew', remove: true })).toEqual({ ok: true });
-    expect(events.at(-1)).toEqual({ sessionId: 's1', id: 'crew', removed: true });
-    timers.advance(1_000);
-    expect(events).toHaveLength(2);
+  it('go at once when removed, with the update that was waiting', () => {
+    set({ id: 'crew', title: 'Crew' });
+    settle();
+    set({ id: 'crew', count: 4 });
+    expect(set({ id: 'crew', remove: true })).toEqual(OK);
+    expect(published()).toEqual([{ sessionId: 's1', id: 'crew', removed: true }]);
+    expect(set({ id: 'ghost', remove: true })).toEqual(OK);
+    expect(settle(1_000)).toEqual([]);
     expect(panels.snapshot('s1')).toBeUndefined();
-    // Removing an unknown panel is a no-op, not an error.
-    expect(panels.set('s1', { id: 'ghost', remove: true })).toEqual({ ok: true });
-    expect(events).toHaveLength(2);
   });
 
-  it('needs a title for a new id, and keeps at most 8 panels', () => {
-    const { panels } = setup();
-    expect(panels.set('s1', { id: 'crew', count: 1 }).error).toMatch(/needs a `title`/);
-    for (let index = 0; index < MAX_PANELS_PER_SESSION; index += 1) {
-      expect(panels.set('s1', { id: `p${index}`, title: `P${index}` })).toEqual({ ok: true });
-    }
-    expect(panels.set('s1', { id: 'ninth', title: 'Ninth' }).error).toMatch(/up to 8 panels/);
-    // An existing id still updates; another session has its own 8.
-    expect(panels.set('s1', { id: 'p0', count: 3 })).toEqual({ ok: true });
-    expect(panels.set('s2', { id: 'ninth', title: 'Ninth' })).toEqual({ ok: true });
+  it('are at most 8, titled, and 256 KB each', () => {
+    expect(set({ id: 'crew', count: 1 }).error).toMatch(/needs a `title`/);
+    fill();
+    expect(set({ id: 'ninth', title: 'Ninth' }).error).toMatch(/up to 8 panels/);
+    expect(set({ id: 'p0', count: 3, body: BODY })).toEqual(OK);
+    expect(set({ id: 'ninth', title: 'Ninth' }, 's2')).toEqual(OK);
+    expect(set({ id: 'p0', body: TOO_BIG }).error).toMatch(/256 KB/);
+    expect(panels.snapshot('s1')[0]).toEqual({ id: 'p0', title: 'P0', count: 3, body: BODY });
   });
 
-  it('refuses a panel over 256 KB and keeps the previous state', () => {
-    const { panels } = setup();
-    panels.set('s1', { id: 'crew', title: 'Crew', body: BODY });
-    const big = { blocks: Array.from({ length: 100 }, () => ({ component: 'code', props: { code: 'x'.repeat(3_000) } })) };
-    expect(panels.set('s1', { id: 'crew', body: big }).error).toMatch(/256 KB/);
-    expect(panels.snapshot('s1')[0].body).toEqual(BODY);
-  });
-
-  it('holds calls past the meter and applies the latest merged state once it allows', () => {
-    const { timers, events, panels } = setup();
-    for (let index = 0; index < PANEL_CALL_BURST; index += 1) {
-      expect(panels.set('s1', { id: 'crew', title: 'Crew', count: index })).toEqual({ ok: true });
-    }
-    // Over the meter: held, not rejected, and merged at the top level.
-    expect(panels.set('s1', { id: 'crew', count: 900, badge: 'Working' })).toEqual({ ok: true });
-    expect(panels.set('s1', { id: 'crew', badge: 'Done', attention: 'warning' })).toEqual({ ok: true });
-    // A malformed call still rejects at once.
-    expect(panels.set('s1', { id: 'Bad Id' }).error).toMatch(/`id`/);
-    // Another session has its own meter.
-    expect(panels.set('s2', { id: 'crew', title: 'Crew' })).toEqual({ ok: true });
-    expect(panels.snapshot('s1')[0]).toEqual({ id: 'crew', title: 'Crew', count: PANEL_CALL_BURST - 1 });
-    timers.advance(100);
-    expect(panels.snapshot('s1')[0]).toEqual({ id: 'crew', title: 'Crew', badge: 'Done', count: 900, attention: 'warning' });
-    timers.advance(100);
-    expect(events.filter((event) => event.sessionId === 's1').at(-1)).toEqual({ sessionId: 's1', panel: { id: 'crew', title: 'Crew', badge: 'Done', count: 900, attention: 'warning' } });
-    expect(timers.pending()).toBe(0);
-  });
-
-  it('a held removal replaces held updates, and an update held after it starts the panel over', () => {
-    const { timers, panels } = setup();
-    for (let index = 0; index < PANEL_CALL_BURST; index += 1) panels.set('s1', { id: 'crew', title: 'Crew', count: 1, badge: 'Old' });
-    panels.set('s1', { id: 'crew', count: 2 });
-    panels.set('s1', { id: 'crew', remove: true });
-    panels.set('s1', { id: 'crew', title: 'Crew again' });
-    timers.advance(100);
-    expect(panels.snapshot('s1')).toEqual([{ id: 'crew', title: 'Crew again' }]);
-  });
-
-  it('sends an update that leaves the body as last sent without it', () => {
-    const { timers, events, panels } = setup();
-    panels.set('s1', { id: 'crew', title: 'Crew', count: 1, body: BODY });
-    timers.advance(100);
-    panels.set('s1', { id: 'crew', count: 2 });
-    timers.advance(100);
-    panels.set('s1', { id: 'crew', body: { blocks: [] } });
-    timers.advance(100);
-    expect(events).toEqual([
-      { sessionId: 's1', panel: { id: 'crew', title: 'Crew', count: 1, body: BODY } },
-      { sessionId: 's1', panel: { id: 'crew', title: 'Crew', count: 2 }, keepBody: true },
-      { sessionId: 's1', panel: { id: 'crew', title: 'Crew', count: 2, body: { blocks: [] } } },
-    ]);
-    // Snapshots are always whole.
-    expect(panels.snapshot('s1')[0].body).toEqual({ blocks: [] });
-  });
-
-  it('does not send an update that changes nothing', () => {
-    const { timers, events, panels } = setup();
-    panels.set('s1', { id: 'crew', title: 'Crew', body: BODY });
-    timers.advance(100);
-    panels.set('s1', { id: 'crew', title: 'Crew', body: BODY });
-    timers.advance(100);
-    expect(events).toHaveLength(1);
-    expect(timers.pending()).toBe(0);
-  });
-
-  it('stores a copy, so changing the extension\'s objects afterwards changes nothing', () => {
-    const { panels } = setup();
+  it('do not change with the extension\'s own objects', () => {
     const blocks = [{ component: 'markdown', props: { body: 'First.' } }];
-    panels.set('s1', { id: 'crew', title: 'Crew', body: { blocks } });
+    set({ id: 'crew', title: 'Crew', body: { blocks } });
     blocks[0].props.body = 'x'.repeat(300_000);
     blocks.push({ component: 'markdown', props: { body: 'Second.' } });
     expect(panels.snapshot('s1')[0].body).toEqual({ blocks: [{ component: 'markdown', props: { body: 'First.' } }] });
   });
 
-  it('lets a new panel take the place of a stale one at the limit', () => {
-    const { panels } = setup();
-    for (let index = 0; index < MAX_PANELS_PER_SESSION; index += 1) panels.set('s1', { id: `p${index}`, title: `P${index}` });
-    panels.markStale('s1');
-    panels.set('s1', { id: 'p1', count: 1 });
-    expect(panels.set('s1', { id: 'renamed', title: 'Renamed' })).toEqual({ ok: true });
-    const ids = panels.snapshot('s1').map((panel) => panel.id);
-    expect(ids).toHaveLength(MAX_PANELS_PER_SESSION);
-    expect(ids).toContain('p1');
-    expect(ids).toContain('renamed');
-    expect(ids).not.toContain('p0');
+  // 10 calls a second with bursts of 60: the last state always lands.
+  describe('past the call limit', () => {
+    const crew = { id: 'crew', title: 'Crew', count: 1, badge: 'Old' };
+
+    it.each([
+      ['merge the held calls', [{ id: 'crew', count: 900, badge: 'Working' }, { id: 'crew', badge: 'Done' }], { ...crew, count: 900, badge: 'Done' }],
+      ['start over after a held removal', [{ id: 'crew', count: 2 }, { id: 'crew', remove: true }, { id: 'crew', title: 'Again' }], { id: 'crew', title: 'Again' }],
+      ['keep a held page for the data after it', [{ id: 'crew', body: { html: '<p>', data: 1 } }, { id: 'crew', body: { data: 2 } }], { ...crew, body: { html: '<p>', data: 2 } }],
+    ])('%s', (_name, held, result) => {
+      spendBurst(crew);
+      for (const call of held) expect(set(call)).toEqual(OK);
+      // A malformed call still fails at once, and other sessions have their own limit.
+      expect(set({ id: 'Bad Id' }).error).toMatch(/`id`/);
+      expect(set(crew, 's2')).toEqual(OK);
+      expect(panels.snapshot('s1')).toEqual([crew]);
+      vi.advanceTimersByTime(100);
+      expect(panels.snapshot('s1')).toEqual([result]);
+      expect(settle().findLast((event) => event.sessionId === 's1').panel).toEqual(result);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
-  it('clears a session: removals for each panel, no timers left', () => {
-    const { timers, events, panels } = setup();
-    panels.set('s1', { id: 'a', title: 'A' });
-    panels.set('s1', { id: 'b', title: 'B' });
+  it('end with the session, and leave no timer', () => {
+    set({ id: 'a', title: 'A' });
+    set({ id: 'b', title: 'B' });
     panels.clear('s1');
-    expect(events).toEqual([{ sessionId: 's1', id: 'a', removed: true }, { sessionId: 's1', id: 'b', removed: true }]);
-    expect(timers.pending()).toBe(0);
-    expect(panels.snapshot('s1')).toBeUndefined();
-    expect(panels.sessionIds()).toEqual([]);
+    expect(published()).toEqual([{ sessionId: 's1', id: 'a', removed: true }, { sessionId: 's1', id: 'b', removed: true }]);
+    expect([vi.getTimerCount(), panels.snapshot('s1'), panels.sessionIds()]).toEqual([0, undefined, []]);
   });
 
-  it('keeps stale panels through a recreation and removes those not declared again 3 s after session_start', () => {
-    const { timers, events, panels } = setup();
-    panels.set('s1', { id: 'a', title: 'A', count: 1 });
-    panels.set('s1', { id: 'b', title: 'B' });
-    timers.advance(100);
-    events.length = 0;
+  describe('while extensions start again', () => {
+    beforeEach(() => {
+      set({ id: 'a', title: 'A' });
+      set({ id: 'b', title: 'B' });
+      settle();
+      panels.markStale('s1');
+    });
 
-    panels.markStale('s1');
-    // Still in the snapshot, no removal: an open panel does not flash closed.
-    expect(panels.snapshot('s1').map((panel) => panel.id)).toEqual(['a', 'b']);
-    // The new runtime declares `a` again (merging onto the kept state).
-    panels.set('s1', { id: 'a', count: 2 });
-    panels.sessionStarted('s1');
-    timers.advance(2_999);
-    expect(events.filter((event) => event.removed)).toEqual([]);
-    timers.advance(1);
-    expect(events).toEqual([
-      { sessionId: 's1', panel: { id: 'a', title: 'A', count: 2 } },
-      { sessionId: 's1', id: 'b', removed: true },
+    it('stay until 3 s after session_start, and go then unless declared again', () => {
+      expect(panels.snapshot('s1')).toHaveLength(2);
+      set({ id: 'a', count: 2 });
+      panels.sessionStarted('s1');
+      expect(settle(2_999)).toEqual([{ sessionId: 's1', panel: { id: 'a', title: 'A', count: 2 } }]);
+      expect(settle(1)).toEqual([{ sessionId: 's1', id: 'b', removed: true }]);
+      // With nothing stale, a start needs no timer.
+      panels.sessionStarted('s1');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('wait for the latest start when extensions start again meanwhile', () => {
+      panels.sessionStarted('s1');
+      settle(2_000);
+      panels.markStale('s1');
+      expect(settle(2_000)).toEqual([]);
+      panels.sessionStarted('s1');
+      settle(2_000);
+      panels.sessionStarted('s1');
+      expect(settle(2_999)).toEqual([]);
+      expect(settle(1)).toHaveLength(2);
+    });
+
+    it('count as declared when nothing about them changed', () => {
+      panels.sessionStarted('s1');
+      settle(1_000);
+      set({ id: 'a', title: 'A' });
+      set({ id: 'b', title: 'B' });
+      expect(settle(5_000)).toEqual([]);
+      expect(panels.snapshot('s1')).toHaveLength(2);
+    });
+
+    it('go once when the session closes meanwhile', () => {
+      panels.sessionStarted('s1');
+      panels.clear('s1');
+      expect(settle(5_000)).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('go at once for a session that did not come back', () => {
+      set({ id: 'c', title: 'C' }, 'gone');
+      panels.markStale('gone');
+      panels.removeStaleWhere((sessionId) => sessionId === 'gone');
+      expect(panels.snapshot('gone')).toBeUndefined();
+      expect(panels.snapshot('s1')).toHaveLength(2);
+    });
+
+    it('give up their place to a new panel at the limit', () => {
+      for (let index = 0; index < 6; index += 1) set({ id: `n${index}`, title: 'N' });
+      set({ id: 'a', count: 1 });
+      expect(set({ id: 'renamed', title: 'Renamed' })).toEqual(OK);
+      const ids = panels.snapshot('s1').map((panel) => panel.id);
+      expect(ids).toEqual(['a', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'renamed']);
+    });
+  });
+});
+
+describe('composer controls', () => {
+  const option = (value, command = value) => ({ value, label: value, command });
+  const item = (id) => ({ id, label: id, command: id });
+  const MODES = { id: 'mode', kind: 'cycle', label: 'Mode', value: 'balance', options: [option('economy'), option('balance', '/balance'), option('premium')] };
+  const PLAN = { id: 'plan', kind: 'toggle', label: 'Plan', command: 'plan', value: false };
+  const REVIEW = { id: 'review', kind: 'action', label: 'Review', command: 'review --staged' };
+  const TOOLS = {
+    id: 'tools',
+    kind: 'menu',
+    label: 'Tools',
+    items: [
+      { separator: true },
+      { id: 'review', label: 'Review', command: '/review --staged', description: 'Staged changes only' },
+      { separator: true },
+      { separator: true },
+      { ...item('deploy'), disabled: true },
+      { separator: true },
+    ],
+  };
+  const TOOL_ITEMS = [{ ...TOOLS.items[1], command: 'review --staged' }, { separator: true }, { ...item('deploy'), disabled: true }];
+
+  it.each([
+    ['a cycle, without the slash of its commands', MODES, { ...MODES, options: ['economy', 'balance', 'premium'].map((value) => option(value)) }],
+    ['no value a cycle does not offer', { ...MODES, value: 'turbo', options: [option('a'), option('b')] }, { id: 'mode', kind: 'cycle', label: 'Mode', options: [option('a'), option('b')] }],
+    ['a toggle with its extras, off unless it says on', { ...PLAN, value: 'yes', icon: 'list-check-3', description: 'Read only' }, { ...PLAN, icon: 'list-check-3', description: 'Read only' }],
+    ['one clean line of text, and no bad icon', { ...PLAN, value: true, label: ' Plan\nmode ', icon: '../x' }, { ...PLAN, value: true, label: 'Plan mode' }],
+    ['an action', REVIEW, REVIEW],
+    ['a menu, with single separators between items only', TOOLS, { ...TOOLS, items: TOOL_ITEMS }],
+    ['12 menu items', { ...TOOLS, items: [...'abcdefghijkl'].map(item) }, { ...TOOLS, items: [...'abcdefghijkl'].map(item) }],
+    ['a removal', { id: 'mode', remove: true }, { id: 'mode', remove: true }],
+  ])('keep %s', (_name, sent, kept) => {
+    expect(parseComposerControl(sent)).toEqual(kept);
+  });
+
+  it.each([
+    [null],
+    ['mode'],
+    [{ id: 'mode', removed: true }],
+    [{ ...MODES, id: 'Mode' }],
+    [{ ...MODES, id: 'x'.repeat(41) }],
+    [{ ...MODES, kind: 'slider' }],
+    [{ ...MODES, label: '  ' }],
+    [{ ...MODES, options: 'all' }],
+    [{ ...MODES, options: [option('a')] }],
+    [{ ...MODES, options: [option('a'), option('a')] }],
+    [{ ...MODES, options: [option('a'), option('x', '')] }],
+    [{ ...PLAN, command: undefined }],
+    [{ ...PLAN, command: 'bad;name' }],
+    [{ ...REVIEW, command: '/' }],
+    [{ ...TOOLS, items: undefined }],
+    [{ ...TOOLS, items: [{ separator: true }] }],
+    [{ ...TOOLS, items: [item('a'), { id: 'b', label: 'B' }] }],
+    [{ ...TOOLS, items: [item('a'), item('a')] }],
+    [{ ...TOOLS, items: [...'abcdefghijklm'].map(item) }],
+  ])('refuse %j', (sent) => {
+    expect(parseComposerControl(sent)).toBeNull();
+  });
+
+  const setup = () => {
+    const published = [];
+    const controls = createComposerControls({ publish: (sessionId, payload) => published.push([sessionId, payload]) });
+    return { controls, published };
+  };
+
+  it('are replaced, removed and cleared per session, and clients hear of each', () => {
+    const { controls, published } = setup();
+    controls.set('s1', PLAN);
+    controls.set('s1', { ...PLAN, value: true });
+    controls.set('s1', REVIEW);
+    controls.set('s2', PLAN);
+    expect(controls.snapshot('s1')).toEqual([{ ...PLAN, value: true }, REVIEW]);
+    expect(controls.set('s1', { id: 'review', remove: true })).toBe(true);
+    expect(controls.set('s1', { id: 'review', remove: true })).toBe(false);
+    controls.clear('s1');
+    controls.clear('s1');
+    expect(controls.snapshot('s1')).toBeUndefined();
+    expect(controls.sessionIds()).toEqual(['s2']);
+    expect(published).toEqual([
+      ['s1', { control: PLAN }],
+      ['s1', { control: { ...PLAN, value: true } }],
+      ['s1', { control: REVIEW }],
+      ['s2', { control: PLAN }],
+      ['s1', { id: 'review', removed: true }],
+      ['s1', { id: 'plan', removed: true }],
     ]);
-    expect(panels.snapshot('s1')).toEqual([{ id: 'a', title: 'A', count: 2 }]);
-    expect(timers.pending()).toBe(0);
   });
 
-  it('declared during the grace, a panel stays; a clear during it cancels the sweep', () => {
-    const { timers, events, panels } = setup();
-    panels.set('s1', { id: 'a', title: 'A' });
-    timers.advance(100);
-    panels.markStale('s1');
-    panels.sessionStarted('s1');
-    timers.advance(1_000);
-    panels.set('s1', { id: 'a', count: 5 });
-    timers.advance(5_000);
-    expect(panels.snapshot('s1')).toEqual([{ id: 'a', title: 'A', count: 5 }]);
-    expect(events.some((event) => event.removed)).toBe(false);
-
-    panels.markStale('s1');
-    panels.sessionStarted('s1');
-    panels.clear('s1');
-    expect(timers.pending()).toBe(0);
-    expect(events.filter((event) => event.removed)).toEqual([{ sessionId: 's1', id: 'a', removed: true }]);
+  it('are at most 16 per session, and ignored when unusable', () => {
+    const { controls, published } = setup();
+    for (let index = 0; index < 16; index += 1) expect(controls.set('s1', { ...REVIEW, id: `a${index}` })).toBe(true);
+    expect(controls.set('s1', REVIEW)).toBe(false);
+    expect(controls.set('s1', { id: 'a0' })).toBe(false);
+    expect(controls.set('', REVIEW)).toBe(false);
+    expect(controls.set('s1', { ...REVIEW, id: 'a0', label: 'New' })).toBe(true);
+    expect(published).toHaveLength(17);
   });
 
-  it('removes at once the stale panels of a session that did not come back', () => {
-    const { events, panels } = setup();
-    panels.set('gone', { id: 'a', title: 'A' });
-    panels.set('back', { id: 'b', title: 'B' });
-    panels.markStale('gone');
-    panels.markStale('back');
-    panels.removeStaleWhere((sessionId) => sessionId === 'gone');
-    expect(events.filter((event) => event.removed)).toEqual([{ sessionId: 'gone', id: 'a', removed: true }]);
-    expect(panels.snapshot('gone')).toBeUndefined();
-    expect(panels.snapshot('back')).toHaveLength(1);
-  });
-
-  it('does nothing at session_start when no panel is stale', () => {
-    const { timers, panels } = setup();
-    panels.sessionStarted('s1');
-    panels.set('s1', { id: 'a', title: 'A' });
-    timers.advance(100);
-    panels.sessionStarted('s1');
-    expect(timers.pending()).toBe(0);
+  // `null`: the control already shows what the click asks for, or is disabled.
+  it.each([
+    ['mode', 'premium', { command: 'premium' }],
+    ['mode', 'balance', { command: null }],
+    ['mode', 'turbo', { error: 'INVALID_ARGUMENT' }],
+    ['plan', true, { command: 'plan' }],
+    ['plan', false, { command: null }],
+    ['plan', 'yes', { error: 'INVALID_ARGUMENT' }],
+    ['review', undefined, { command: 'review --staged' }],
+    ['tools', 'review', { command: 'review --staged' }],
+    ['tools', 'deploy', { command: null }],
+    ['tools', 'other', { error: 'INVALID_ARGUMENT' }],
+    ['tools', undefined, { error: 'INVALID_ARGUMENT' }],
+    ['gone', true, { error: 'CONTROL_NOT_FOUND' }],
+  ])('turn a click on %s asking for %s into %j', (id, value, answer) => {
+    const { controls } = setup();
+    for (const control of [MODES, PLAN, REVIEW, TOOLS]) controls.set('s1', control);
+    expect(controls.resolve('s1', id, value)).toMatchObject(answer);
+    expect(controls.resolve('s2', id, value)).toEqual({ error: 'CONTROL_NOT_FOUND' });
   });
 });

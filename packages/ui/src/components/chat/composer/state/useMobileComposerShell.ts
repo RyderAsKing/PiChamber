@@ -23,7 +23,6 @@ export interface MobileComposerShellOptions {
     editorRef: React.RefObject<ComposerEditorHandle | null>;
     formRef: React.RefObject<HTMLFormElement | null>;
     controlsPanelOpen: boolean;
-    attachMenuOpen: boolean;
 }
 
 export interface MobileComposerShell {
@@ -31,14 +30,12 @@ export interface MobileComposerShell {
     focused: boolean;
     onEditorFocus: () => void;
     onEditorBlur: () => void;
-    /** Cancel a pending keyboard restore entirely (a native picker takes over). */
-    cancelOverlayCloseRestore: () => void;
 }
 
 export function useMobileComposerShell(
     options: MobileComposerShellOptions,
 ): MobileComposerShell {
-    const { isMobile, editorRef, formRef, controlsPanelOpen, attachMenuOpen } = options;
+    const { isMobile, editorRef, formRef, controlsPanelOpen } = options;
 
     const [focused, setFocused] = React.useState(false);
     const [overlayHostBusy, setOverlayHostBusy] = React.useState(false);
@@ -69,7 +66,7 @@ export function useMobileComposerShell(
         return () => observer.disconnect();
     }, [isMobile]);
 
-    const overlayOpen = overlayHostBusy || controlsPanelOpen || attachMenuOpen;
+    const overlayOpen = overlayHostBusy || controlsPanelOpen;
 
     // Installed PWA (standalone): a focus() from a bare timeout is outside the
     // user gesture and iOS refuses to raise the keyboard for it. The overlay
@@ -203,14 +200,5 @@ export function useMobileComposerShell(
         }, 120);
     }, [editorRef, isMobile]);
 
-    const cancelOverlayCloseRestore = React.useCallback(() => {
-        restoreKeyboardRef.current = false;
-    }, []);
-
-    return {
-        focused,
-        onEditorFocus,
-        onEditorBlur,
-        cancelOverlayCloseRestore,
-    };
+    return { focused, onEditorFocus, onEditorBlur };
 }

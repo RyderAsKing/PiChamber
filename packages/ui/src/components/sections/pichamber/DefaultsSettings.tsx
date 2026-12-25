@@ -6,7 +6,7 @@ import {
   SettingsFieldRow,
   SettingsCheckboxRow,
   SettingsInset,
-  SETTINGS_SELECT_ROW_TRIGGER_CLASS,
+  SETTINGS_SELECT_TRIGGER_CLASS,
   SETTINGS_SELECT_SIZE,
   SETTINGS_OPTION_STACK_CLASS,
   SETTINGS_FIELDS_STACK_CLASS,
@@ -15,7 +15,6 @@ import {
   SETTINGS_CONTROL_CLUSTER_CLASS,
 } from '@/components/sections/shared/SettingsSection';
 import { SettingsModelPicker } from '@/components/sections/shared/SettingsModelPicker';
-import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { piClient } from '@/lib/pi/client';
 import {
   formatPiModelRef,
@@ -28,7 +27,7 @@ import {
   PI_THINKING_LEVEL_LABELS,
   thinkingModelKey,
 } from '@/lib/pi/thinking';
-import { reportSettingsSaveState, updateDesktopSettings } from '@/lib/persistence';
+import { loadSharedSettingsDocument, reportSettingsSaveState, updateDesktopSettings } from '@/lib/persistence';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { PiChamberDefaultsUpdateInput, PiExtensionUiMode, PiSettingsSnapshot } from '@/lib/pi/protocol';
 import type { PiModelRef, PiThinkingLevel } from '@/lib/pi/types';
@@ -53,8 +52,7 @@ const thinkingSelectOptions = (levels: PiThinkingLevel[], stored?: PiThinkingLev
 export const DefaultsSettings: React.FC = () => {
   const providers = useConfigStore((state) => state.providers);
   const loadProviders = useConfigStore((state) => state.loadProviders);
-  const setProvider = useConfigStore((state) => state.setProvider);
-  const setModel = useConfigStore((state) => state.setModel);
+  const selectModel = useConfigStore((state) => state.selectModel);
   const setSettingsDefaultModel = useConfigStore((state) => state.setSettingsDefaultModel);
   const setSettingsDefaultThinking = useConfigStore((state) => state.setSettingsDefaultThinking);
   const setSettingsDefaultThinkingByModel = useConfigStore((state) => state.setSettingsDefaultThinkingByModel);
@@ -72,7 +70,7 @@ export const DefaultsSettings: React.FC = () => {
   }, [setSettingsDefaultModel, setSettingsDefaultThinking, setSettingsDefaultThinkingByModel]);
 
   React.useEffect(() => {
-    void loadProviders({ source: 'sessionsDefaults' });
+    void loadProviders();
   }, [loadProviders]);
 
   React.useEffect(() => {
@@ -83,23 +81,19 @@ export const DefaultsSettings: React.FC = () => {
         if (!active) return;
         let next = snapshot.pichamber;
         if (!next.defaultModel && !next.smallModel) {
-          const runtimeSettings = getRegisteredRuntimeAPIs()?.settings;
-          if (runtimeSettings) {
-            try {
-              const result = await runtimeSettings.load();
-              const patch = legacyUiModelDefaultsPatch(result?.settings as Record<string, unknown> | undefined, next);
-              if (hasLegacyUiModelDefaultsPatch(patch)) {
-                const written = await piClient.setPiChamberDefaults(patch, providerScope());
-                if (!active) return;
-                next = written.pichamber;
-                await updateDesktopSettings({
-                  defaultModel: '',
-                  smallModelOverride: '',
-                });
-              }
-            } catch {
-              // Sidecar remains the source of truth; desktop leftovers stay until the next successful adopt.
+          try {
+            const patch = legacyUiModelDefaultsPatch(await loadSharedSettingsDocument() ?? undefined, next);
+            if (hasLegacyUiModelDefaultsPatch(patch)) {
+              const written = await piClient.setPiChamberDefaults(patch, providerScope());
+              if (!active) return;
+              next = written.pichamber;
+              await updateDesktopSettings({
+                defaultModel: '',
+                smallModelOverride: '',
+              });
             }
+          } catch {
+            // Sidecar remains the source of truth; desktop leftovers stay until the next successful adopt.
           }
         }
         if (!active) return;
@@ -131,15 +125,9 @@ export const DefaultsSettings: React.FC = () => {
   }, [providers]);
 
   const handleDefaultModelChange = React.useCallback((model: PiModelRef | null) => {
-    if (model) {
-      const provider = providers.find((entry) => entry.id === model.providerId);
-      if (provider) {
-        setProvider(model.providerId);
-        setModel(model.modelId);
-      }
-    }
+    if (model) selectModel(model.providerId, model.modelId);
     void persist({ defaultModel: model });
-  }, [persist, providers, setModel, setProvider]);
+  }, [persist, selectModel]);
 
   const persistThinkingForModel = React.useCallback((model: PiModelRef, level: PiThinkingLevel | null) => {
     const key = thinkingModelKey(model);
@@ -204,7 +192,7 @@ export const DefaultsSettings: React.FC = () => {
                 );
               }}
             >
-              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label="Default thinking">
+              <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label="Default thinking">
                 <SelectValue>
                   {(value) => {
                     if (value === FALLBACK_THINKING) return "Default";
@@ -269,7 +257,7 @@ export const DefaultsSettings: React.FC = () => {
             value={pichamber?.extensionUi ?? 'terminal'}
             onValueChange={(value) => { void persist({ extensionUi: value as PiExtensionUiMode }); }}
           >
-            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_ROW_TRIGGER_CLASS} aria-label="Extension interface">
+            <SelectTrigger size={SETTINGS_SELECT_SIZE} className={SETTINGS_SELECT_TRIGGER_CLASS} aria-label="Extension interface">
               <SelectValue>
                 {(value) => EXTENSION_UI_LABELS[value as PiExtensionUiMode] ?? ''}
               </SelectValue>
@@ -286,7 +274,6 @@ export const DefaultsSettings: React.FC = () => {
           checked={pichamber?.autoGenerateTitles !== false}
           onChange={(checked) => { void persist({ autoGenerateTitles: checked }); }}
           label="Generate session titles"
-          ariaLabel="Generate session titles"
           info="A new session first shows the start of your first message, then a model replaces it with a short name: the small model if you picked one, otherwise the model the session uses. If that fails, the start of your message stays. Turn this off to keep it every time. Either way you can rename a session, and the button beside the title writes a new name from your first request and the recent conversation."
         />
 
@@ -296,7 +283,6 @@ export const DefaultsSettings: React.FC = () => {
             checked={showDeletionDialog}
             onChange={setShowDeletionDialog}
             label="Show deletion dialog"
-            ariaLabel="Show deletion dialog"
           />
         </SettingsInset>
       </div>

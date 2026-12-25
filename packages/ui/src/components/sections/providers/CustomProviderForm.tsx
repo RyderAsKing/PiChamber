@@ -31,30 +31,24 @@ import { CustomProviderModelFields } from './CustomProviderModelFields';
 
 type CustomProviderFormProps = {
   existingProviderIDs: ReadonlySet<string>;
-  disabledProviders?: readonly string[];
   busy?: boolean;
   mode?: 'create' | 'edit';
   initialValues?: CustomProviderFormState;
   allowExistingAuth?: boolean;
-  authFailureHint?: string | null;
   onSubmit: (plan: CustomProviderPersistPlan) => void | Promise<void>;
   onCancel?: () => void;
-  onDisconnect?: () => void | Promise<void>;
 };
 
 export const CustomProviderForm: React.FC<CustomProviderFormProps> = ({
   existingProviderIDs,
-  disabledProviders = [],
   busy = false,
   mode = 'create',
   initialValues,
   allowExistingAuth = false,
-  authFailureHint = null,
   onSubmit,
   onCancel,
-  onDisconnect,
 }) => {
-    const isEdit = mode === 'edit';
+  const isEdit = mode === 'edit';
   const [form, setForm] = React.useState<CustomProviderFormState>(
     () => initialValues ?? createEmptyCustomProviderForm(),
   );
@@ -124,9 +118,8 @@ export const CustomProviderForm: React.FC<CustomProviderFormProps> = ({
     const output = validateCustomProvider({
       form,
       existingProviderIDs,
-      disabledProviders,
-      editingProviderID: isEdit ? form.providerID : undefined,
-      allowExistingAuth: isEdit && allowExistingAuth,
+      isEdit,
+      keepsCredential: isEdit && allowExistingAuth,
     });
     setErr(output.err);
     setModelErrors(output.models);
@@ -146,12 +139,6 @@ export const CustomProviderForm: React.FC<CustomProviderFormProps> = ({
         contentClassName={SETTINGS_FIELDS_STACK_CLASS}
       >
         <p className={SETTINGS_HELPER_CLASS}>{"Add a provider with a base URL, API format, credentials, and model list. Saved to Pi so it is available in chat like any other provider."}</p>
-
-        {authFailureHint ? (
-          <p className="typography-meta text-[var(--status-warning)]" role="status">
-            {authFailureHint}
-          </p>
-        ) : null}
 
         <SettingsTwoColumn>
         <SettingsStackedField
@@ -371,18 +358,6 @@ export const CustomProviderForm: React.FC<CustomProviderFormProps> = ({
         {onCancel ? (
           <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={onCancel} disabled={busy}>
             {"Back"}
-          </Button>
-        ) : null}
-        {onDisconnect ? (
-          <Button
-            type="button"
-            variant="destructive"
-            size="xs"
-            className="!font-normal"
-            onClick={() => void onDisconnect()}
-            disabled={busy}
-          >
-            {"Disconnect"}
           </Button>
         ) : null}
         <Button type="submit" size="xs" className="!font-normal" disabled={busy}>

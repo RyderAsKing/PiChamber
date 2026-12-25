@@ -11,12 +11,12 @@
 // session lookup is needed: `ctx` already identifies the session.
 
 /** The one extension API version. A breaking change raises it. */
-export const PICHAMBER_API_VERSION = 1;
+const PICHAMBER_API_VERSION = 1;
 
 export const PICHAMBER_API = Symbol.for('pichamber.api');
 
 /** Every function of the API. `pichamber.d.ts` declares the same names. */
-export const PICHAMBER_API_FUNCTIONS = Object.freeze(['choose', 'form', 'openUrl', 'card', 'control', 'panel']);
+const PICHAMBER_API_FUNCTIONS = Object.freeze(['choose', 'form', 'openUrl', 'card', 'control', 'panel']);
 
 /**
  * `{ apiVersion, choose, form, openUrl, card, control, panel }`. Every call returns

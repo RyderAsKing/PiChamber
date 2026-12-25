@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
-import { StringDecoder } from 'node:string_decoder';
 
-import {
-  SESSION_DAEMON_MAX_FRAME_BYTES as MAX_FRAME_BYTES,
-  SESSION_DAEMON_PROTOCOL_VERSION as PROTOCOL_VERSION,
-} from './ipc-protocol.js';
+import { readFrames, SESSION_DAEMON_PROTOCOL_VERSION as PROTOCOL_VERSION } from './ipc-protocol.js';
 
 export class SessionDaemonClientError extends Error {
   constructor(code, message = 'The Pi session daemon is unavailable.') {
@@ -15,49 +11,24 @@ export class SessionDaemonClientError extends Error {
 }
 
 /**
- * Send one authenticated request to the private daemon. This module is server
- * infrastructure: callers must never return its endpoint or credential.
+ * Open a socket to the daemon and sign in on it with `hello`. `onMessage`
+ * gets every frame after the sign-in. `onFail` gets a SessionDaemonClientError
+ * and can be called again after the first failure.
  */
-export const requestSessionDaemon = ({ endpoint, credential, command, payload, timeoutMs = 30_000 }) => new Promise((resolve, reject) => {
-  const requestId = randomUUID();
-  const decoder = new StringDecoder('utf8');
-  let buffer = '';
+const connectToDaemon = ({ endpoint, hello, onAuthenticated, onMessage, onFail }) => {
   let authenticated = false;
-  let settled = false;
-  let timer;
-
+  const fail = (code) => onFail(new SessionDaemonClientError(code));
   const socket = createConnection({ path: endpoint });
-  const finish = (callback, value) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    socket.destroy();
-    callback(value);
-  };
-  const fail = (code) => finish(reject, new SessionDaemonClientError(code));
-
-  timer = setTimeout(() => fail('DAEMON_UNAVAILABLE'), timeoutMs);
   socket.once('error', (error) => fail(error?.code === 'ECONNREFUSED' ? 'DAEMON_CONNECTION_REFUSED' : 'DAEMON_UNAVAILABLE'));
+  // The daemon hangs up without an answer when it refuses the credential or
+  // dies mid-request. Say so now rather than at the timeout.
+  socket.once('close', () => fail('DAEMON_UNAVAILABLE'));
   socket.on('connect', () => {
-    socket.write(`${JSON.stringify({ kind: 'authenticate', credential })}\n`);
+    socket.write(`${JSON.stringify({ kind: 'authenticate', ...hello })}\n`);
   });
-  socket.on('data', (chunk) => {
-    buffer += decoder.write(chunk);
-
-    while (true) {
-      const newline = buffer.indexOf('\n');
-      if (newline === -1) {
-        if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) fail('DAEMON_RESPONSE_TOO_LARGE');
-        return;
-      }
-      const line = buffer.slice(0, newline).replace(/\r$/, '');
-      buffer = buffer.slice(newline + 1);
-      if (!line) continue;
-      if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
-        fail('DAEMON_RESPONSE_TOO_LARGE');
-        return;
-      }
-
+  readFrames(socket, {
+    onTooLarge: () => fail('DAEMON_RESPONSE_TOO_LARGE'),
+    onFrame: (line) => {
       let message;
       try {
         message = JSON.parse(line);
@@ -65,29 +36,43 @@ export const requestSessionDaemon = ({ endpoint, credential, command, payload, t
         fail('MALFORMED_DAEMON_RESPONSE');
         return;
       }
-      if (message.protocolVersion !== PROTOCOL_VERSION) {
-        fail('UNSUPPORTED_DAEMON_PROTOCOL');
-        return;
-      }
-      if (!authenticated) {
-        if (message.kind !== 'authenticated') {
-          fail('DAEMON_AUTH_FAILED');
-          return;
-        }
+      if (message.protocolVersion !== PROTOCOL_VERSION) fail('UNSUPPORTED_DAEMON_PROTOCOL');
+      else if (authenticated && message.kind === 'error') fail(typeof message.error?.code === 'string' ? message.error.code : 'DAEMON_REQUEST_FAILED');
+      else if (authenticated) onMessage(message);
+      else if (message.kind !== 'authenticated') fail('DAEMON_AUTH_FAILED');
+      else {
         authenticated = true;
-        socket.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, kind: 'request', requestId, command, payload })}\n`);
-        continue;
+        onAuthenticated();
       }
-      if (message.kind === 'response' && message.requestId === requestId) {
-        finish(resolve, message.result);
-        return;
-      }
-      if (message.kind === 'error') {
-        fail(typeof message.error?.code === 'string' ? message.error.code : 'DAEMON_REQUEST_FAILED');
-        return;
-      }
-    }
+    },
   });
+  return socket;
+};
+
+/**
+ * Send one authenticated request to the private daemon. This module is server
+ * infrastructure: callers must never return its endpoint or credential.
+ */
+export const requestSessionDaemon = ({ endpoint, credential, command, payload, timeoutMs = 30_000 }) => new Promise((resolve, reject) => {
+  const requestId = randomUUID();
+  let timer;
+  const finish = (settle, value) => {
+    clearTimeout(timer);
+    socket.destroy();
+    settle(value);
+  };
+  const socket = connectToDaemon({
+    endpoint,
+    hello: { credential },
+    onAuthenticated: () => {
+      socket.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, kind: 'request', requestId, command, payload })}\n`);
+    },
+    onMessage: (message) => {
+      if (message.kind === 'response' && message.requestId === requestId) finish(resolve, message.result);
+    },
+    onFail: (error) => finish(reject, error),
+  });
+  timer = setTimeout(() => finish(reject, new SessionDaemonClientError('DAEMON_UNAVAILABLE')), timeoutMs);
 });
 
 /**
@@ -95,65 +80,35 @@ export const requestSessionDaemon = ({ endpoint, credential, command, payload, t
  * returned close function and must relay only projected frames to browsers.
  */
 export const subscribeSessionDaemon = ({ endpoint, credential, sessionId, fromSequence, streamEpoch, onEvent, onError, signal, timeoutMs = 30_000 }) => {
-  const decoder = new StringDecoder('utf8');
-  let buffer = '';
-  let authenticated = false;
   let closed = false;
-  const socket = createConnection({ path: endpoint });
   let timer;
-  function finish() {
+  const close = () => {
+    closed = true;
     clearTimeout(timer);
-    signal?.removeEventListener('abort', abort);
+    signal?.removeEventListener('abort', close);
     socket.destroy();
-  }
-  function fail(error) {
+  };
+  const fail = (error) => {
     if (closed) return;
-    closed = true;
-    finish();
+    close();
     onError?.(error);
-  }
-  function abort() {
-    if (closed) return;
-    closed = true;
-    finish();
-  }
-  timer = setTimeout(() => fail(new SessionDaemonClientError('DAEMON_UNAVAILABLE')), timeoutMs);
-  if (signal?.aborted) abort();
-  else signal?.addEventListener('abort', abort, { once: true });
-  socket.once('error', () => fail(new SessionDaemonClientError('DAEMON_UNAVAILABLE')));
-  socket.on('connect', () => {
-    socket.write(`${JSON.stringify({ kind: 'authenticate', credential, ...(sessionId ? { sessionId } : {}), ...(Number.isSafeInteger(fromSequence) && fromSequence >= 0 ? { fromSequence } : {}), ...(typeof streamEpoch === 'string' && streamEpoch.length > 0 ? { streamEpoch } : {}) })}\n`);
-  });
-  socket.on('data', (chunk) => {
-    buffer += decoder.write(chunk);
-    while (true) {
-      const newline = buffer.indexOf('\n');
-      if (newline === -1) {
-        if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) fail(new SessionDaemonClientError('DAEMON_RESPONSE_TOO_LARGE'));
-        return;
-      }
-      const line = buffer.slice(0, newline).replace(/\r$/, '');
-      buffer = buffer.slice(newline + 1);
-      if (!line) continue;
-      if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
-        fail(new SessionDaemonClientError('DAEMON_RESPONSE_TOO_LARGE'));
-        return;
-      }
-      let message;
-      try { message = JSON.parse(line); } catch { fail(new SessionDaemonClientError('MALFORMED_DAEMON_RESPONSE')); return; }
-      if (message.protocolVersion !== PROTOCOL_VERSION) { fail(new SessionDaemonClientError('UNSUPPORTED_DAEMON_PROTOCOL')); return; }
-      if (!authenticated) {
-        if (message.kind !== 'authenticated') { fail(new SessionDaemonClientError('DAEMON_AUTH_FAILED')); return; }
-        authenticated = true;
-        clearTimeout(timer);
-        continue;
-      }
+  };
+  const socket = connectToDaemon({
+    endpoint,
+    hello: {
+      credential,
+      ...(sessionId ? { sessionId } : {}),
+      ...(Number.isSafeInteger(fromSequence) && fromSequence >= 0 ? { fromSequence } : {}),
+      ...(streamEpoch ? { streamEpoch } : {}),
+    },
+    onAuthenticated: () => clearTimeout(timer),
+    onMessage: (message) => {
       if (message.kind === 'event') onEvent?.(message);
-      else if (message.kind === 'error') fail(new SessionDaemonClientError(message.error?.code ?? 'DAEMON_REQUEST_FAILED'));
-    }
+    },
+    onFail: fail,
   });
-  socket.on('close', () => {
-    if (!closed) fail(new SessionDaemonClientError('DAEMON_UNAVAILABLE'));
-  });
-  return abort;
+  timer = setTimeout(() => fail(new SessionDaemonClientError('DAEMON_UNAVAILABLE')), timeoutMs);
+  if (signal?.aborted) close();
+  else signal?.addEventListener('abort', close, { once: true });
+  return close;
 };

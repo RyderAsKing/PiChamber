@@ -1,9 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-const PROFILE_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_EXPLICIT_LENGTH = 128;
-
-export const isValidProfileKey = (value) => typeof value === 'string' && PROFILE_KEY_PATTERN.test(value);
 
 const hashSeed = (seed) => createHash('sha256').update(seed).digest('hex').slice(0, 16);
 

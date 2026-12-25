@@ -43,7 +43,7 @@ function createInstanceAuth({ uiPassword, uiPasswordVerifier } = {}) {
       unsetEnv: [UI_PASSWORD_VERIFIER_ENV],
     };
   }
-  if (typeof uiPasswordVerifier === 'string' && uiPasswordVerifier.length > 0) {
+  if (uiPasswordVerifier) {
     if (!isUiPasswordVerifier(uiPasswordVerifier)) {
       throw new TunnelCliError(
         'The stored UI password verifier is not valid. Start the server again with --ui-password.',
@@ -78,6 +78,10 @@ function buildServerEnv(baseEnv, instanceAuth) {
 // with none of these fails closed instead of coming back without a password.
 function resolveRelaunchUiAuth(storedOptions = {}, options = {}, { port } = {}) {
   if (options.explicitUiPassword === true) {
+    // A generated password would have nowhere to show, and none would leave the server open.
+    if (!hasUiPasswordConfigured(options.uiPassword)) {
+      throw new TunnelCliError('--ui-password needs a value here.', EXIT_CODE.USAGE_ERROR);
+    }
     return { uiPassword: options.uiPassword };
   }
   if (isUiPasswordVerifier(storedOptions?.uiPasswordVerifier)) {
@@ -107,7 +111,7 @@ function hasRelaunchUiAuth(relaunchUiAuth) {
 // The CLI login a run file offers: the local token, or a legacy password.
 function readStoredCliAuth(storedOptions) {
   return {
-    cliToken: typeof storedOptions?.cliToken === 'string' && storedOptions.cliToken.length > 0 ? storedOptions.cliToken : null,
+    cliToken: typeof storedOptions?.cliToken === 'string' && storedOptions.cliToken ? storedOptions.cliToken : null,
     legacyUiPassword: hasUiPasswordConfigured(storedOptions?.uiPassword) ? storedOptions.uiPassword : null,
   };
 }

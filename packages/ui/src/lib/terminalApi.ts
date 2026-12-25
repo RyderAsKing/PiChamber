@@ -1,6 +1,5 @@
-import type { CreateTerminalOptions, TerminalError, TerminalHandlers, TerminalSession, TerminalShellOption, TerminalStreamEvent } from './api/types';
-import { openRuntimeWebSocket } from './relay/runtime-socket';
-import type { RelayTunnelWebSocket } from './relay/tunnel-client';
+import type { TerminalAPI, TerminalError, TerminalHandlers, TerminalShellOption, TerminalStreamEvent } from './api/types';
+import { openRuntimeWebSocket, type RuntimeWebSocket } from './runtime-socket';
 import { runtimeFetch } from './runtime-fetch';
 import { getRuntimeUrlResolver } from './runtime-url';
 import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from './runtime-auth';
@@ -57,11 +56,6 @@ const decode = async (data: unknown): Promise<Message | null> => {
   try { return JSON.parse(decoder.decode(bytes)) as Message; } catch { return null; }
 };
 
-const responseError = async (response: Response, fallback: string): Promise<Error> => {
-  const body = await response.json().catch(() => null) as { error?: unknown } | null;
-  return new Error(typeof body?.error === 'string' ? body.error : fallback);
-};
-
 const trimProjection = (value: string): string => {
   const bytes = encoder.encode(value);
   if (bytes.byteLength <= MAX_PROJECTION_BYTES) return value;
@@ -72,12 +66,12 @@ const trimProjection = (value: string): string => {
 
 type TerminalTransportDependencies = {
   refreshAuth: () => Promise<string>;
-  openSocket: (urlAuthToken: string) => RelayTunnelWebSocket;
+  openSocket: (urlAuthToken: string) => RuntimeWebSocket;
   clearUrlAuthToken?: (expectedToken?: string) => void;
 };
 
 export class TerminalTransport {
-  private socket: RelayTunnelWebSocket | null = null;
+  private socket: RuntimeWebSocket | null = null;
   private opening: Promise<void> | null = null;
   private subscribers = new Map<string, Set<Subscriber>>();
   private projections = new Map<string, TerminalProjection>();
@@ -226,7 +220,7 @@ export class TerminalTransport {
         let settled = false;
         let opened = false;
         let authInvalidated = false;
-        let pendingSocket: RelayTunnelWebSocket | null = null;
+        let pendingSocket: RuntimeWebSocket | null = null;
         const isCurrentSocket = () => (
           generation === this.generation &&
           !this.disposed &&
@@ -253,7 +247,6 @@ export class TerminalTransport {
         try {
           const socket = this.dependencies.openSocket(urlAuthToken);
           pendingSocket = socket;
-          socket.binaryType = 'arraybuffer';
           this.socket = socket;
           socket.onopen = () => {
             if (!isCurrentSocket()) { socket.close(); finish(new Error('Terminal runtime changed')); return; }
@@ -476,45 +469,56 @@ const bumpTerminalTransportGeneration = (): void => {
   }
 };
 
-export async function createTerminalSession(options: CreateTerminalOptions): Promise<TerminalSession> {
-  const response = await runtimeFetch('/api/terminal/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options) });
-  if (!response.ok) throw await responseError(response, 'Failed to create terminal session');
-  return response.json() as Promise<TerminalSession>;
-}
-export async function listTerminalShells(): Promise<TerminalShellOption[]> {
-  const response = await runtimeFetch('/api/terminal/shells');
-  if (!response.ok) throw await responseError(response, 'Failed to list terminal shells');
-  const payload = await response.json().catch(() => []);
-  return Array.isArray(payload)
-    ? payload.filter((entry): entry is TerminalShellOption => (
-        entry && typeof entry === 'object' && isTerminalShell(entry.id) && typeof entry.name === 'string' && typeof entry.supportsLogin === 'boolean'
-      ))
-    : [];
-}
-export function connectTerminalStream(sessionId: string, onEvent: TerminalHandlers['onEvent'], onError?: TerminalHandlers['onError']): () => void { return transport.subscribe(sessionId, { onEvent, onError }); }
-export async function sendTerminalInput(sessionId: string, data: string): Promise<void> { await transport.write(sessionId, data); }
-
-async function command(path: string, method: string, body?: unknown): Promise<Response> {
-  const options: RequestInit = { method };
-  if (body !== undefined) {
-    options.headers = { 'Content-Type': 'application/json' };
-    options.body = JSON.stringify(body);
+const request = async (path: string, method: string, failure: string, body?: unknown): Promise<Response> => {
+  const response = await runtimeFetch(`/api/terminal/${path}`, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    const answer = await response.json().catch(() => null) as { error?: unknown } | null;
+    throw new Error(typeof answer?.error === 'string' ? answer.error : failure);
   }
-  const response = await runtimeFetch(path, options);
-  if (!response.ok) throw await responseError(response, 'Terminal command failed');
   return response;
-}
-export async function resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void> { await command(`/api/terminal/${sessionId}/resize`, 'POST', { cols, rows }); }
-export async function updateTerminalAppearance(sessionId: string, appearance: Pick<CreateTerminalOptions, 'themeMode' | 'terminalBackground' | 'terminalForeground'>): Promise<void> { await command(`/api/terminal/${sessionId}/appearance`, 'POST', appearance); }
-export async function closeTerminal(sessionId: string): Promise<void> { await command(`/api/terminal/${sessionId}`, 'DELETE'); transport.forget(sessionId); }
-export async function restartTerminalSession(currentSessionId: string, options: CreateTerminalOptions): Promise<TerminalSession> { return (await command(`/api/terminal/${currentSessionId}/restart`, 'POST', options)).json() as Promise<TerminalSession>; }
-export async function forceKillTerminal(options: { sessionId?: string; cwd?: string }): Promise<void> {
-  const response = await command('/api/terminal/force-kill', 'POST', options);
-  const result = await response.json().catch(() => null) as { killedSessionIds?: unknown } | null;
-  if (Array.isArray(result?.killedSessionIds)) {
-    for (const sessionId of result.killedSessionIds) if (typeof sessionId === 'string') transport.forget(sessionId);
-  } else if (options.sessionId) transport.forget(options.sessionId);
-}
+};
+const command = (path: string, body?: unknown): Promise<Response> => request(path, 'POST', 'Terminal command failed', body);
+
+const isShellOption = (entry: unknown): entry is TerminalShellOption => {
+  const option = entry as TerminalShellOption | null;
+  return isTerminalShell(option?.id) && typeof option?.name === 'string' && typeof option.supportsLogin === 'boolean';
+};
+
+export const terminalApi: TerminalAPI = {
+  async listShells() {
+    const response = await request('shells', 'GET', 'Failed to list terminal shells');
+    const shells: unknown = await response.json().catch(() => []);
+    return Array.isArray(shells) ? shells.filter(isShellOption) : [];
+  },
+  createSession: async (options) => (await request('create', 'POST', 'Failed to create terminal session', options)).json(),
+  connect: (sessionId, handlers) => ({ close: transport.subscribe(sessionId, handlers) }),
+  sendInput: (sessionId, data) => transport.write(sessionId, data),
+  async isAtPrompt(sessionId) {
+    const { atPrompt } = await (await request(`${sessionId}/prompt`, 'GET', 'Terminal command failed')).json() as { atPrompt?: unknown };
+    return typeof atPrompt === 'boolean' ? atPrompt : null;
+  },
+  async resize({ sessionId, cols, rows }) {
+    await command(`${sessionId}/resize`, { cols, rows });
+  },
+  async updateAppearance(sessionId, appearance) {
+    await command(`${sessionId}/appearance`, appearance);
+  },
+  async close(sessionId) {
+    await request(sessionId, 'DELETE', 'Terminal command failed');
+    transport.forget(sessionId);
+  },
+  restartSession: async (sessionId, options) => (await command(`${sessionId}/restart`, options)).json(),
+  async forceKill(options) {
+    const response = await command('force-kill', options);
+    const result = await response.json().catch(() => null) as { killedSessionIds?: string[] } | null;
+    const killed = Array.isArray(result?.killedSessionIds) ? result.killedSessionIds : [options.sessionId];
+    for (const sessionId of killed) if (sessionId) transport.forget(sessionId);
+  },
+};
+
 export function resetTerminalTransport(): void {
   transport.dispose();
   transport = new TerminalTransport();

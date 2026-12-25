@@ -6,28 +6,25 @@
  * its own view, if any.
  */
 
+import { isRecord } from '@/lib/isRecord';
 import { hasOnlyKeys, pluginMadeCall } from '../ownership';
 
 export type SubagentStatus = 'queued' | 'running' | 'done' | 'failed' | 'aborted';
 
-export interface SubagentActivity {
+interface SubagentActivity {
   kind: 'tool' | 'text';
-  /** Tool name for `tool` items. */
-  name?: string;
   text: string;
 }
 
-export interface SubagentUsage {
+interface SubagentUsage {
   turns: number;
   input: number;
   output: number;
   cost: number;
-  contextTokens: number;
 }
 
 export interface SubagentRun {
   agent: string;
-  source: string;
   task: string;
   step?: number;
   status: SubagentStatus;
@@ -49,18 +46,10 @@ export const MODE_LABEL: Record<SubagentDetails['mode'], string> = {
   chain: 'Sub-agent chain',
 };
 
-/** Status of the `subagent` tool call itself, from the tool part. */
-type SubagentCallStatus = 'running' | 'completed' | 'error' | 'cancelled' | string | undefined;
-
 const MAX_ACTIVITY = 40;
-const MAX_TEXT = 400;
 
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-);
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-const clip = (text: string, max = MAX_TEXT): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 const STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'done', 'failed', 'aborted']);
 
@@ -73,12 +62,9 @@ export const isLegacySubagentDetails = (metadata: unknown): boolean => (
   && metadata.results.every((result) => isRecord(result) && STATUSES.has(str(result.status)))
 );
 
-/**
- * Whether the Sub-agents plugin made this call. `pluginOn` matters only while
- * the call runs and has no details yet.
- */
-export const isOwnSubagentCall = (metadata: unknown, working?: { pluginOn: boolean }): boolean => (
-  pluginMadeCall({ pluginId: 'subagents', metadata, isLegacyResult: isLegacySubagentDetails, working })
+/** Whether the Sub-agents plugin made the call with these details. */
+export const isOwnSubagentCall = (metadata: unknown): boolean => (
+  pluginMadeCall({ pluginId: 'subagents', metadata, isLegacyResult: isLegacySubagentDetails })
 );
 
 const readUsage = (value: unknown): SubagentUsage => {
@@ -88,36 +74,7 @@ const readUsage = (value: unknown): SubagentUsage => {
     input: num(usage.input),
     output: num(usage.output),
     cost: num(usage.cost),
-    contextTokens: num(usage.contextTokens),
   };
-};
-
-/** A one-line summary of a child's tool call, like Pi's own renderer. */
-export const summarizeToolCall = (name: string, args: unknown): string => {
-  const record = isRecord(args) ? args : {};
-  const path = str(record.file_path) || str(record.path);
-  switch (name) {
-    case 'bash':
-      return `$ ${clip(str(record.command) || '…', 120)}`;
-    case 'read':
-    case 'write':
-    case 'edit':
-    case 'ls':
-      return path ? `${name} ${path}` : name;
-    case 'grep':
-      return `grep /${clip(str(record.pattern), 60)}/${path ? ` in ${path}` : ''}`;
-    case 'find':
-      return `find ${clip(str(record.pattern) || '*', 60)}${path ? ` in ${path}` : ''}`;
-    default: {
-      let preview = '';
-      try {
-        preview = JSON.stringify(args) ?? '';
-      } catch {
-        preview = '';
-      }
-      return preview && preview !== '{}' ? `${name} ${clip(preview, 80)}` : name;
-    }
-  }
 };
 
 const readActivity = (value: unknown): SubagentActivity[] => {
@@ -125,20 +82,19 @@ const readActivity = (value: unknown): SubagentActivity[] => {
   return value.flatMap((item): SubagentActivity[] => {
     if (!isRecord(item)) return [];
     const text = str(item.text);
-    if (item.kind === 'tool') return [{ kind: 'tool', name: str(item.name) || 'tool', text: text || str(item.name) }];
+    if (item.kind === 'tool') return [{ kind: 'tool', text: text || str(item.name) }];
     if (item.kind === 'text' && text) return [{ kind: 'text', text }];
     return [];
   }).slice(-MAX_ACTIVITY);
 };
 
-const readRun = (value: unknown, callStatus: SubagentCallStatus): SubagentRun | null => {
+const readRun = (value: unknown, callIsRunning: boolean): SubagentRun | null => {
   if (!isRecord(value) || !STATUSES.has(str(value.status))) return null;
   let status = str(value.status) as SubagentStatus;
   // A run the call left behind (the call ended without updating it).
-  if ((status === 'running' || status === 'queued') && callStatus !== 'running') status = 'aborted';
+  if ((status === 'running' || status === 'queued') && !callIsRunning) status = 'aborted';
   return {
     agent: str(value.agent) || 'agent',
-    source: str(value.agentSource) || str(value.source) || 'unknown',
     task: str(value.task),
     ...(typeof value.step === 'number' ? { step: value.step } : {}),
     ...(str(value.model) ? { model: str(value.model) } : {}),
@@ -150,12 +106,12 @@ const readRun = (value: unknown, callStatus: SubagentCallStatus): SubagentRun | 
   };
 };
 
-/** The plugin's details as a display model, or `null` when they are not a sub-agent call's. */
-export const parseSubagentDetails = (metadata: unknown, callStatus: SubagentCallStatus): SubagentDetails | null => {
+/** The plugin's details as a display model (`callStatus` is the tool part's own state), or `null` when they are not a sub-agent call's. */
+export const parseSubagentDetails = (metadata: unknown, callStatus: string | undefined): SubagentDetails | null => {
   if (!isRecord(metadata) || !Array.isArray(metadata.results)) return null;
   const mode = metadata.mode === 'parallel' || metadata.mode === 'chain' ? metadata.mode : 'single';
   const runs = metadata.results.flatMap((result) => {
-    const run = readRun(result, callStatus);
+    const run = readRun(result, callStatus === 'running');
     return run ? [run] : [];
   });
   return { mode, runs };
@@ -166,7 +122,6 @@ export const runsFromInput = (input: unknown): SubagentDetails | null => {
   if (!isRecord(input)) return null;
   const queued = (agent: unknown, task: unknown, step?: number): SubagentRun => ({
     agent: str(agent) || 'agent',
-    source: 'unknown',
     task: str(task),
     ...(step !== undefined ? { step } : {}),
     status: 'queued',

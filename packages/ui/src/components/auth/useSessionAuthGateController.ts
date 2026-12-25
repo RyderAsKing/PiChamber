@@ -14,10 +14,6 @@ import {
   registerCurrentDevicePasskey,
 } from '@/lib/passkeys';
 import {
-  resolveStatusCheckFailureState,
-  type GateState,
-} from './sessionAuthGateState';
-import {
   applyDesktopClientToken,
   captureRuntimeIdentity,
   desktopClientAuthMetadata,
@@ -32,19 +28,20 @@ import {
   TRANSIENT_RETRY_BASE_DELAY_MS,
   TRANSIENT_RETRY_MAX_ATTEMPTS,
   TRUST_DEVICE_STORAGE_KEY,
+  type GateState,
 } from './sessionAuthHelpers';
+import { errorMessage as describeError } from '@/lib/errorMessage';
 
 export function useSessionAuthGateController() {
-  const skipAuth = false;
   const showHostSwitcher = React.useMemo(() => isDesktopShell(), []);
-  const [state, setState] = React.useState<GateState>(() => (skipAuth ? 'authenticated' : 'pending'));
+  const [state, setState] = React.useState<GateState>('pending');
   const [password, setPassword] = React.useState('');
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState('');
   const [retryAfter, setRetryAfter] = React.useState<number | undefined>(undefined);
   const [isTunnelLocked, setIsTunnelLocked] = React.useState(false);
   const [passkeyStatus, setPasskeyStatus] = React.useState<PasskeyStatus>(defaultPasskeyStatus);
-  const [supportsPasskeys, setSupportsPasskeys] = React.useState(false);
+  const [supportsPasskeys] = React.useState(() => window.isSecureContext && browserSupportsWebAuthn());
   const [isPasskeyBusy, setIsPasskeyBusy] = React.useState(false);
   const [trustDevice, setTrustDevice] = React.useState<boolean>(() => readStoredTrustDevice());
   // Unlock with the password, then register a passkey for this device: the
@@ -55,20 +52,12 @@ export function useSessionAuthGateController() {
   const canAddPasskeyAfterUnlock = supportsPasskeys && !shouldUseDesktopShellPasswordLogin();
   const [activePasskeyAction, setActivePasskeyAction] = React.useState<'auth' | 'register' | null>(null);
   const passwordInputRef = React.useRef<HTMLInputElement | null>(null);
-  const hasResyncedRef = React.useRef(skipAuth);
 
   React.useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
     window.localStorage.setItem(TRUST_DEVICE_STORAGE_KEY, trustDevice ? 'true' : 'false');
   }, [trustDevice]);
 
   const refreshPasskeyStatus = React.useCallback(async (runtime = captureRuntimeIdentity()) => {
-    if (skipAuth) {
-      return defaultPasskeyStatus;
-    }
-
     try {
       const nextStatus = await fetchPasskeyStatus();
       if (isRuntimeIdentityActive(runtime)) {
@@ -81,37 +70,7 @@ export function useSessionAuthGateController() {
       }
       return defaultPasskeyStatus;
     }
-  }, [skipAuth]);
-
-  React.useEffect(() => {
-    let cancelled = false;
-
-    if (skipAuth) {
-      return;
-    }
-
-    void (async () => {
-      try {
-        if (!window.isSecureContext || !browserSupportsWebAuthn()) {
-          if (!cancelled) {
-            setSupportsPasskeys(false);
-          }
-          return;
-        }
-        if (!cancelled) {
-          setSupportsPasskeys(true);
-        }
-      } catch {
-        if (!cancelled) {
-          setSupportsPasskeys(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [skipAuth]);
+  }, []);
 
   const transientRetryAttemptRef = React.useRef(0);
   const transientRetryTimerRef = React.useRef<number | null>(null);
@@ -143,11 +102,6 @@ export function useSessionAuthGateController() {
   React.useEffect(() => clearTransientRetry, [clearTransientRetry]);
 
   const checkStatus = React.useCallback(async () => {
-    if (skipAuth) {
-      setState('authenticated');
-      return;
-    }
-
     const runtime = captureRuntimeIdentity();
     setState((prev) => (prev === 'authenticated' ? prev : 'pending'));
     try {
@@ -155,7 +109,7 @@ export function useSessionAuthGateController() {
         fetchSessionStatus(),
         refreshPasskeyStatus(runtime),
       ]);
-      const responseText = await response.text();
+      const data = (await response.json().catch(() => null)) as { tunnelLocked?: boolean; retryAfter?: number } | null;
 
       if (!isRuntimeIdentityActive(runtime)) {
         return;
@@ -170,28 +124,16 @@ export function useSessionAuthGateController() {
         return;
       }
       if (response.status === 401) {
-        let data: { tunnelLocked?: boolean; debug?: { hasRefreshToken: boolean; message: string } } = {};
-        try {
-          data = JSON.parse(responseText);
-        } catch {
-          data = {};
-        }
         resetTransientRetry();
-        setIsTunnelLocked(data.tunnelLocked === true);
+        setIsTunnelLocked(data?.tunnelLocked === true);
         setPasskeyStatus(latestPasskeyStatus);
         setState('locked');
         setRetryAfter(undefined);
         return;
       }
       if (response.status === 429) {
-        let data: { retryAfter?: number } = {};
-        try {
-          data = JSON.parse(responseText);
-        } catch {
-          data = {};
-        }
         resetTransientRetry();
-        setRetryAfter(data.retryAfter);
+        setRetryAfter(data?.retryAfter);
         setIsTunnelLocked(false);
         setState('rate-limited');
         return;
@@ -204,11 +146,8 @@ export function useSessionAuthGateController() {
         return;
       }
       console.warn('Failed to check session status:', error);
-      if (
-        resolveStatusCheckFailureState({
-          shouldUseDesktopShellPasswordLogin: shouldUseDesktopShellPasswordLogin(),
-        }) === 'locked'
-      ) {
+      // The app signs in to a remote server itself, which may work where the page's own request did not.
+      if (shouldUseDesktopShellPasswordLogin()) {
         setState('locked');
         setRetryAfter(undefined);
         setIsTunnelLocked(false);
@@ -218,24 +157,17 @@ export function useSessionAuthGateController() {
       setState('error');
       setIsTunnelLocked(false);
     }
-  }, [refreshPasskeyStatus, resetTransientRetry, scheduleTransientRetry, skipAuth]);
+  }, [refreshPasskeyStatus, resetTransientRetry, scheduleTransientRetry]);
 
   React.useEffect(() => {
     checkStatusRef.current = checkStatus;
   }, [checkStatus]);
 
   React.useEffect(() => {
-    if (skipAuth) {
-      return;
-    }
     void checkStatus();
-  }, [checkStatus, skipAuth]);
+  }, [checkStatus]);
 
   React.useEffect(() => {
-    if (skipAuth) {
-      return;
-    }
-
     // Long-lived transports stop retrying on a known authorization failure
     // and notify this gate. Re-check the session status so the mounted flow
     // (password/passkey unlock) takes over; local UI state is preserved.
@@ -243,13 +175,9 @@ export function useSessionAuthGateController() {
       resetTransientRetry();
       void checkStatus();
     });
-  }, [checkStatus, resetTransientRetry, skipAuth]);
+  }, [checkStatus, resetTransientRetry]);
 
   React.useEffect(() => {
-    if (skipAuth) {
-      return;
-    }
-
     return subscribeRuntimeEndpointChanged(() => {
       cancelPasskeyCeremony();
       setPassword('');
@@ -263,13 +191,7 @@ export function useSessionAuthGateController() {
       setState('pending');
       void checkStatus();
     });
-  }, [checkStatus, resetTransientRetry, skipAuth]);
-
-  React.useEffect(() => {
-    if (!skipAuth && state === 'locked') {
-      hasResyncedRef.current = false;
-    }
-  }, [skipAuth, state]);
+  }, [checkStatus, resetTransientRetry]);
 
   React.useEffect(() => {
     if (state === 'locked' && passwordInputRef.current) {
@@ -277,12 +199,6 @@ export function useSessionAuthGateController() {
       passwordInputRef.current.select();
     }
   }, [state]);
-
-  React.useEffect(() => {
-    if (!skipAuth && state === 'authenticated') {
-      hasResyncedRef.current = true;
-    }
-  }, [skipAuth, state]);
 
   const registerPasskeyForCurrentSession = React.useCallback(async () => {
     const runtime = captureRuntimeIdentity();
@@ -306,174 +222,92 @@ export function useSessionAuthGateController() {
     setIsPasskeyBusy(false);
   }, []);
 
-  const handlePasswordUnlock = React.useCallback(
-    async (enrollPasskey: boolean) => {
-      if (isTunnelLocked) {
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isTunnelLocked || !password || isSubmitting) return;
+    if (isPasskeyBusy) cancelActivePasskey();
+
+    const runtime = captureRuntimeIdentity();
+    const requestHeaders = getRuntimeExtraHeadersSync();
+    const refusePassword = () => {
+      setErrorMessage('Incorrect password. Try again.');
+      setState('locked');
+    };
+    const limitAttempts = (seconds?: number) => {
+      setRetryAfter(seconds);
+      setState('rate-limited');
+    };
+    const askShell = () => issueDesktopClientTokenViaShell(password, trustDevice, runtime, requestHeaders);
+    /** Signs in to a remote server through the desktop app. True once that has an outcome. */
+    const signInThroughShell = async (): Promise<boolean> => {
+      if (!shouldUseDesktopShellPasswordLogin()) return false;
+      const login = await askShell();
+      if (!isRuntimeIdentityActive(runtime)) return true;
+      if (login?.token) {
+        setPassword('');
+        if (await applyDesktopClientToken(login.token, runtime, requestHeaders)) setState('authenticated');
+        return true;
+      }
+      if (login?.status === 401) refusePassword();
+      else if (login?.status === 429) limitAttempts();
+      else return false;
+      return true;
+    };
+
+    setIsSubmitting(true);
+    setErrorMessage('');
+    try {
+      if (await signInThroughShell()) return;
+
+      const response = await submitPassword(password, trustDevice);
+      if (!isRuntimeIdentityActive(runtime)) return;
+      if (response.status === 401) return refusePassword();
+      if (response.status === 429) {
+        const data = await response.json().catch(() => ({}));
+        return limitAttempts(data.retryAfter);
+      }
+      if (!response.ok) {
+        setState('error');
         return;
       }
-      if (!password || isSubmitting) {
-        return;
+
+      const payload = (await response.json().catch(() => null)) as { clientToken?: unknown } | null;
+      if (!isRuntimeIdentityActive(runtime)) return;
+      if (shouldIssueDesktopClientToken()) {
+        const granted = typeof payload?.clientToken === 'string' ? payload.clientToken.trim() : '';
+        const fromShell = granted ? '' : (await askShell())?.token;
+        if (!isRuntimeIdentityActive(runtime)) return;
+        const clientToken = granted || fromShell || (await issueDesktopClientToken());
+        if (!isRuntimeIdentityActive(runtime)) return;
+        if (clientToken && !(await applyDesktopClientToken(clientToken, runtime, requestHeaders))) return;
       }
-
-      if (isPasskeyBusy) {
-        cancelActivePasskey();
-      }
-
-      const runtime = captureRuntimeIdentity();
-      const requestHeaders = getRuntimeExtraHeadersSync();
-      setIsSubmitting(true);
-      setErrorMessage('');
-
-      try {
-        if (shouldUseDesktopShellPasswordLogin()) {
-          const shellLogin = await issueDesktopClientTokenViaShell(
-            password,
-            trustDevice,
-            runtime,
-            requestHeaders
-          );
+      setPassword('');
+      if (addPasskey && canAddPasskeyAfterUnlock) {
+        // One attempt per checked box, whatever its outcome: a later
+        // unlock on this screen does not enroll again unless asked.
+        setAddPasskey(false);
+        try {
+          await registerPasskeyForCurrentSession();
           if (!isRuntimeIdentityActive(runtime)) return;
-          if (shellLogin?.token) {
-            setPassword('');
-            setIsTunnelLocked(false);
-            if (!(await applyDesktopClientToken(shellLogin.token, runtime, requestHeaders))) return;
-            setState('authenticated');
-            return;
-          }
-          if (shellLogin?.status === 401) {
-            setErrorMessage('Incorrect password. Try again.');
-            setIsTunnelLocked(false);
-            setState('locked');
-            return;
-          }
-          if (shellLogin?.status === 429) {
-            setRetryAfter(undefined);
-            setIsTunnelLocked(false);
-            setState('rate-limited');
-            return;
-          }
-        }
-
-        const response = await submitPassword(password, trustDevice);
-        if (!isRuntimeIdentityActive(runtime)) return;
-        if (response.ok) {
-          const payload = (await response.json().catch(() => null)) as { clientToken?: unknown } | null;
+          toast.success('Passkey added');
+        } catch (error) {
+          // The endpoint changed mid-ceremony; its own reset owns the gate.
           if (!isRuntimeIdentityActive(runtime)) return;
-          const shouldUseClientToken = shouldIssueDesktopClientToken();
-          let clientToken = '';
-          if (shouldUseClientToken) {
-            clientToken =
-              typeof payload?.clientToken === 'string' && payload.clientToken.trim()
-                ? payload.clientToken.trim()
-                : '';
-            if (!clientToken) {
-              const shellLogin = await issueDesktopClientTokenViaShell(
-                password,
-                trustDevice,
-                runtime,
-                requestHeaders
-              );
-              if (!isRuntimeIdentityActive(runtime)) return;
-              clientToken = shellLogin?.token || (await issueDesktopClientToken());
-              if (!isRuntimeIdentityActive(runtime)) return;
-            }
-          }
-          setPassword('');
-          setIsTunnelLocked(false);
-          if (clientToken) {
-            if (!(await applyDesktopClientToken(clientToken, runtime, requestHeaders))) return;
-          }
-          if (enrollPasskey && supportsPasskeys) {
-            // One attempt per checked box, whatever its outcome: a later
-            // unlock on this screen does not enroll again unless asked.
-            setAddPasskey(false);
-            try {
-              await registerPasskeyForCurrentSession();
-              if (!isRuntimeIdentityActive(runtime)) return;
-              toast.success('Passkey added');
-              setState('authenticated');
-              return;
-            } catch (error) {
-              // The endpoint changed mid-ceremony; its own reset owns the gate.
-              if (!isRuntimeIdentityActive(runtime)) return;
-              if (isPasskeyCeremonyAbort(error)) {
-                toast.message('Passkey setup canceled');
-              } else {
-                const message = error instanceof Error ? error.message : 'Passkey setup failed.';
-                toast.error(message);
-              }
-              setState('authenticated');
-              return;
-            }
-          }
-          setState('authenticated');
-          return;
-        }
-
-        if (response.status === 401) {
-          setErrorMessage('Incorrect password. Try again.');
-          setIsTunnelLocked(false);
-          setState('locked');
-          return;
-        }
-
-        if (response.status === 429) {
-          const data = await response.json().catch(() => ({}));
-          setRetryAfter(data.retryAfter);
-          setIsTunnelLocked(false);
-          setState('rate-limited');
-          return;
-        }
-
-        setErrorMessage('Unexpected response from server.');
-        setIsTunnelLocked(false);
-        setState('error');
-      } catch (error) {
-        if (!isRuntimeIdentityActive(runtime)) return;
-        console.warn('Failed to submit UI password:', error);
-        const shellLogin = shouldUseDesktopShellPasswordLogin()
-          ? await issueDesktopClientTokenViaShell(password, trustDevice, runtime, requestHeaders)
-          : null;
-        if (!isRuntimeIdentityActive(runtime)) return;
-        if (shellLogin?.token) {
-          setPassword('');
-          setIsTunnelLocked(false);
-          if (!(await applyDesktopClientToken(shellLogin.token, runtime, requestHeaders))) return;
-          setState('authenticated');
-          return;
-        }
-        if (shellLogin?.status === 401) {
-          setErrorMessage('Incorrect password. Try again.');
-          setIsTunnelLocked(false);
-          setState('locked');
-          return;
-        }
-        if (shellLogin?.status === 429) {
-          setRetryAfter(undefined);
-          setIsTunnelLocked(false);
-          setState('rate-limited');
-          return;
-        }
-        setErrorMessage('Network error. Check connection and retry.');
-        setIsTunnelLocked(false);
-        setState('error');
-      } finally {
-        if (isRuntimeIdentityActive(runtime)) {
-          setIsSubmitting(false);
+          if (isPasskeyCeremonyAbort(error)) toast.message('Passkey setup canceled');
+          else toast.error(describeError(error, 'Passkey setup failed.'));
         }
       }
-    },
-    [
-      cancelActivePasskey,
-      isPasskeyBusy,
-      isSubmitting,
-      isTunnelLocked,
-      password,
-      registerPasskeyForCurrentSession,
-      supportsPasskeys,
-      trustDevice,
-    ]
-  );
+      setState('authenticated');
+    } catch (error) {
+      if (!isRuntimeIdentityActive(runtime)) return;
+      console.warn('Failed to submit UI password:', error);
+      if (!(await signInThroughShell())) setState('error');
+    } finally {
+      if (isRuntimeIdentityActive(runtime)) {
+        setIsSubmitting(false);
+      }
+    }
+  };
 
   const handlePasskeyUnlock = React.useCallback(async () => {
     if (isSubmitting || !supportsPasskeys) {
@@ -509,7 +343,7 @@ export function useSessionAuthGateController() {
       if (isPasskeyCeremonyAbort(error)) {
         return;
       }
-      const message = error instanceof Error ? error.message : 'Passkey sign-in failed.';
+      const message = describeError(error, 'Passkey sign-in failed.');
       setErrorMessage(message);
     } finally {
       if (isRuntimeIdentityActive(runtime)) {
@@ -524,11 +358,6 @@ export function useSessionAuthGateController() {
     supportsPasskeys,
     trustDevice,
   ]);
-
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    await handlePasswordUnlock(addPasskey && canAddPasskeyAfterUnlock);
-  };
 
   return {
     state,
@@ -553,7 +382,6 @@ export function useSessionAuthGateController() {
     resetTransientRetry,
     checkStatus,
     handleSubmit,
-    handlePasswordUnlock,
     handlePasskeyUnlock,
   };
 }

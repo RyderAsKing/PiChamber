@@ -1,106 +1,65 @@
 /**
- * Shared Chrome DevTools Protocol helpers for PiChamber performance tooling.
- *
- * `scripts/profile-browser.mjs` and `scripts/profile-idle.mjs` both drive Chrome
- * over CDP. Launching, target discovery, and the minimal protocol client live
- * here so both entry points stay thin and behave identically.
+ * Chrome over the DevTools Protocol, for every script here that drives a
+ * browser: launching, finding the page, and a minimal protocol client.
  */
 
 import { spawn } from "node:child_process"
+import { existsSync, readdirSync } from "node:fs"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { createServer } from "node:net"
-import { existsSync } from "node:fs"
-import { platform } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import process from "node:process"
 
-export const wait = (milliseconds) => new Promise((resolveWait) => setTimeout(resolveWait, milliseconds))
+export const wait = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds))
 
-const chromeCandidates = () => {
-  if (platform() === "darwin") {
-    return [
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-      "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-      "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    ]
-  }
-  if (platform() === "win32") {
-    return [
-      join(process.env.PROGRAMFILES ?? "", "Google/Chrome/Application/chrome.exe"),
-      join(process.env["PROGRAMFILES(X86)"] ?? "", "Google/Chrome/Application/chrome.exe"),
-      join(process.env.LOCALAPPDATA ?? "", "Google/Chrome/Application/chrome.exe"),
-    ]
-  }
-  return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+const SYSTEM_CHROME = {
+  darwin: [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  ],
+  win32: ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
+    .map((name) => join(process.env[name] ?? "", "Google/Chrome/Application/chrome.exe")),
+  linux: ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"],
 }
 
-export const resolveChrome = (explicit) => {
+/** Playwright's downloaded browsers, newest first. */
+const playwrightChrome = () => {
+  const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright")
+  if (!existsSync(cache)) return []
+  return readdirSync(cache)
+    .filter((name) => /^chromium-\d+$/.test(name))
+    .sort((left, right) => Number(right.split("-")[1]) - Number(left.split("-")[1]))
+    .flatMap((name) => ["chrome-linux64/chrome", "chrome-linux/chrome", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"]
+      .map((path) => join(cache, name, path)))
+}
+
+const findChrome = (explicit) => {
   if (explicit) {
-    const candidate = resolve(explicit)
-    if (!existsSync(candidate)) throw new Error(`Chrome executable not found: ${candidate}`)
-    return candidate
+    const path = resolve(explicit)
+    if (!existsSync(path)) throw new Error(`Chrome executable not found: ${path}`)
+    return path
   }
-  const candidate = chromeCandidates().find((path) => path && existsSync(path))
-  if (!candidate) throw new Error("Chrome/Chromium was not found. Pass its path with --chrome.")
-  return candidate
+  const found = [...(SYSTEM_CHROME[process.platform] ?? SYSTEM_CHROME.linux), ...playwrightChrome()].find((path) => existsSync(path))
+  if (!found) throw new Error("Chrome/Chromium was not found. Set CHROME to its path, or pass --chrome where the command has it.")
+  return found
 }
 
-export const reservePort = () => new Promise((resolvePort, reject) => {
+const reservePort = () => new Promise((done, fail) => {
   const server = createServer()
-  server.unref()
-  server.on("error", reject)
+  server.on("error", fail)
   server.listen(0, "127.0.0.1", () => {
-    const address = server.address()
-    if (!address || typeof address === "string") {
-      server.close()
-      reject(new Error("Could not reserve a Chrome debugging port"))
-      return
-    }
-    const port = address.port
-    server.close(() => resolvePort(port))
+    const { port } = server.address()
+    server.close(() => done(port))
   })
 })
-
-const waitForJson = async (url, timeoutMs = 15_000) => {
-  const deadline = Date.now() + timeoutMs
-  let lastError
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(url)
-      if (response.ok) return await response.json()
-    } catch (error) {
-      lastError = error
-    }
-    await wait(100)
-  }
-  throw new Error(`Chrome debugging endpoint did not start: ${lastError?.message ?? url}`)
-}
-
-export const createPageTarget = async (port) => {
-  const baseUrl = `http://127.0.0.1:${port}`
-  await waitForJson(`${baseUrl}/json/version`)
-
-  try {
-    const response = await fetch(`${baseUrl}/json/new?${encodeURIComponent("about:blank")}`, { method: "PUT" })
-    if (response.ok) {
-      const target = await response.json()
-      if (target?.type === "page" && target.webSocketDebuggerUrl) return target
-    }
-  } catch {
-    // Some Chromium variants do not expose /json/new; use their startup page.
-  }
-
-  const targets = await waitForJson(`${baseUrl}/json`)
-  const target = targets.find((entry) => entry.type === "page" && entry.webSocketDebuggerUrl)
-  if (!target) throw new Error("Chrome did not expose or create a page target")
-  return target
-}
 
 /**
  * Chrome throttles timers and stops producing frames for windows it considers
  * backgrounded or occluded. A profiling run must never silently measure a
- * throttled renderer, so occlusion and background throttling are disabled for
- * every launch: without these the idle report shows zero layouts per second
- * regardless of how much work the page actually schedules.
+ * throttled renderer, so every launch disables that: without these the idle
+ * report shows zero layouts per second whatever the page schedules.
  */
 const ANTI_THROTTLING_ARGS = [
   "--disable-background-timer-throttling",
@@ -109,22 +68,74 @@ const ANTI_THROTTLING_ARGS = [
   "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
 ]
 
-export const launchChrome = ({ chrome, profileDir, port, headless, extraArgs = [] }) => {
-  const args = [
+const findPage = async (browser, port) => {
+  const deadline = Date.now() + 60_000
+  while (Date.now() < deadline) {
+    // Chrome also exits at once when its profile is open in another window.
+    if (browser.exitCode !== null) throw new Error(`Chrome exited while starting (code ${browser.exitCode}); its profile may be in use`)
+    const targets = await fetch(`http://127.0.0.1:${port}/json`).then((response) => response.json()).catch(() => [])
+    const page = targets.find((target) => target.type === "page" && target.webSocketDebuggerUrl)
+    if (page) return page
+    await wait(100)
+  }
+  throw new Error("Chrome did not expose a page to debug")
+}
+
+const stopChrome = async (browser) => {
+  if (browser.exitCode !== null || browser.signalCode !== null) return
+  const exited = new Promise((done) => browser.once("exit", done))
+  browser.kill("SIGTERM")
+  await Promise.race([exited, wait(5_000)])
+  browser.kill("SIGKILL")
+}
+
+/**
+ * Starts Chrome and connects to its page. `close()` stops it again. Without a
+ * `profileDir` it uses a throwaway profile, removed on close.
+ */
+export const openBrowser = async ({ chrome, profileDir, headless = true, extraArgs = [] } = {}) => {
+  const executable = findChrome(chrome || process.env.CHROME)
+  const profile = profileDir ? resolve(profileDir) : await mkdtemp(join(tmpdir(), "pichamber-chrome-"))
+  await mkdir(profile, { recursive: true })
+  const port = await reservePort()
+  const browser = spawn(executable, [
+    ...(headless ? ["--headless=new", "--disable-gpu"] : []),
+    // Chrome refuses to start as root with its sandbox on.
+    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
     `--remote-debugging-port=${port}`,
-    `--user-data-dir=${profileDir}`,
+    `--user-data-dir=${profile}`,
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",
     ...ANTI_THROTTLING_ARGS,
     ...extraArgs,
     "about:blank",
-  ]
-  if (headless) args.unshift("--headless=new", "--disable-gpu")
-  return spawn(chrome, args, { stdio: "ignore" })
+  ], {
+    stdio: "ignore",
+    // A session bus that hangs holds a headless Chrome's first request for 25 s.
+    env: headless ? { ...process.env, DBUS_SESSION_BUS_ADDRESS: "disabled:" } : process.env,
+  })
+
+  let client
+  const close = async () => {
+    client?.close()
+    await stopChrome(browser)
+    if (!profileDir) await rm(profile, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
+  }
+  try {
+    client = new CdpClient((await findPage(browser, port)).webSocketDebuggerUrl)
+    await client.connect()
+    for (const domain of ["Page", "Runtime", "Performance", "Profiler"]) await client.send(`${domain}.enable`)
+    // Response bodies are never read, so Chrome need not keep them.
+    await client.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+    return { client, executable, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
 }
 
-export class CdpClient {
+class CdpClient {
   constructor(url) {
     this.socket = new WebSocket(url)
     this.nextId = 1
@@ -133,30 +144,42 @@ export class CdpClient {
   }
 
   async connect() {
-    await new Promise((resolveConnect, reject) => {
-      this.socket.addEventListener("open", resolveConnect, { once: true })
-      this.socket.addEventListener("error", reject, { once: true })
+    await new Promise((done, fail) => {
+      this.socket.addEventListener("open", done, { once: true })
+      this.socket.addEventListener("error", fail, { once: true })
     })
     this.socket.addEventListener("message", (event) => {
       const message = JSON.parse(String(event.data))
-      if (message.id) {
-        const pending = this.pending.get(message.id)
-        if (!pending) return
-        this.pending.delete(message.id)
-        if (message.error) pending.reject(new Error(message.error.message))
-        else pending.resolve(message.result ?? {})
+      if (!message.id) {
+        for (const listener of this.listeners.get(message.method) ?? []) listener(message.params ?? {})
         return
       }
-      for (const listener of this.listeners.get(message.method) ?? []) listener(message.params ?? {})
+      const pending = this.pending.get(message.id)
+      this.pending.delete(message.id)
+      if (message.error) pending?.fail(new Error(message.error.message))
+      else pending?.done(message.result ?? {})
+    })
+    // If Chrome exits mid-command, fail the run instead of waiting for a reply that never comes.
+    this.socket.addEventListener("close", () => {
+      for (const { fail } of this.pending.values()) fail(new Error("DevTools socket closed"))
+      this.pending.clear()
     })
   }
 
   send(method, params = {}) {
+    if (this.socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error("DevTools socket is not open"))
     const id = this.nextId++
-    return new Promise((resolveSend, reject) => {
-      this.pending.set(id, { resolve: resolveSend, reject: reject })
+    return new Promise((done, fail) => {
+      this.pending.set(id, { done, fail })
       this.socket.send(JSON.stringify({ id, method, params }))
     })
+  }
+
+  /** Runs an expression in the page and returns its value; throws what it throws. */
+  async evaluate(expression) {
+    const { result, exceptionDetails } = await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    return result?.value ?? null
   }
 
   on(method, listener) {
@@ -167,25 +190,34 @@ export class CdpClient {
   }
 
   once(method, timeoutMs = 15_000) {
-    return new Promise((resolveEvent, reject) => {
+    return new Promise((done, fail) => {
       const timeout = setTimeout(() => {
         unsubscribe()
-        reject(new Error(`Timed out waiting for ${method}`))
+        fail(new Error(`Timed out waiting for ${method}`))
       }, timeoutMs)
       const unsubscribe = this.on(method, (params) => {
         clearTimeout(timeout)
         unsubscribe()
-        resolveEvent(params)
+        done(params)
       })
     })
+  }
+
+  /** Sends a navigation or reload command and waits for the page's load event. */
+  async load(method, params, timeoutMs = 60_000) {
+    const [{ errorText }] = await Promise.all([this.send(method, params), this.once("Page.loadEventFired", timeoutMs)])
+    if (errorText) throw new Error(`${params.url}: ${errorText}`)
+  }
+
+  navigate(url) {
+    return this.load("Page.navigate", { url })
+  }
+
+  reload(ignoreCache = false) {
+    return this.load("Page.reload", { ignoreCache })
   }
 
   close() {
     this.socket.close()
   }
-}
-
-export const evaluateValue = async (client, expression) => {
-  const result = await client.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })
-  return result.result?.value ?? null
 }

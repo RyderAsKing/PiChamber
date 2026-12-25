@@ -1,11 +1,11 @@
 import { normalizePath } from '@/lib/pathNormalization';
-import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
+import { getSafeStorage, onPageEnd, type SafeStorage } from '@/stores/utils/safeStorage';
 import type { PiSessionId } from '@/lib/pi/types';
 import type { LiveSessionRecord, PiSessionCatalogState } from '@/sync/pi-session-catalog';
 
 const STORAGE_KEY = 'pichamber.piSessionCatalog.v1';
 const CACHE_VERSION = 1;
-const DEFAULT_FLUSH_DELAY_MS = 250;
+const FLUSH_DELAY_MS = 250;
 const MAX_RUNTIME_ENTRIES = 4;
 const MAX_DIRECTORIES = 512;
 const MAX_SESSIONS = 2_000;
@@ -14,16 +14,10 @@ const MAX_DIRECTORY_LENGTH = 8_192;
 const MAX_TITLE_LENGTH = 4_096;
 const MAX_PREVIEW_LENGTH = 16_384;
 
-type CachedSession = {
-  id: string;
-  parentId: string | null;
-  title: string;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-  preview?: string;
-  messageCount?: number;
-};
+type CachedSession = Pick<
+  LiveSessionRecord,
+  'id' | 'parentId' | 'title' | 'archived' | 'createdAt' | 'updatedAt' | 'preview' | 'messageCount'
+>;
 
 type CachedDirectory = {
   directory: string;
@@ -40,11 +34,6 @@ type CachedEnvelope = {
   runtimes: Record<string, CachedRuntimeSnapshot>;
 };
 
-type CacheOptions = {
-  flushDelayMs?: number;
-  registerLifecycleListeners?: boolean;
-};
-
 export interface PiSessionCatalogCache {
   read(runtimeKey: string): PiSessionCatalogState | null;
   schedule(runtimeKey: string, catalog: PiSessionCatalogState): void;
@@ -52,67 +41,54 @@ export interface PiSessionCatalogCache {
   dispose(): void;
 }
 
-const isBoundedString = (value: unknown, maxLength: number, allowEmpty = false): value is string => (
-  typeof value === 'string'
-  && value.length <= maxLength
-  && (allowEmpty || value.length > 0)
+const isBoundedString = (value: unknown, maxLength: number): value is string => (
+  typeof value === 'string' && value.length <= maxLength
 );
+
+const isId = (value: unknown): value is PiSessionId => isBoundedString(value, MAX_ID_LENGTH) && value.length > 0;
 
 const isFiniteTimestamp = (value: unknown): value is number => (
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 );
 
+const isCachedSession = (value: unknown): value is CachedSession => {
+  if (!value || typeof value !== 'object') return false;
+  const session = value as Partial<CachedSession>;
+  return isId(session.id)
+    && (session.parentId === null || isId(session.parentId))
+    && isBoundedString(session.title, MAX_TITLE_LENGTH)
+    && typeof session.archived === 'boolean'
+    && isFiniteTimestamp(session.createdAt)
+    && isFiniteTimestamp(session.updatedAt)
+    && (session.preview === undefined || isBoundedString(session.preview, MAX_PREVIEW_LENGTH))
+    && (session.messageCount === undefined
+      || (Number.isSafeInteger(session.messageCount) && session.messageCount >= 0));
+};
+
+/** One damaged entry makes the whole snapshot unusable, so a list is never shown partly right. */
 const decodeSnapshot = (value: unknown): PiSessionCatalogState | null => {
-  if (!value || typeof value !== 'object') return null;
-  const snapshot = value as Partial<CachedRuntimeSnapshot>;
-  if (!isFiniteTimestamp(snapshot.updatedAt) || !Array.isArray(snapshot.directories)) return null;
+  const snapshot = value as Partial<CachedRuntimeSnapshot> | null | undefined;
+  if (!isFiniteTimestamp(snapshot?.updatedAt) || !Array.isArray(snapshot.directories)) return null;
   if (snapshot.directories.length > MAX_DIRECTORIES) return null;
 
   const byId = new Map<PiSessionId, LiveSessionRecord>();
   const byDirectory = new Map<string, readonly PiSessionId[]>();
   const listStatusByDirectory = new Map<string, 'idle'>();
-  let sessionCount = 0;
 
-  for (const candidate of snapshot.directories) {
-    if (!candidate || typeof candidate !== 'object') return null;
-    const directoryValue = (candidate as Partial<CachedDirectory>).directory;
-    const sessionsValue = (candidate as Partial<CachedDirectory>).sessions;
-    if (!isBoundedString(directoryValue, MAX_DIRECTORY_LENGTH) || !Array.isArray(sessionsValue)) return null;
-    const directory = normalizePath(directoryValue);
+  for (const candidate of snapshot.directories as Array<Partial<CachedDirectory> | null>) {
+    if (!isBoundedString(candidate?.directory, MAX_DIRECTORY_LENGTH) || !Array.isArray(candidate.sessions)) return null;
+    const directory = normalizePath(candidate.directory);
     if (!directory || byDirectory.has(directory)) return null;
-    sessionCount += sessionsValue.length;
-    if (sessionCount > MAX_SESSIONS) return null;
+    if (byId.size + candidate.sessions.length > MAX_SESSIONS) return null;
 
-    const ids: PiSessionId[] = [];
-    for (const rawSession of sessionsValue) {
-      if (!rawSession || typeof rawSession !== 'object') return null;
-      const session = rawSession as Partial<CachedSession>;
-      if (!isBoundedString(session.id, MAX_ID_LENGTH)) return null;
-      if (session.parentId !== null && !isBoundedString(session.parentId, MAX_ID_LENGTH)) return null;
-      if (!isBoundedString(session.title, MAX_TITLE_LENGTH, true)) return null;
-      if (typeof session.archived !== 'boolean') return null;
-      if (!isFiniteTimestamp(session.createdAt) || !isFiniteTimestamp(session.updatedAt)) return null;
-      if (session.preview !== undefined && !isBoundedString(session.preview, MAX_PREVIEW_LENGTH, true)) return null;
-      if (session.messageCount !== undefined && (!Number.isSafeInteger(session.messageCount) || session.messageCount < 0)) return null;
-      if (byId.has(session.id)) return null;
-
-      const id = session.id as PiSessionId;
+    for (const session of candidate.sessions as unknown[]) {
+      if (!isCachedSession(session) || byId.has(session.id)) return null;
+      const { id, parentId, title, archived, createdAt, updatedAt, preview, messageCount } = session;
       byId.set(id, {
-        id,
-        directory,
-        parentId: session.parentId as PiSessionId | null,
-        title: session.title,
-        archived: session.archived,
-        createdAt: session.createdAt,
-        updatedAt: session.updatedAt,
-        ...(session.preview !== undefined ? { preview: session.preview } : {}),
-        ...(session.messageCount !== undefined ? { messageCount: session.messageCount } : {}),
-        lifecycle: 'idle',
-        hydrated: false,
+        id, directory, parentId, title, archived, createdAt, updatedAt, preview, messageCount, lifecycle: 'idle',
       });
-      ids.push(id);
     }
-    byDirectory.set(directory, ids);
+    byDirectory.set(directory, candidate.sessions.map((session) => session.id));
     // Cached data is startup continuity, never live authority. The feeder
     // revalidates every restored directory because its status remains idle.
     listStatusByDirectory.set(directory, 'idle');
@@ -121,16 +97,12 @@ const decodeSnapshot = (value: unknown): PiSessionCatalogState | null => {
   return { byId, byDirectory, listStatusByDirectory };
 };
 
-const parseEnvelope = (raw: string | null): CachedEnvelope | null => {
-  if (!raw) return null;
+const parseRuntimes = (raw: string | null): Map<string, CachedRuntimeSnapshot> => {
   try {
-    const parsed = JSON.parse(raw) as Partial<CachedEnvelope>;
-    if (parsed.version !== CACHE_VERSION || !parsed.runtimes || typeof parsed.runtimes !== 'object' || Array.isArray(parsed.runtimes)) return null;
-    const runtimeEntries = Object.entries(parsed.runtimes);
-    if (runtimeEntries.length > MAX_RUNTIME_ENTRIES) return null;
-    return { version: CACHE_VERSION, runtimes: Object.fromEntries(runtimeEntries) };
+    const { version, runtimes } = JSON.parse(raw ?? '{}') as Partial<CachedEnvelope>;
+    return new Map(version === CACHE_VERSION ? Object.entries(runtimes ?? {}) : []);
   } catch {
-    return null;
+    return new Map();
   }
 };
 
@@ -150,16 +122,8 @@ const serializeCatalog = (catalog: PiSessionCatalogState, updatedAt: number): Ca
       if (sessionCount >= MAX_SESSIONS) break;
       const record = catalog.byId.get(id);
       if (!record || normalizePath(record.directory) !== directory) continue;
-      sessions.push({
-        id: record.id,
-        parentId: record.parentId,
-        title: record.title,
-        archived: record.archived,
-        createdAt: record.createdAt,
-        updatedAt: record.updatedAt,
-        ...(record.preview !== undefined ? { preview: record.preview } : {}),
-        ...(record.messageCount !== undefined ? { messageCount: record.messageCount } : {}),
-      });
+      const { parentId, title, archived, createdAt, updatedAt, preview, messageCount } = record;
+      sessions.push({ id, parentId, title, archived, createdAt, updatedAt, preview, messageCount });
       sessionCount += 1;
     }
     directories.push({ directory, sessions });
@@ -167,115 +131,56 @@ const serializeCatalog = (catalog: PiSessionCatalogState, updatedAt: number): Ca
   return { updatedAt, directories };
 };
 
-export const createPiSessionCatalogCache = (
-  storage: Storage = getDeferredSafeStorage(),
-  options: CacheOptions = {},
-): PiSessionCatalogCache => {
-  const flushDelayMs = options.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS;
+export const createPiSessionCatalogCache = (storage: SafeStorage = getSafeStorage()): PiSessionCatalogCache => {
   const pending = new Map<string, PiSessionCatalogState>();
-  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
-  const read = (runtimeKey: string): PiSessionCatalogState | null => {
-    if (!runtimeKey) return null;
-    try {
-      const envelope = parseEnvelope(storage.getItem(STORAGE_KEY));
-      if (!envelope || !Object.prototype.hasOwnProperty.call(envelope.runtimes, runtimeKey)) return null;
-      return decodeSnapshot(envelope.runtimes[runtimeKey]);
-    } catch {
-      return null;
-    }
-  };
+  const readRuntimes = () => parseRuntimes(storage.getItem(STORAGE_KEY));
 
   const flush = () => {
-    if (flushTimer !== null) clearTimeout(flushTimer);
-    flushTimer = null;
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
     if (pending.size === 0) return;
 
-    let envelope: CachedEnvelope = { version: CACHE_VERSION, runtimes: {} };
-    try {
-      const parsed = parseEnvelope(storage.getItem(STORAGE_KEY));
-      if (parsed) envelope = parsed;
-    } catch {
-      // A blocked read leaves only the pending runtime snapshots to write.
-    }
-
-    const runtimeSnapshots = new Map(Object.entries(envelope.runtimes));
-    let monotonicUpdatedAt = [...runtimeSnapshots.values()].reduce(
-      (latest, snapshot) => isFiniteTimestamp(snapshot?.updatedAt) ? Math.max(latest, snapshot.updatedAt) : latest,
-      0,
-    );
+    const runtimes = new Map([...readRuntimes()].filter(([, snapshot]) => decodeSnapshot(snapshot) !== null));
+    // Two saves in one millisecond still have an order, which decides what is dropped first.
+    let updatedAt = Math.max(0, ...[...runtimes.values()].map((snapshot) => snapshot.updatedAt));
     for (const [runtimeKey, catalog] of pending) {
-      monotonicUpdatedAt = Math.max(Date.now(), monotonicUpdatedAt + 1);
-      runtimeSnapshots.set(runtimeKey, serializeCatalog(catalog, monotonicUpdatedAt));
+      updatedAt = Math.max(Date.now(), updatedAt + 1);
+      runtimes.set(runtimeKey, serializeCatalog(catalog, updatedAt));
     }
     pending.clear();
 
-    const retained = [...runtimeSnapshots.entries()]
-      .filter(([, snapshot]) => decodeSnapshot(snapshot) !== null)
+    const retained = [...runtimes]
       .sort(([, left], [, right]) => right.updatedAt - left.updatedAt)
       .slice(0, MAX_RUNTIME_ENTRIES);
-    try {
-      storage.setItem(STORAGE_KEY, JSON.stringify({
-        version: CACHE_VERSION,
-        runtimes: Object.fromEntries(retained),
-      } satisfies CachedEnvelope));
-    } catch {
-      // Best-effort startup cache. Authoritative network loading is unchanged.
-    }
+    storage.setItem(STORAGE_KEY, JSON.stringify({
+      version: CACHE_VERSION,
+      runtimes: Object.fromEntries(retained),
+    } satisfies CachedEnvelope));
   };
 
-  const schedule = (runtimeKey: string, catalog: PiSessionCatalogState) => {
-    if (disposed || !runtimeKey) return;
-    pending.set(runtimeKey, catalog);
-    if (flushTimer !== null) return;
-    flushTimer = setTimeout(flush, Math.max(0, flushDelayMs));
-  };
-
-  const lifecycleFlush = () => flush();
-  const visibilityFlush = () => {
-    if (document.visibilityState === 'hidden') flush();
-  };
-  if (options.registerLifecycleListeners && typeof window !== 'undefined') {
-    window.addEventListener('pagehide', lifecycleFlush, { capture: true });
-    window.addEventListener('beforeunload', lifecycleFlush, { capture: true });
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', visibilityFlush);
-      document.addEventListener('freeze', lifecycleFlush);
-    }
-  }
+  const stopListening = onPageEnd(flush);
 
   return {
-    read,
-    schedule,
+    read: (runtimeKey) => decodeSnapshot(readRuntimes().get(runtimeKey)),
+    schedule: (runtimeKey, catalog) => {
+      if (disposed || !runtimeKey) return;
+      pending.set(runtimeKey, catalog);
+      flushTimer ??= setTimeout(flush, FLUSH_DELAY_MS);
+    },
     flush,
     dispose: () => {
-      if (disposed) return;
       flush();
       disposed = true;
-      if (options.registerLifecycleListeners && typeof window !== 'undefined') {
-        window.removeEventListener('pagehide', lifecycleFlush, { capture: true });
-        window.removeEventListener('beforeunload', lifecycleFlush, { capture: true });
-        if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', visibilityFlush);
-          document.removeEventListener('freeze', lifecycleFlush);
-        }
-      }
+      stopListening();
     },
   };
 };
 
-const noOpCache: PiSessionCatalogCache = {
-  read: () => null,
-  schedule: () => undefined,
-  flush: () => undefined,
-  dispose: () => undefined,
-};
-
 let defaultCache: PiSessionCatalogCache | null = null;
 
-export const getPiSessionCatalogCache = (): PiSessionCatalogCache => {
-  if (typeof window === 'undefined') return noOpCache;
-  defaultCache ??= createPiSessionCatalogCache(getDeferredSafeStorage(), { registerLifecycleListeners: true });
-  return defaultCache;
-};
+export const getPiSessionCatalogCache = (): PiSessionCatalogCache => (
+  defaultCache ??= createPiSessionCatalogCache()
+);

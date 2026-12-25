@@ -14,18 +14,18 @@
 import { normalizeExtensionCommandArgs, parseExtensionCommandName } from './extension-commands.js';
 
 export const CARD_COMPONENTS = Object.freeze(['markdown', 'kv', 'list', 'table', 'progress', 'badges', 'code', 'steps']);
-export const BLOCK_COMPONENTS = Object.freeze([...CARD_COMPONENTS, 'section', 'items', 'actions']);
+const BLOCK_COMPONENTS = Object.freeze([...CARD_COMPONENTS, 'section', 'items', 'actions']);
 const CARD_COMPONENT_SET = new Set(CARD_COMPONENTS);
 const BLOCK_COMPONENT_SET = new Set(BLOCK_COMPONENTS);
 
 export const PANEL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const ITEM_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-export const MAX_BODY_BLOCKS = 200;
+const MAX_BODY_BLOCKS = 200;
 const MAX_BLOCK_DEPTH = 4;
 const MAX_ITEMS_PER_BLOCK = 200;
 // Items in one body, counted through sections and details: a body of many
 // `items` blocks must not reach tens of thousands of rows.
-export const MAX_BODY_ITEMS = 500;
+const MAX_BODY_ITEMS = 500;
 export const MAX_ACTIONS_PER_BLOCK = 8;
 
 const TONES = new Set(['info', 'success', 'warning', 'error', 'neutral']);

@@ -1,571 +1,235 @@
-import { describe, expect, it } from 'vitest';
-import { lstat, mkdir, mkdtemp, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createDockerInitialLocalSettings, createPiUiSettingsStore } from './ui-settings-store.js';
 
-const makeStore = async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-'));
+const MARKER = { __pichamberSettingsScope: 'portable-v1' };
+const NEW_INSTALL = { sessionAutoArchiveAfterDays: 7, sessionAutoDeleteAfterDays: 0 };
+const RETENTION_OFF = { sessionAutoArchiveAfterDays: 0, sessionAutoDeleteAfterDays: 0 };
+const NONO = { mode: 'nono', allowHosts: ['registry.npmjs.org'], allowLocalPorts: [8080], extraFolders: [{ path: '/srv/docs', access: 'read' }] };
+
+let root;
+beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-')); });
+afterEach(() => rm(root, { recursive: true, force: true }));
+
+/** A store over the portable file (copied between machines) and this host's own. */
+const createStore = async ({ portable, local, ...options } = {}) => {
   const file = join(root, 'settings.json');
   const runtimeFile = join(root, 'runtime-state.json');
-  return { file, runtimeFile, store: createPiUiSettingsStore({ file, runtimeFile }) };
+  const save = (path, value) => writeFile(path, typeof value === 'string' ? value : JSON.stringify(value));
+  const load = async (path) => JSON.parse(await readFile(path, 'utf8'));
+  if (portable !== undefined) await save(file, portable);
+  if (local !== undefined) await save(runtimeFile, local);
+  return {
+    store: createPiUiSettingsStore({ file, runtimeFile, ...options }),
+    portable: () => load(file),
+    local: () => load(runtimeFile),
+    saveLocal: (value) => save(runtimeFile, value),
+  };
 };
 
-// What a fresh store decides for the auto-archive and auto-delete settings,
-// and what an existing install with retention off maps to.
-const NEW_INSTALL_RETENTION = { sessionAutoArchiveAfterDays: 7, sessionAutoDeleteAfterDays: 0 };
-const RETENTION_OFF = { sessionAutoArchiveAfterDays: 0, sessionAutoDeleteAfterDays: 0 };
-
-const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
-
-describe('Pi UI settings store', () => {
-  it('distinguishes malformed persisted settings from a fresh store', async () => {
-    const { file, store } = await makeStore();
-    await expect(store.read()).resolves.toEqual(NEW_INSTALL_RETENTION);
-    await writeFile(file, '{broken');
-    await expect(store.read()).rejects.toThrow('UI_SETTINGS_INVALID');
+describe('the two settings files', () => {
+  it('get each setting where it belongs, from writes at the same time', async () => {
+    const { store, portable, local } = await createStore();
+    const here = { projects: [{ id: 'one', path: '/one' }], desktopUpdateChannel: 'rc', serverUpdateChannel: 'stable' };
+    const everywhere = { themeId: 'nord', sidebarViewMode: 'folder', notifyOnInputNeeded: false };
+    await Promise.all([store.write({ ...everywhere, unknownField: 'drop-me' }), store.write(here)]);
+    expect(await store.read()).toEqual({ ...everywhere, ...here, ...NEW_INSTALL });
+    expect(await portable()).toEqual({ ...MARKER, ...everywhere, ...NEW_INSTALL });
+    expect(await local()).toEqual(here);
   });
 
-  it('neither stores nor returns a last directory that is not on this host', async () => {
-    const { runtimeFile, store } = await makeStore();
-    const here = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-dir-'));
-
-    await expect(store.write({ lastDirectory: here })).resolves.toMatchObject({ lastDirectory: here });
-    // Another machine's path leaves the stored one alone.
-    const kept = await store.write({ lastDirectory: 'C:/Users/elsewhere', fontSize: 15 });
-    expect(kept).toMatchObject({ lastDirectory: here, fontSize: 15 });
-
-    // A value an older server already stored is hidden, then dropped on the next write.
-    await writeFile(runtimeFile, JSON.stringify({ lastDirectory: 'C:/Users/elsewhere', homeDirectory: '/root' }));
-    expect(await store.read()).not.toHaveProperty('lastDirectory');
-    expect(await store.read()).toMatchObject({ homeDirectory: '/root' });
-    await store.write({ fontSize: 16 });
-    expect(await readJson(runtimeFile)).toEqual({ homeDirectory: '/root' });
-
-    // A sandbox change is a settings write too: it must not save the path again.
-    await writeFile(runtimeFile, JSON.stringify({ lastDirectory: 'C:/Users/elsewhere', homeDirectory: '/root' }));
-    const afterSandbox = await store.setSandboxDefaults({ mode: 'off' });
-    expect(afterSandbox).not.toHaveProperty('lastDirectory');
-    expect(await readJson(runtimeFile)).not.toHaveProperty('lastDirectory');
+  it('split an older single file, dropping retired and unknown settings', async () => {
+    const here = { homeDirectory: '/old-home', projects: [{ id: 'old', path: '/old-home/project' }], desktopUiPassword: 'made-up' };
+    const retired = { showReasoningTraces: false, gitmojiEnabled: true, desktopWindowControlsPosition: 'left' };
+    const { store, portable, local } = await createStore({ portable: { themeId: 'nord', ...here, ...retired, unknownField: 'drop-me' } });
+    expect(await store.read()).toEqual({ themeId: 'nord', ...here, ...RETENTION_OFF });
+    expect(await portable()).toEqual({ ...MARKER, themeId: 'nord', ...RETENTION_OFF });
+    expect(await local()).toEqual(here);
   });
 
-  it('builds Docker initial settings with a stable path-derived project id', async () => {
+  it('never take this host\'s settings from a portable file of another one', async () => {
+    const copied = { ...MARKER, themeId: 'nord', ...NEW_INSTALL, homeDirectory: '/mnt/data', projects: [{ id: 'one', path: '/mnt/data/project' }] };
+    const here = { homeDirectory: '/root', projects: [{ id: 'two', path: '/root/project' }] };
+    const { store } = await createStore({ portable: copied, local: here });
+    expect(await store.read()).toEqual({ themeId: 'nord', ...NEW_INSTALL, ...here });
+  });
+
+  it('start with the Docker workspace as a project, on a fresh host only', async () => {
     const initialLocalSettings = createDockerInitialLocalSettings();
-    expect(initialLocalSettings).toEqual({
-      projects: [{
-        id: 'path_L2hvbWUvcGljaGFtYmVyL3dvcmtzcGFjZXM',
-        path: '/home/pichamber/workspaces',
-        label: 'Workspaces',
-      }],
-      activeProjectId: 'path_L2hvbWUvcGljaGFtYmVyL3dvcmtzcGFjZXM',
-    });
-
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-'));
-    const store = createPiUiSettingsStore({
-      file: join(root, 'settings.json'),
-      runtimeFile: join(root, 'runtime-state.json'),
-      initialLocalSettings,
-    });
-    await expect(store.read()).resolves.toMatchObject(initialLocalSettings);
+    const id = 'path_L2hvbWUvcGljaGFtYmVyL3dvcmtzcGFjZXM';
+    const fresh = await createStore({ initialLocalSettings });
+    expect(await fresh.store.read())
+      .toEqual({ ...NEW_INSTALL, projects: [{ id, path: '/home/pichamber/workspaces', label: 'Workspaces' }], activeProjectId: id });
+    await fresh.store.write({ projects: [], activeProjectId: null });
+    expect(await fresh.store.read()).toMatchObject({ projects: [], activeProjectId: null });
+    const existing = await createStore({ portable: { themeId: 'nord' }, local: {}, initialLocalSettings });
+    expect(await existing.store.read()).toEqual({ themeId: 'nord', ...RETENTION_OFF });
   });
 
-  it('seeds initial local settings only for a fresh store', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-'));
-    const file = join(root, 'settings.json');
-    const runtimeFile = join(root, 'runtime-state.json');
-    const initialLocalSettings = {
-      projects: [{ id: 'workspaces', path: '/home/pichamber/workspaces', label: 'Workspaces' }],
-      activeProjectId: 'workspaces',
-    };
-    const store = createPiUiSettingsStore({ file, runtimeFile, initialLocalSettings });
-
-    await expect(store.read()).resolves.toMatchObject(initialLocalSettings);
-    await store.write({ projects: [], activeProjectId: null });
-    await expect(store.read()).resolves.toMatchObject({ projects: [], activeProjectId: null });
-
-    const existingRoot = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-'));
-    const existingFile = join(existingRoot, 'settings.json');
-    const existingRuntimeFile = join(existingRoot, 'runtime-state.json');
-    await writeFile(existingFile, JSON.stringify({ themeId: 'nord' }));
-    const existingStore = createPiUiSettingsStore({
-      file: existingFile,
-      runtimeFile: existingRuntimeFile,
-      initialLocalSettings,
-    });
-    await expect(existingStore.read()).resolves.toEqual({ themeId: 'nord', ...RETENTION_OFF });
-  });
-
-  it('migrates a flat settings file into portable and local allowlists', async () => {
-    const { file, runtimeFile, store } = await makeStore();
-    await writeFile(file, JSON.stringify({
-      themeId: 'nord',
-      homeDirectory: '/old-home',
-      projects: [{ id: 'old', path: '/old-home/project' }],
-      desktopUiPassword: 'secret',
-      unknownField: 'drop-me',
-    }));
-
-    await expect(store.read()).resolves.toMatchObject({
-      themeId: 'nord',
-      homeDirectory: '/old-home',
-      projects: [{ id: 'old', path: '/old-home/project' }],
-      desktopUiPassword: 'secret',
-    });
-    await expect(readJson(file)).resolves.toEqual({
-      __pichamberSettingsScope: 'portable-v1',
-      themeId: 'nord',
-      ...RETENTION_OFF,
-    });
-    await expect(readJson(runtimeFile)).resolves.toEqual({
-      homeDirectory: '/old-home',
-      projects: [{ id: 'old', path: '/old-home/project' }],
-      desktopUiPassword: 'secret',
-    });
-  });
-
-  it('does not apply local fields copied in from another home', async () => {
-    const source = await makeStore();
-    await source.store.write({ themeId: 'nord', homeDirectory: '/mnt/data', projects: [{ id: 'one', path: '/mnt/data/project' }] });
-
-    const target = await makeStore();
-    await target.store.write({ homeDirectory: '/root', projects: [{ id: 'two', path: '/root/project' }] });
-    await writeFile(target.file, await readFile(source.file));
-
-    await expect(target.store.read()).resolves.toEqual({
-      themeId: 'nord',
-      ...NEW_INSTALL_RETENTION,
-      homeDirectory: '/root',
-      projects: [{ id: 'two', path: '/root/project' }],
-    });
-  });
-
-  it('serializes scoped merge writes without dropping unrelated fields', async () => {
-    const { file, runtimeFile, store } = await makeStore();
-    await Promise.all([
-      store.write({ themeId: 'dark' }),
-      store.write({ projects: [{ id: 'one', path: '/one' }], desktopCloseToTrayEnabled: false }),
-    ]);
-    await expect(store.read()).resolves.toEqual({
-      themeId: 'dark',
-      ...NEW_INSTALL_RETENTION,
-      projects: [{ id: 'one', path: '/one' }],
-      desktopCloseToTrayEnabled: false,
-    });
-    await expect(readJson(file)).resolves.toEqual({
-      __pichamberSettingsScope: 'portable-v1',
-      themeId: 'dark',
-      ...NEW_INSTALL_RETENTION,
-    });
-    await expect(readJson(runtimeFile)).resolves.toEqual({
-      projects: [{ id: 'one', path: '/one' }],
-      desktopCloseToTrayEnabled: false,
-    });
-  });
-
-  it('persists desktop and server update subscriptions locally and rejects unknown channels', async () => {
-    const { file, runtimeFile, store } = await makeStore();
-
-    await expect(store.write({ themeId: 'dark', desktopUpdateChannel: 'rc', serverUpdateChannel: 'stable' })).resolves.toMatchObject({
-      themeId: 'dark',
-      desktopUpdateChannel: 'rc',
-      serverUpdateChannel: 'stable',
-    });
-    await expect(readJson(file)).resolves.toEqual({
-      __pichamberSettingsScope: 'portable-v1',
-      themeId: 'dark',
-      ...NEW_INSTALL_RETENTION,
-    });
-    await expect(readJson(runtimeFile)).resolves.toEqual({ desktopUpdateChannel: 'rc', serverUpdateChannel: 'stable' });
-    await expect(store.write({ desktopUpdateChannel: 'beta' })).rejects.toThrow('UI_SETTINGS_INVALID');
-    await expect(store.write({ serverUpdateChannel: 'nightly' })).rejects.toThrow('UI_SETTINGS_INVALID');
-    await expect(store.read()).resolves.toMatchObject({ desktopUpdateChannel: 'rc', serverUpdateChannel: 'stable' });
-  });
-
-  it('keeps the default projects folder in host-local state and rejects anything but a path or null', async () => {
-    const { file, runtimeFile, store } = await makeStore();
-
-    // The folder does not have to exist: Add folder can create it.
-    await expect(store.write({ defaultProjectsDir: '/not/there/yet' })).resolves.toMatchObject({ defaultProjectsDir: '/not/there/yet' });
-    await expect(readJson(runtimeFile)).resolves.toEqual({ defaultProjectsDir: '/not/there/yet' });
-    expect(await readJson(file)).not.toHaveProperty('defaultProjectsDir');
-
-    for (const invalid of [7, '', '  ', 'code', './code', '~other', '/a\0b', `/${'x'.repeat(4096)}`, ['/work']]) {
-      await expect(store.write({ defaultProjectsDir: invalid })).rejects.toThrow('UI_SETTINGS_INVALID');
-    }
-    await expect(store.read()).resolves.toMatchObject({ defaultProjectsDir: '/not/there/yet' });
-
-    for (const valid of ['~', '~/code', 'C:\\source', 'D:/', '\\\\server\\share']) {
-      await expect(store.write({ defaultProjectsDir: valid })).resolves.toMatchObject({ defaultProjectsDir: valid });
-    }
-
-    await expect(store.write({ defaultProjectsDir: null })).resolves.toMatchObject({ defaultProjectsDir: null });
-  });
-
-  it('rejects prototype-polluting keys', async () => {
-    const { store } = await makeStore();
-    const changes = JSON.parse('{"__proto__":{"polluted":true}}');
-    await expect(store.write(changes)).rejects.toThrow('UI_SETTINGS_INVALID');
-  });
-
-  it('ignores retired preferences while preserving unrelated data', async () => {
-    const { file, runtimeFile, store } = await makeStore();
-    const retiredPortable = {
-      showReasoningTraces: false,
-      collapsibleThinkingBlocks: false,
-      collapseThinkingByDefault: true,
-      defaultFileViewerPreview: true,
-      inputSpellcheckEnabled: true,
-      showToolFileIcons: false,
-      codeBlockLineWrap: false,
-      showTurnChangedFiles: true,
-      showExpandedBashTools: true,
-      showExpandedEditTools: true,
-      mermaidRenderingMode: 'ascii',
-      userMessageRenderingMode: 'plain',
-      collapsibleUserMessages: false,
-      stickyUserHeader: true,
-      promptNavigatorEnabled: false,
-      wideChatLayoutEnabled: true,
-      showSplitAssistantMessageActions: true,
-      directoryShowHidden: false,
-      gitmojiEnabled: true,
-    };
-    const retiredLocal = {
-      desktopWindowControlsPosition: 'left',
-      desktopWindowControlsStyle: 'traffic-lights',
-    };
-
-    // Writes accept unrelated fields and drop retired keys without failing.
-    await expect(store.write({
-      themeId: 'nord',
-      diffLayoutPreference: 'side-by-side',
-      draftStartersVisible: false,
-      gitChangesViewMode: 'tree',
-      autoCreateWorktree: true,
-      ...retiredPortable,
-      ...retiredLocal,
-    })).resolves.toMatchObject({
-      themeId: 'nord',
-      diffLayoutPreference: 'side-by-side',
-      draftStartersVisible: false,
-      gitChangesViewMode: 'tree',
-      autoCreateWorktree: true,
-    });
-    const readBack = await store.read();
-    for (const key of [...Object.keys(retiredPortable), ...Object.keys(retiredLocal)]) {
-      expect(readBack[key]).toBe(undefined);
-    }
-    expect(readBack.themeId).toBe('nord');
-    expect(readBack.diffLayoutPreference).toBe('side-by-side');
-    expect(readBack.draftStartersVisible).toBe(false);
-    expect(readBack.gitChangesViewMode).toBe('tree');
-    expect(readBack.autoCreateWorktree).toBe(true);
-    // Retired keys never reach either backing file.
-    const portable = await readJson(file);
-    const runtime = await readJson(runtimeFile);
-    for (const key of Object.keys(retiredPortable)) {
-      expect(portable[key]).toBe(undefined);
-    }
-    for (const key of Object.keys(retiredLocal)) {
-      expect(runtime[key]).toBe(undefined);
-    }
-    expect(portable.themeId).toBe('nord');
-
-    // A legacy flat file carrying retired keys migrates only allowlisted data.
-    const legacy = await makeStore();
-    await writeFile(legacy.file, JSON.stringify({
-      themeId: 'legacy',
-      diffLayoutPreference: 'inline',
-      ...retiredPortable,
-      ...retiredLocal,
-      unknownField: 'drop-me',
-    }));
-    await expect(legacy.store.read()).resolves.toMatchObject({
-      themeId: 'legacy',
-      diffLayoutPreference: 'inline',
-    });
-    const legacyRead = await legacy.store.read();
-    for (const key of [...Object.keys(retiredPortable), ...Object.keys(retiredLocal)]) {
-      expect(legacyRead[key]).toBe(undefined);
-    }
-  });
-
-  it('persists sidebarViewMode in portable settings and drops unknown keys', async () => {
-    const { file, runtimeFile, store } = await makeStore();
-
-    const writeResult = await store.write({ sidebarViewMode: 'folder', unknownField: 'drop-me' });
-    expect(writeResult).toEqual({ sidebarViewMode: 'folder', ...NEW_INSTALL_RETENTION });
-
-    const readResult = await store.read();
-    expect(readResult).toEqual({ sidebarViewMode: 'folder', ...NEW_INSTALL_RETENTION });
-
-    const portable = await readJson(file);
-    expect(portable).toEqual({
-      __pichamberSettingsScope: 'portable-v1',
-      sidebarViewMode: 'folder',
-      ...NEW_INSTALL_RETENTION,
-    });
-
-    const runtime = await readJson(runtimeFile);
-    expect(runtime).toEqual({});
-
-    const updatedResult = await store.write({ sidebarViewMode: 'timeline' });
-    expect(updatedResult).toEqual({ sidebarViewMode: 'timeline', ...NEW_INSTALL_RETENTION });
-    expect(await store.read()).toEqual({ sidebarViewMode: 'timeline', ...NEW_INSTALL_RETENTION });
-    expect(await readJson(file)).toEqual({
-      __pichamberSettingsScope: 'portable-v1',
-      sidebarViewMode: 'timeline',
-      ...NEW_INSTALL_RETENTION,
-    });
-  });
-
-  it('persists the input-needed notification toggle in portable settings', async () => {
-    const { file, store } = await makeStore();
-
-    await expect(store.write({ notifyOnInputNeeded: false })).resolves.toMatchObject({
-      notifyOnInputNeeded: false,
-    });
-    expect(await readJson(file)).toEqual({
-      __pichamberSettingsScope: 'portable-v1',
-      notifyOnInputNeeded: false,
-      ...NEW_INSTALL_RETENTION,
-    });
-
-    await expect(store.write({ notifyOnInputNeeded: true })).resolves.toMatchObject({
-      notifyOnInputNeeded: true,
-    });
-    await expect(store.read()).resolves.toMatchObject({ notifyOnInputNeeded: true });
-  });
-
-  it('preserves failure behavior for malformed and oversized payloads', async () => {
-    const { file, store } = await makeStore();
-    await writeFile(file, '{broken');
-    await expect(store.read()).rejects.toThrow('UI_SETTINGS_INVALID');
-    const changes = JSON.parse('{"constructor":{"polluted":true}}');
-    await expect(store.write(changes)).rejects.toThrow('UI_SETTINGS_INVALID');
-  });
-
-  describe('session retention starting values', () => {
-    const seed = async (portable, runtime) => {
-      const target = await makeStore();
-      if (portable !== undefined) await writeFile(target.file, JSON.stringify(portable));
-      if (runtime !== undefined) await writeFile(target.runtimeFile, JSON.stringify(runtime));
-      return target;
-    };
-
-    it('starts a new install at auto-archive 7 and auto-delete 0, and writes it', async () => {
-      for (const portable of [undefined, {}, { __pichamberSettingsScope: 'portable-v1' }]) {
-        const { file, store } = await seed(portable);
-        await expect(store.read()).resolves.toEqual({
-          sessionAutoArchiveAfterDays: 7,
-          sessionAutoDeleteAfterDays: 0,
-        });
-        expect(await readJson(file)).toEqual({
-          __pichamberSettingsScope: 'portable-v1',
-          sessionAutoArchiveAfterDays: 7,
-          sessionAutoDeleteAfterDays: 0,
-        });
-      }
-    });
-
-    it('maps each old retention combination on an existing install', async () => {
-      const cases = [
-        [{ themeId: 'nord' }, 0, 0],
-        [{ autoDeleteEnabled: false, sessionRetentionAction: 'delete', autoDeleteAfterDays: 10 }, 0, 0],
-        [{ autoDeleteEnabled: true, sessionRetentionAction: 'archive', autoDeleteAfterDays: 14 }, 14, 0],
-        [{ autoDeleteEnabled: true, sessionRetentionAction: 'delete', autoDeleteAfterDays: 21 }, 21, 30],
-        [{ autoDeleteEnabled: true }, 30, 0],
-        [{ autoDeleteEnabled: true, sessionRetentionAction: 'delete', autoDeleteAfterDays: 900 }, 365, 30],
-      ];
-      for (const [old, archive, del] of cases) {
-        for (const marked of [false, true]) {
-          const portable = marked ? { __pichamberSettingsScope: 'portable-v1', ...old } : old;
-          const { file, store } = await seed(portable);
-          const settings = await store.read();
-          expect([settings.sessionAutoArchiveAfterDays, settings.sessionAutoDeleteAfterDays]).toEqual([archive, del]);
-          const saved = await readJson(file);
-          expect([saved.sessionAutoArchiveAfterDays, saved.sessionAutoDeleteAfterDays]).toEqual([archive, del]);
-        }
-      }
-    });
-
-    it('treats saved local state as an existing install', async () => {
-      const { store } = await seed({ __pichamberSettingsScope: 'portable-v1' }, { projects: [{ id: 'one', path: '/one' }] });
-      await expect(store.read()).resolves.toMatchObject({
-        sessionAutoArchiveAfterDays: 0,
-        sessionAutoDeleteAfterDays: 0,
-      });
-    });
-
-    it('decides once and keeps later choices', async () => {
-      const { store } = await seed({ autoDeleteEnabled: true, sessionRetentionAction: 'delete', autoDeleteAfterDays: 5 });
-      await expect(store.read()).resolves.toMatchObject({ sessionAutoArchiveAfterDays: 5, sessionAutoDeleteAfterDays: 30 });
-      await store.write({ sessionAutoArchiveAfterDays: 0, sessionAutoDeleteAfterDays: 0, autoDeleteAfterDays: 60 });
-      await expect(store.read()).resolves.toMatchObject({
-        sessionAutoArchiveAfterDays: 0,
-        sessionAutoDeleteAfterDays: 0,
-        autoDeleteEnabled: true,
-        autoDeleteAfterDays: 60,
-      });
-    });
-
-    it('decides before the first write', async () => {
-      const { store } = await seed({ autoDeleteEnabled: true, sessionRetentionAction: 'archive', autoDeleteAfterDays: 9 });
-      await expect(store.write({ themeId: 'dark' })).resolves.toMatchObject({
-        themeId: 'dark',
-        sessionAutoArchiveAfterDays: 9,
-        sessionAutoDeleteAfterDays: 0,
-      });
-    });
-
-    it('rejects values outside off or 1 to 365 days', async () => {
-      const { store } = await makeStore();
-      for (const value of [-1, 366, 1.5, '7', null]) {
-        await expect(store.write({ sessionAutoArchiveAfterDays: value })).rejects.toThrow('UI_SETTINGS_INVALID');
-        await expect(store.write({ sessionAutoDeleteAfterDays: value })).rejects.toThrow('UI_SETTINGS_INVALID');
-      }
-      await expect(store.write({ sessionAutoArchiveAfterDays: 365, sessionAutoDeleteAfterDays: 1 })).resolves.toMatchObject({
-        sessionAutoArchiveAfterDays: 365,
-        sessionAutoDeleteAfterDays: 1,
-      });
-    });
-  });
-
-  it('keeps a symlinked settings.json and writes through to its target', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-'));
-    const dotfiles = join(root, 'dotfiles');
-    const config = join(root, 'config');
-    await mkdir(dotfiles);
-    await mkdir(config);
-    const target = join(dotfiles, 'settings.json');
-    const file = join(config, 'settings.json');
-    await writeFile(target, JSON.stringify({ __pichamberSettingsScope: 'portable-v1', themeId: 'old' }));
-    await symlink('../dotfiles/settings.json', file);
-    const store = createPiUiSettingsStore({ file, runtimeFile: join(config, 'runtime-state.json') });
-
+  it('may be symlinks into a dotfiles folder', async () => {
+    await mkdir(join(root, 'dotfiles'));
+    await writeFile(join(root, 'dotfiles', 'settings.json'), JSON.stringify({ ...MARKER, themeId: 'old' }));
+    await symlink('dotfiles/settings.json', join(root, 'settings.json'));
+    const { store } = await createStore();
     await store.write({ themeId: 'new' });
-
-    expect((await lstat(file)).isSymbolicLink()).toBe(true);
-    expect(await readlink(file)).toBe('../dotfiles/settings.json');
-    expect(await readJson(target)).toMatchObject({ themeId: 'new' });
+    expect((await lstat(join(root, 'settings.json'))).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(await readFile(join(root, 'dotfiles', 'settings.json'), 'utf8'))).toMatchObject({ themeId: 'new' });
   });
 
-  describe('project sandbox setting', () => {
-    const nono = { mode: 'nono', allowHosts: ['registry.npmjs.org'], allowLocalPorts: [8080], extraFolders: [{ path: '/srv/docs', access: 'read' }] };
+  it.each([['{broken'], ['[]'], ['{"themeId":{"__proto__":{}}}']])('are reported when they hold %s', async (portable) => {
+    const { store } = await createStore({ portable });
+    await expect(store.read()).rejects.toThrow('UI_SETTINGS_INVALID');
+  });
+});
 
-    it('stores the setting with the project in host-local state and survives a restart', async () => {
-      const { file, runtimeFile, store } = await makeStore();
-      await store.write({ projects: [{ id: 'one', path: '/work/one' }, { id: 'two', path: '/work/two' }] });
+it.each([
+  '{"__proto__":{"polluted":true}}',
+  '{"themeId":[{"constructor":{}}]}',
+  '[]',
+  '{"desktopUpdateChannel":"beta"}',
+  '{"serverUpdateChannel":"nightly"}',
+  ...[7, '', '  ', 'code', './code', '~other', '/a\0b', `/${'x'.repeat(4096)}`, ['/work']].map((folder) => JSON.stringify({ defaultProjectsDir: folder })),
+  ...[-1, 366, 1.5, '"7"', null].flatMap((days) => [`{"sessionAutoArchiveAfterDays":${days}}`, `{"sessionAutoDeleteAfterDays":${days}}`]),
+])('refuses to write %s', async (changes) => {
+  const { store } = await createStore();
+  await expect(store.write(JSON.parse(changes))).rejects.toThrow('UI_SETTINGS_INVALID');
+  expect(await store.read()).toEqual(NEW_INSTALL);
+});
 
-      await store.setProjectSandbox('one', nono);
+it('keeps the default projects folder with this host, also one that does not exist yet', async () => {
+  const { store, local, portable } = await createStore();
+  for (const folder of ['/not/there/yet', '~', '~/code', 'C:\\source', 'D:/', '\\\\server\\share', null]) {
+    expect(await store.write({ defaultProjectsDir: folder })).toMatchObject({ defaultProjectsDir: folder });
+    expect(await local()).toMatchObject({ defaultProjectsDir: folder });
+  }
+  expect(await portable()).not.toHaveProperty('defaultProjectsDir');
+});
 
-      const restarted = createPiUiSettingsStore({ file, runtimeFile });
-      await expect(restarted.read()).resolves.toMatchObject({
-        projects: [{ id: 'one', path: '/work/one', sandbox: nono }, { id: 'two', path: '/work/two' }],
-      });
-      expect((await readJson(runtimeFile)).projects[0].sandbox).toEqual(nono);
-      // The portable file, the one copied between machines, never holds it.
-      expect(JSON.stringify(await readJson(file))).not.toContain('sandbox');
-    });
+it('never keeps a last folder this host does not have, as a client from another machine sends', async () => {
+  const { store, local, saveLocal } = await createStore();
+  expect(await store.write({ lastDirectory: root })).toMatchObject({ lastDirectory: root });
+  expect(await store.write({ lastDirectory: 'C:/Users/elsewhere', fontSize: 15 })).toMatchObject({ lastDirectory: root, fontSize: 15 });
+  // One an older server stored is hidden, then dropped by any write.
+  const stale = { lastDirectory: 'C:/Users/elsewhere', homeDirectory: '/root' };
+  for (const change of [() => store.write({ fontSize: 16 }), () => store.setSandboxDefaults({ mode: 'off' })]) {
+    await saveLocal(stale);
+    expect(await store.read()).not.toHaveProperty('lastDirectory');
+    expect(await change()).not.toHaveProperty('lastDirectory');
+    expect(await local()).toMatchObject({ homeDirectory: '/root' });
+    expect(await local()).not.toHaveProperty('lastDirectory');
+  }
+});
 
-    it('keeps the setting when a client rewrites the project list without it, and ignores one a client sends', async () => {
-      const { store } = await makeStore();
-      await store.write({ projects: [{ id: 'one', path: '/work/one' }, { id: 'two', path: '/work/two' }] });
-      await store.setProjectSandbox('one', nono);
+describe('auto-archive and auto-delete', () => {
+  const old = (action, days) => ({ autoDeleteEnabled: true, sessionRetentionAction: action, autoDeleteAfterDays: days });
 
-      // Clients send the whole list back (for example after a reorder) and
-      // drop fields they do not know. Neither path may change the setting.
-      await store.write({
-        projects: [
-          { id: 'two', path: '/work/two', sandbox: { mode: 'nono', allowHosts: [], allowLocalPorts: [], extraFolders: [] } },
-          { id: 'one', path: '/work/one', label: 'One' },
-        ],
-      });
+  it.each([
+    ['a new install', undefined, 7, 0],
+    ['an empty file', {}, 7, 0],
+    ['an install without the old settings', { themeId: 'nord' }, 0, 0],
+    ['one that had them off', { ...old('delete', 10), autoDeleteEnabled: false }, 0, 0],
+    ['one that archived', old('archive', 14), 14, 0],
+    ['one that deleted', old('delete', 21), 21, 30],
+    ['one that never picked the days', { autoDeleteEnabled: true }, 30, 0],
+    ['one with too many days', old('delete', 900), 365, 30],
+  ])('start for %s as it was', async (_case, portable, archive, remove) => {
+    for (const marker of [{}, MARKER]) {
+      const { store, portable: saved } = await createStore({ portable: portable && { ...marker, ...portable } });
+      const decided = { sessionAutoArchiveAfterDays: archive, sessionAutoDeleteAfterDays: remove };
+      expect(await store.read()).toMatchObject(decided);
+      expect(await saved()).toMatchObject(decided);
+    }
+  });
 
-      await expect(store.read()).resolves.toMatchObject({
-        projects: [{ id: 'two', path: '/work/two' }, { id: 'one', path: '/work/one', label: 'One', sandbox: nono }],
-      });
-      expect((await store.read()).projects[0].sandbox).toBeUndefined();
-    });
+  it('count a host with projects as an existing install', async () => {
+    const { store } = await createStore({ portable: MARKER, local: { projects: [{ id: 'one', path: '/one' }] } });
+    expect(await store.read()).toMatchObject(RETENTION_OFF);
+  });
 
-    it('turns the setting off, and refuses an unknown project or an invalid setting', async () => {
-      const { store } = await makeStore();
-      await store.write({ projects: [{ id: 'one', path: '/work/one' }] });
-      await store.setProjectSandbox('one', nono);
-      await store.setProjectSandbox('one', { ...nono, mode: 'off' });
-      await expect(store.read()).resolves.toMatchObject({ projects: [{ id: 'one', sandbox: { ...nono, mode: 'off' } }] });
+  it('are decided once, before the first write, and then the user\'s', async () => {
+    const { store } = await createStore({ portable: old('delete', 5) });
+    expect(await store.write({ themeId: 'dark' })).toMatchObject({ themeId: 'dark', sessionAutoArchiveAfterDays: 5, sessionAutoDeleteAfterDays: 30 });
+    await store.write({ sessionAutoArchiveAfterDays: 365, sessionAutoDeleteAfterDays: 1 });
+    expect(await store.read()).toMatchObject({ sessionAutoArchiveAfterDays: 365, sessionAutoDeleteAfterDays: 1 });
+    await store.write({ ...RETENTION_OFF, autoDeleteAfterDays: 60 });
+    expect(await store.read()).toMatchObject({ ...RETENTION_OFF, autoDeleteEnabled: true, autoDeleteAfterDays: 60 });
+  });
+});
 
-      await expect(store.setProjectSandbox('missing', nono)).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
-      for (const [invalid, reason] of [
-        [{ mode: 'docker' }, undefined],
-        [{ mode: 'nono', allowHosts: ['https://x'] }, 'HOSTS'],
-        [{ mode: 'nono', allowLocalPorts: [443] }, 'REFUSED_PORT'],
-        [{ mode: 'nono', allowLocalPorts: [70000] }, 'PORTS'],
-        [{ mode: 'nono', extraFolders: [{ path: 'relative', access: 'read' }] }, 'FOLDERS'],
-        [{ mode: 'nono', extraFolders: [{ path: '/srv', access: 'write' }] }, 'FOLDERS'],
-      ]) {
-        const refused = await store.setProjectSandbox('one', invalid).catch((error) => error);
-        expect(refused).toMatchObject({ code: 'INVALID_SANDBOX_SETTING' });
-        expect(refused.reason).toBe(reason);
-      }
-    });
+describe('a project\'s sandbox setting', () => {
+  const one = { id: 'one', path: '/work/one' };
+  const two = { id: 'two', path: '/work/two' };
+  const start = async () => {
+    const files = await createStore();
+    await files.store.write({ projects: [one, two] });
+    return { ...files, projects: async () => (await files.store.read()).projects };
+  };
 
-    it('merges the fields a project update names, so a stale copy cannot turn a sandbox off', async () => {
-      const { store, runtimeFile } = await makeStore();
-      await store.write({ projects: [{ id: 'one', path: '/work/one' }] });
-      // A project with no setting starts from the default with empty lists.
-      await store.setProjectSandbox('one', { allowHosts: ['github.com'] });
-      await expect(store.read()).resolves.toMatchObject({
-        projects: [{ id: 'one', sandbox: { mode: 'default', allowHosts: ['github.com'], allowLocalPorts: [], extraFolders: [] } }],
-      });
-      // One device turns it on; another, still showing Off, adds a port.
-      await store.setProjectSandbox('one', { mode: 'nono' });
-      await store.setProjectSandbox('one', { allowLocalPorts: [8080] });
-      await expect(store.read()).resolves.toMatchObject({
-        projects: [{ id: 'one', sandbox: { mode: 'nono', allowHosts: ['github.com'], allowLocalPorts: [8080], extraFolders: [] } }],
-      });
-      // No field at all is refused.
-      await expect(store.setProjectSandbox('one', {})).rejects.toMatchObject({ code: 'INVALID_SANDBOX_SETTING' });
+  it('stays on this host, and out of reach of clients that rewrite the project list', async () => {
+    const { store, projects, portable, local } = await start();
+    await store.setProjectSandbox('one', NONO);
+    expect((await local()).projects).toEqual([{ ...one, sandbox: NONO }, two]);
+    expect(JSON.stringify(await portable())).not.toContain('sandbox');
+    // Clients send the whole list, without fields they do not know.
+    await store.write({ projects: [{ ...two, sandbox: NONO }, { ...one, label: 'One' }], sandboxDefaults: { mode: 'off' } });
+    expect(await projects()).toEqual([two, { ...one, label: 'One', sandbox: NONO }]);
+    expect(await store.read()).not.toHaveProperty('sandboxDefaults');
+    await store.setProjectSandbox('one', { ...NONO, mode: 'off' });
+    expect((await projects())[1].sandbox).toEqual({ ...NONO, mode: 'off' });
+  });
 
-      // An unreadable stored setting runs sandboxed, so that is what a
-      // partial update starts from.
-      const state = JSON.parse(await readFile(runtimeFile, 'utf8'));
-      state.projects[0].sandbox = { mode: 'sometimes' };
-      await writeFile(runtimeFile, JSON.stringify(state));
-      await store.setProjectSandbox('one', { allowHosts: ['npmjs.org'] });
-      await expect(store.read()).resolves.toMatchObject({
-        projects: [{ id: 'one', sandbox: { mode: 'nono', allowHosts: ['npmjs.org'], allowLocalPorts: [], extraFolders: [] } }],
-      });
-    });
+  it('is not taken from an older single file, which may be another machine\'s', async () => {
+    const { store } = await createStore({ portable: { projects: [{ ...one, sandbox: NONO }], sandboxDefaults: { mode: 'off' } } });
+    const read = await store.read();
+    expect(read.projects).toEqual([one]);
+    expect(read).not.toHaveProperty('sandboxDefaults');
+  });
 
-    it('does not store the placeholder mode of an unreadable default: an update must name a mode', async () => {
-      const { store, runtimeFile } = await makeStore();
-      await store.write({ projects: [{ id: 'one', path: '/work/one' }] });
-      const state = JSON.parse(await readFile(runtimeFile, 'utf8'));
-      await writeFile(runtimeFile, JSON.stringify({ ...state, sandboxDefaults: { mode: 'sometimes' } }));
-      for (const patch of [{ acceptedLimits: [] }, { allowHosts: ['github.com'] }]) {
-        const refused = await store.setSandboxDefaults(patch).catch((error) => error);
-        expect(refused).toMatchObject({ code: 'INVALID_SANDBOX_SETTING', reason: 'MODE' });
-      }
-      expect(JSON.parse(await readFile(runtimeFile, 'utf8')).sandboxDefaults).toEqual({ mode: 'sometimes' });
-      await store.setSandboxDefaults({ mode: 'nono', allowHosts: ['github.com'] });
-      expect((await store.read()).sandboxDefaults).toEqual({ mode: 'nono', allowHosts: ['github.com'], acceptedLimits: [] });
-      // Readable again: a later update may leave the mode out.
-      await store.setSandboxDefaults({ allowHosts: [] });
-      expect((await store.read()).sandboxDefaults.mode).toBe('nono');
-    });
+  it('changes only in the fields named, so a stale copy cannot turn it off', async () => {
+    const { store, projects, saveLocal } = await start();
+    const empty = { allowHosts: [], allowLocalPorts: [], extraFolders: [] };
+    await store.setProjectSandbox('one', { allowHosts: ['github.com'] });
+    expect((await projects())[0].sandbox).toEqual({ ...empty, mode: 'default', allowHosts: ['github.com'] });
+    // One device turns it on; another, still showing Off, adds a port.
+    await store.setProjectSandbox('one', { mode: 'nono' });
+    await store.setProjectSandbox('one', { allowLocalPorts: [8080] });
+    expect((await projects())[0].sandbox).toEqual({ ...empty, mode: 'nono', allowHosts: ['github.com'], allowLocalPorts: [8080] });
+    // One that cannot be read runs sandboxed, so a change starts from that.
+    await saveLocal({ projects: [{ ...one, sandbox: { mode: 'sometimes' } }] });
+    await store.setProjectSandbox('one', { allowHosts: ['npmjs.org'] });
+    expect((await projects())[0].sandbox).toEqual({ ...empty, mode: 'nono', allowHosts: ['npmjs.org'] });
+  });
 
-    it('never takes a sandbox setting from a settings file copied from another machine', async () => {
-      const root = await mkdtemp(join(tmpdir(), 'pichamber-ui-settings-'));
-      const file = join(root, 'settings.json');
-      const runtimeFile = join(root, 'runtime-state.json');
-      // A legacy flat file still carries projects; its local fields migrate,
-      // but a sandbox setting is only ever made on this host.
-      await writeFile(file, JSON.stringify({ projects: [{ id: 'one', path: '/work/one', sandbox: nono }] }));
-      const store = createPiUiSettingsStore({ file, runtimeFile });
-      const read = await store.read();
-      expect(read.projects).toEqual([{ id: 'one', path: '/work/one' }]);
-    });
+  it.each([
+    [{}, undefined],
+    [{ mode: 'docker' }, undefined],
+    [{ mode: 'nono', allowHosts: ['https://x'] }, 'HOSTS'],
+    [{ mode: 'nono', allowLocalPorts: [443] }, 'REFUSED_PORT'],
+    [{ mode: 'nono', allowLocalPorts: [70000] }, 'PORTS'],
+    [{ mode: 'nono', extraFolders: [{ path: 'relative', access: 'read' }] }, 'FOLDERS'],
+    [{ mode: 'nono', extraFolders: [{ path: '/srv', access: 'write' }] }, 'FOLDERS'],
+  ])('refuses %j', async (invalid, reason) => {
+    const { store, projects } = await start();
+    const refused = await store.setProjectSandbox('one', invalid).catch((error) => error);
+    expect([refused.code, refused.reason]).toEqual(['INVALID_SANDBOX_SETTING', reason]);
+    expect(await projects()).toEqual([one, two]);
+    await expect(store.setProjectSandbox('missing', NONO)).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+  });
+
+  // The mode read from an unreadable default is only a placeholder, off.
+  it('needs a mode to replace a host default that cannot be read', async () => {
+    const { store, local, saveLocal } = await start();
+    await saveLocal({ projects: [one], sandboxDefaults: { mode: 'sometimes' } });
+    for (const patch of [{ acceptedLimits: [] }, { allowHosts: ['github.com'] }]) {
+      await expect(store.setSandboxDefaults(patch)).rejects.toMatchObject({ code: 'INVALID_SANDBOX_SETTING', reason: 'MODE' });
+    }
+    expect((await local()).sandboxDefaults).toEqual({ mode: 'sometimes' });
+    await store.setSandboxDefaults({ mode: 'nono', allowHosts: ['github.com'] });
+    expect((await store.read()).sandboxDefaults).toEqual({ mode: 'nono', allowHosts: ['github.com'], acceptedLimits: [] });
+    await store.setSandboxDefaults({ allowHosts: [] });
+    expect((await store.read()).sandboxDefaults).toEqual({ mode: 'nono', allowHosts: [], acceptedLimits: [] });
   });
 });

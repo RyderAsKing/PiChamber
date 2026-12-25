@@ -12,7 +12,6 @@ interface RadioProps {
    */
   decorative?: boolean;
   className?: string;
-  iconClassName?: string;
 }
 
 export const Radio = React.memo<RadioProps>(function Radio({
@@ -22,7 +21,6 @@ export const Radio = React.memo<RadioProps>(function Radio({
   ariaLabel,
   decorative = false,
   className,
-  iconClassName,
 }) {
   const handleClick = React.useCallback(
     (event: React.MouseEvent) => {
@@ -50,11 +48,7 @@ export const Radio = React.memo<RadioProps>(function Radio({
   const dot = (
     <span
       aria-hidden
-      className={cn(
-        'block h-[5px] w-[5px] rounded-full bg-white',
-        !checked && 'opacity-0',
-        iconClassName,
-      )}
+      className={cn('block h-[5px] w-[5px] rounded-full bg-white', !checked && 'opacity-0')}
     />
   );
   const fillClassName = cn(

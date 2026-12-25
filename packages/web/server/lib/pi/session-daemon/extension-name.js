@@ -10,84 +10,30 @@ const SCRIPT_EXTENSION_PATTERN = /\.[cm]?[jt]sx?$/;
 // factories named `pichamber:<id>`; show them like Pi's `builtin:<name>`.
 const PLUGIN_FACTORY_PATTERN = /^<inline:(pichamber:[a-z0-9-]+)>$/;
 
-/**
- * Derives a path-free human-readable display name for an extension.
- * Pure function with no filesystem access.
- *
- * @param {string} extensionPath - The extension entry point path or synthetic label.
- * @param {object} [sourceInfo] - Optional sourceInfo from Pi resourceLoader.
- * @returns {string} Sanitized display name.
- */
+/** The name of an extension from its path (or synthetic label) and Pi's `sourceInfo`. No server path is in it. */
 export const deriveExtensionName = (extensionPath, sourceInfo) => {
-  if (typeof extensionPath !== 'string' || extensionPath.length === 0) {
-    return 'unknown';
+  if (!extensionPath) return 'unknown';
+  const [, plugin] = PLUGIN_FACTORY_PATTERN.exec(extensionPath) ?? [];
+  if (plugin) return plugin;
+  let name = basename(extensionPath).replace(SCRIPT_EXTENSION_PATTERN, '');
+  if (!name || name === 'index') {
+    // Named after its nearest telling folder, up to the package's own.
+    const root = sourceInfo?.baseDir && resolve(sourceInfo.baseDir);
+    let folder = resolve(dirname(extensionPath));
+    while (folder !== root && folder !== dirname(folder) && GENERIC_NAMES.has(basename(folder))) folder = dirname(folder);
+    const isNamed = basename(folder) && !GENERIC_NAMES.has(basename(folder)) && (folder !== root || sourceInfo.origin === 'package');
+    name = isNamed ? basename(folder) : 'index';
   }
-
-  const plugin = PLUGIN_FACTORY_PATTERN.exec(extensionPath);
-  if (plugin) return plugin[1];
-
-  const base = basename(extensionPath);
-  const stem = base.replace(SCRIPT_EXTENSION_PATTERN, '');
-
-  let chosenName;
-
-  if (stem.length > 0 && stem !== 'index') {
-    chosenName = stem;
-  } else {
-    const targetBaseDir = (typeof sourceInfo?.baseDir === 'string' && sourceInfo.baseDir.length > 0)
-      ? resolve(sourceInfo.baseDir)
-      : null;
-
-    let current = resolve(dirname(extensionPath));
-    let candidateName = null;
-
-    while (current && current !== targetBaseDir) {
-      const dirName = basename(current);
-      if (dirName && !GENERIC_NAMES.has(dirName)) {
-        candidateName = dirName;
-        break;
-      }
-      const parent = dirname(current);
-      if (parent === current) {
-        break;
-      }
-      current = parent;
-    }
-
-    if (!candidateName && current === targetBaseDir && targetBaseDir !== null && sourceInfo?.origin === 'package') {
-      const baseDirName = basename(targetBaseDir);
-      if (baseDirName && !GENERIC_NAMES.has(baseDirName)) {
-        candidateName = baseDirName;
-      }
-    }
-
-    chosenName = candidateName || 'index';
-  }
-
-  const sanitized = chosenName.replace(/[/\\]/g, '_').slice(0, 256);
-  return sanitized.length > 0 ? sanitized : 'unknown';
+  return name.replace(/[/\\]/g, '_').slice(0, 256);
 };
 
-/**
- * Resolves an extension display name using session resource loader metadata
- * when available, falling back safely on errors or missing data.
- *
- * @param {object} session - The Pi session instance.
- * @param {string} extensionPath - The extension path or synthetic label.
- * @returns {string} Sanitized display name.
- */
+/** The name of an extension a session loaded, or tried to. */
 export const resolveExtensionName = (session, extensionPath) => {
+  let loaded;
   try {
-    const extensions = session?.resourceLoader?.getExtensions?.()?.extensions;
-    if (Array.isArray(extensions)) {
-      const match = extensions.find((entry) => entry?.path === extensionPath);
-      const sourceInfo = (match?.sourceInfo && typeof match.sourceInfo === 'object')
-        ? match.sourceInfo
-        : undefined;
-      return deriveExtensionName(extensionPath, sourceInfo);
-    }
+    loaded = session.resourceLoader.getExtensions().extensions.find(({ path }) => path === extensionPath);
   } catch {
-    // Ignore any error during extension metadata discovery and fall back to path derivation.
+    // Not loaded yet: the path alone has to do.
   }
-  return deriveExtensionName(extensionPath, undefined);
+  return deriveExtensionName(extensionPath, loaded?.sourceInfo);
 };

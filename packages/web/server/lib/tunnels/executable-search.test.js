@@ -1,122 +1,59 @@
-import { describe, expect, it } from 'bun:test';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, test } from 'vitest';
 
-import {
-  createExecutableSearchEnv,
-  findExecutableOnPath,
-  getExecutableSearchDirectories,
-  resolveExecutableLaunchTarget,
-} from './executable-search.js';
+import { afterTest } from '../http.test-kit.js';
+import { findExecutableOnPath, getExecutableSearchDirectories, resolveExecutableLaunchTarget } from './executable-search.js';
 
-describe('getExecutableSearchDirectories', () => {
-  it('adds the WindowsApps app-alias directory on Windows', () => {
-    const directories = getExecutableSearchDirectories({
-      platform: 'win32',
-      env: {
-        PATH: 'C:\\Tools',
-        LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
-      },
-    });
+const LOCALAPPDATA = 'C:\\Users\\Ada\\AppData\\Local';
+const APP_ALIASES = `${LOCALAPPDATA}\\Microsoft\\WindowsApps`;
 
-    expect(directories).toContain('C:\\Users\\Ada\\AppData\\Local\\Microsoft\\WindowsApps');
+describe('on Windows', () => {
+  /** A made-up C: drive that holds only `files`. */
+  const drive = (...files) => ({
+    statSync: (candidate) => {
+      if (!files.includes(candidate)) throw new Error('not found');
+      return { isFile: () => true };
+    },
   });
 
-  it('reads Windows Path casing when PATH is not present', () => {
-    const directories = getExecutableSearchDirectories({
-      platform: 'win32',
-      env: {
-        Path: 'C:\\Tools;C:\\MoreTools',
-        LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
-      },
-    });
-
-    expect(directories[0]).toBe('C:\\Tools');
-    expect(directories[1]).toBe('C:\\MoreTools');
-  });
-});
-
-describe('findExecutableOnPath', () => {
-  it('finds Windows Store app execution aliases even when PATH omits WindowsApps', () => {
-    const aliasPath = 'C:\\Users\\Ada\\AppData\\Local\\Microsoft\\WindowsApps\\cloudflared.exe';
-    const fsLike = {
-      statSync: (candidate) => {
-        if (candidate === aliasPath) {
-          return { isFile: () => true };
-        }
-        throw new Error('not found');
-      },
-      accessSync: () => {},
-    };
-
-    const resolved = findExecutableOnPath('cloudflared', {
-      platform: 'win32',
-      env: {
-        PATH: 'C:\\Tools',
-        LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
-        PATHEXT: '.EXE;.CMD',
-      },
-      fsLike,
-    });
-
-    expect(resolved).toBe(aliasPath);
+  test.each([
+    ['PATH in any case', { Path: 'C:\\Tools; C:\\More ;c:\\tools', LOCALAPPDATA }, ['C:\\Tools', 'C:\\More', APP_ALIASES]],
+    ['a user profile alone', { PATH: 'C:\\Tools', USERPROFILE: 'C:\\Users\\Ada' }, ['C:\\Tools', APP_ALIASES]],
+  ])('the app alias folder is searched too, with %s', (_case, env, directories) => {
+    expect(getExecutableSearchDirectories({ platform: 'win32', env })).toEqual(directories);
   });
 
-  it('does not append PATHEXT to a command that already has an extension', () => {
-    // `gh-cli.js` passes `gh.exe` on Windows. Appending PATHEXT again searched
-    // for `gh.exe.com`, `gh.exe.exe`, ... and never matched the real binary.
-    const ghPath = 'C:\\Program Files\\GitHub CLI\\gh.exe';
-    const fsLike = {
-      statSync: (candidate) => {
-        if (candidate === ghPath) {
-          return { isFile: () => true };
-        }
-        throw new Error('not found');
-      },
-      accessSync: () => {},
-    };
+  test.each([
+    ['an app alias PATH does not name', 'cloudflared', `${APP_ALIASES}\\cloudflared.exe`],
+    // PATHEXT used to be added again, so `gh.exe` was looked up as `gh.exe.com`.
+    ['a name that has its extension', 'gh.exe', 'C:\\Tools\\gh.exe'],
+    ['a script', 'npm', 'C:\\Tools\\npm.cmd'],
+  ])('finds %s', (_case, command, file) => {
+    const env = { PATH: 'C:\\Tools', LOCALAPPDATA, PATHEXT: '.COM;.EXE;CMD' };
+    expect(findExecutableOnPath(command, { platform: 'win32', env, fsLike: drive(file) })).toBe(file);
+  });
 
-    const resolved = findExecutableOnPath('gh.exe', {
-      platform: 'win32',
-      env: {
-        PATH: 'C:\\Program Files\\GitHub CLI',
-        PATHEXT: '.COM;.EXE;.BAT;.CMD',
-      },
-      fsLike,
-    });
-
-    expect(resolved).toBe(ghPath);
+  test('a program that cannot be looked at is still tried, since app aliases refuse stat', () => {
+    const env = { PATH: 'C:\\Tools', LOCALAPPDATA };
+    const searched = `C:\\Tools;${APP_ALIASES}`;
+    expect(resolveExecutableLaunchTarget(' cloudflared ', { platform: 'win32', env, fsLike: drive() }))
+      .toEqual({ command: 'cloudflared', env: { PATH: searched, Path: searched, path: searched, LOCALAPPDATA } });
   });
 });
 
-describe('resolveExecutableLaunchTarget', () => {
-  it('returns a Windows launch target with WindowsApps on PATH when stat lookup fails', () => {
-    const target = resolveExecutableLaunchTarget('cloudflared', {
-      platform: 'win32',
-      env: {
-        PATH: 'C:\\Windows\\System32',
-        LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
-      },
-      fsLike: {
-        statSync: () => { throw new Error('EACCES'); },
-        accessSync: () => {},
-      },
-    });
-
-    expect(target?.command).toBe('cloudflared');
-    expect(target?.env.Path).toContain('C:\\Users\\Ada\\AppData\\Local\\Microsoft\\WindowsApps');
-  });
-});
-
-describe('createExecutableSearchEnv', () => {
-  it('keeps Windows PATH variants in sync', () => {
-    const env = createExecutableSearchEnv({
-      platform: 'win32',
-      env: {
-        PATH: 'C:\\Windows\\System32',
-        LOCALAPPDATA: 'C:\\Users\\Ada\\AppData\\Local',
-      },
-    });
-
-    expect(env.PATH).toBe(env.Path);
-    expect(env.path).toBe(env.Path);
-  });
+test.skipIf(process.platform === 'win32')('elsewhere the first executable file on PATH wins', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pc-path-'));
+  afterTest(() => rm(dir, { recursive: true, force: true }));
+  const folders = ['folder', 'plain', 'real', 'later'].map((name) => path.join(dir, name));
+  await mkdir(path.join(folders[0], 'tool'), { recursive: true });
+  for (const folder of folders.slice(1)) {
+    await mkdir(folder);
+    await writeFile(path.join(folder, 'tool'), '');
+    await chmod(path.join(folder, 'tool'), folder.endsWith('plain') ? 0o600 : 0o700);
+  }
+  const env = { PATH: folders.join(':') };
+  expect(resolveExecutableLaunchTarget('tool', { env, platform: 'linux' })).toEqual({ command: path.join(folders[2], 'tool'), env });
+  for (const missing of ['other', '', null]) expect(resolveExecutableLaunchTarget(missing, { env, platform: 'linux' })).toBeNull();
 });

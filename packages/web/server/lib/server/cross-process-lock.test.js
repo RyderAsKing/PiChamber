@@ -1,148 +1,105 @@
-import { describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { beforeEach, expect, test, vi } from 'vitest';
 
+import { afterTest } from '../http.test-kit.js';
 import { withCrossProcessLock } from './cross-process-lock.js';
 
-describe('cross-process lock', () => {
-  it('serializes concurrent critical sections', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
-    const lockFile = join(root, 'write.lock');
-    let releaseFirst;
-    const firstMayFinish = new Promise((resolve) => { releaseFirst = resolve; });
-    let firstEntered;
-    const firstDidEnter = new Promise((resolve) => { firstEntered = resolve; });
-    let active = 0;
-    let maximumActive = 0;
-    const enter = async (waitFor) => {
-      active += 1;
-      maximumActive = Math.max(maximumActive, active);
-      firstEntered?.();
-      await waitFor;
-      active -= 1;
-    };
+let folder;
+let lockFile;
+beforeEach(async () => {
+  folder = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+  lockFile = join(folder, 'nested', 'write.lock');
+  afterTest(() => rm(folder, { recursive: true, force: true }));
+});
 
-    const first = withCrossProcessLock(lockFile, () => enter(firstMayFinish));
-    await firstDidEnter;
-    const second = withCrossProcessLock(lockFile, () => enter(Promise.resolve()));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(maximumActive).toBe(1);
-    releaseFirst();
-    await Promise.all([first, second]);
-    expect(maximumActive).toBe(1);
+/** Takes the lock and keeps it until `release` is called. */
+const hold = async () => {
+  let release;
+  let done;
+  await new Promise((entered) => {
+    done = withCrossProcessLock(lockFile, () => new Promise((resolve) => {
+      release = resolve;
+      entered();
+    }));
   });
+  return { release: () => { release(); return done; } };
+};
 
-  // Callers in one process take turns, so none of them can act on a stale
-  // read of another's claim (and remove a lock a third took since).
-  it('lets one caller in this process at a time reach the lock file', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
-    const lockFile = join(root, 'turns.lock');
-    let releaseFirst;
-    const firstMayFinish = new Promise((resolve) => { releaseFirst = resolve; });
-    let firstEntered;
-    const firstDidEnter = new Promise((resolve) => { firstEntered = resolve; });
-    const order = [];
-    const first = withCrossProcessLock(lockFile, async () => {
-      order.push('first in');
-      firstEntered();
-      await firstMayFinish;
-      order.push('first out');
-    });
-    await firstDidEnter;
-    const second = withCrossProcessLock(lockFile, async () => { order.push('second in'); }, { retryDelayMs: 1 });
-    // Even with the file gone, the second caller waits its turn.
-    await rm(lockFile, { force: true });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(order).toEqual(['first in']);
-    releaseFirst();
-    await Promise.all([first, second]);
-    expect(order).toEqual(['first in', 'first out', 'second in']);
+const claimed = async () => JSON.parse(await readFile(lockFile, 'utf8'));
+
+// Callers in one process take turns, so none can act on a stale read of
+// another's claim and remove a lock a third took since.
+test('callers in one process take turns, even when the lock file is gone', async () => {
+  const first = await hold();
+  let entered = false;
+  const second = withCrossProcessLock(lockFile, async () => { entered = true; }, { retryDelayMs: 1 });
+  await rm(lockFile);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(entered).toBe(false);
+  await first.release();
+  await second;
+  expect(entered).toBe(true);
+  await expect(claimed()).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('a caller that gives up waiting does not block the next one', async () => {
+  const first = await hold();
+  await expect(withCrossProcessLock(lockFile, async () => 'never', { timeoutMs: 30 })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+  await first.release();
+  await expect(withCrossProcessLock(lockFile, async () => 'acquired', { timeoutMs: 500 })).resolves.toBe('acquired');
+});
+
+test('an operation that throws releases the lock', async () => {
+  await expect(withCrossProcessLock(lockFile, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+  await expect(claimed()).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('leaves a lock another owner took meanwhile', async () => {
+  const replacement = { pid: process.pid, nonce: 'replacement-owner' };
+  await withCrossProcessLock(lockFile, async () => {
+    expect(await claimed()).toMatchObject({ pid: process.pid, nonce: expect.any(String) });
+    await writeFile(lockFile, JSON.stringify(replacement));
   });
+  expect(await claimed()).toEqual(replacement);
+});
 
-  it('times out while waiting for its turn', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
-    const lockFile = join(root, 'slow.lock');
-    let releaseFirst;
-    let entered;
-    const firstIn = new Promise((resolve) => { entered = resolve; });
-    const first = withCrossProcessLock(lockFile, () => new Promise((resolve) => { releaseFirst = resolve; entered(); }));
-    await firstIn;
-    await expect(withCrossProcessLock(lockFile, async () => 'never', { timeoutMs: 30 })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
-    releaseFirst();
-    await first;
-    // The turn it gave up does not block the next caller.
-    await expect(withCrossProcessLock(lockFile, async () => 'acquired', { timeoutMs: 500 })).resolves.toBe('acquired');
+const OWN_PID = 40_000;
+const CLAIMED_AT = '2026-12-08T00:29:29.148Z';
+const startedAt = (offset) => ({ id: '100@boot-a', startedAtMs: Date.parse(CLAIMED_AT) + offset });
+const dead = Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+
+test.each([
+  ['its pid is dead', { pid: 36 }, null, 'taken', dead],
+  ['its pid started after the claim (a restarted container)', { pid: 36, startTime: '100@boot-a' }, { id: '200@boot-a' }, 'taken'],
+  ['its pid still belongs to the owner', { pid: 36, startTime: '100@boot-a' }, { id: '100@boot-a' }, 'kept'],
+  ['an older build wrote it and its process runs on', { pid: 36, claimedAt: CLAIMED_AT }, startedAt(-1_000), 'kept'],
+  ['an older build wrote it before its pid was reused', { pid: 36, claimedAt: CLAIMED_AT }, startedAt(600_000), 'taken'],
+  ['it has this process\'s pid but is not its own', { pid: OWN_PID, startTime: '100@boot-a' }, { id: '100@boot-a' }, 'taken'],
+])('a lock left on disk when %s', async (_name, claim, start, outcome, killError) => {
+  lockFile = join(folder, 'owner.lock');
+  await writeFile(lockFile, JSON.stringify({ nonce: 'old-owner', ...claim }));
+  const kill = vi.fn(() => { if (killError) throw killError; });
+  const attempt = withCrossProcessLock(lockFile, async () => 'taken', {
+    processLike: { pid: OWN_PID, kill }, readStart: async () => start, timeoutMs: 100, retryDelayMs: 10,
   });
+  await expect(attempt.catch((error) => (error.code === 'LOCK_TIMEOUT' ? 'kept' : error))).resolves.toBe(outcome);
+});
 
-  it('does not remove a replacement lock owned by another nonce', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
-    const lockFile = join(root, 'owner.lock');
-    const replacement = { pid: process.pid, nonce: 'replacement-owner' };
-    await withCrossProcessLock(lockFile, async () => {
-      const claim = JSON.parse(await readFile(lockFile, 'utf8'));
-      expect(claim.pid).toBe(process.pid);
-      expect(typeof claim.nonce).toBe('string');
-      await writeFile(lockFile, JSON.stringify(replacement));
-    });
-    await expect(readFile(lockFile, 'utf8')).resolves.toBe(JSON.stringify(replacement));
-    await rm(lockFile, { force: true });
-  });
+test('waits on a lock still being written, and takes a broken one or a link once it is old', async () => {
+  lockFile = join(folder, 'broken.lock');
+  const attempt = (timeoutMs) => withCrossProcessLock(lockFile, async () => 'taken', { timeoutMs, retryDelayMs: 5 });
+  await writeFile(lockFile, '{"pid":');
+  await expect(attempt(20)).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+  await utimes(lockFile, 0, 0);
+  await expect(attempt(500)).resolves.toBe('taken');
 
-  it('reclaims a lock whose owner pid is dead', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
-    const lockFile = join(root, 'dead.lock');
-    const deadPid = 987_654_321;
-    await writeFile(lockFile, JSON.stringify({ pid: deadPid, nonce: 'dead-owner' }));
-    const processLike = {
-      pid: process.pid,
-      kill(pid, signal) {
-        if (pid === deadPid && signal === 0) {
-          const error = new Error('ESRCH');
-          error.code = 'ESRCH';
-          throw error;
-        }
-        return process.kill(pid, signal);
-      },
-    };
-
-    await expect(withCrossProcessLock(lockFile, async () => 'acquired', { processLike })).resolves.toBe('acquired');
-    await expect(readFile(lockFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  describe('an owner pid that may belong to another process', () => {
-    const otherPid = 36;
-    // This process, as the lock sees it; every pid answers.
-    const processLike = { pid: 40_000, kill: () => true };
-    const setup = async (claim) => {
-      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
-      const lockFile = join(root, 'owner.lock');
-      await writeFile(lockFile, JSON.stringify({ nonce: 'old-owner', ...claim }));
-      return (readStart, options = {}) => withCrossProcessLock(lockFile, async () => 'acquired', {
-        processLike, readStart, timeoutMs: 100, retryDelayMs: 10, ...options,
-      });
-    };
-
-    it('steals a lock whose pid started after the claim was made', async () => {
-      const attempt = await setup({ pid: otherPid, startTime: '100@boot-a' });
-      await expect(attempt(() => ({ id: '200@boot-a', startedAtMs: null }))).resolves.toBe('acquired');
-    });
-
-    it('waits on a lock whose pid still belongs to its owner', async () => {
-      const attempt = await setup({ pid: otherPid, startTime: '100@boot-a' });
-      await expect(attempt(() => ({ id: '100@boot-a', startedAtMs: null }))).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
-    });
-
-    it('judges a claim from an older build by when its pid\'s process started', async () => {
-      const claimedAt = Date.parse('2026-12-08T00:29:29.148Z');
-      const attempt = await setup({ pid: otherPid, claimedAt: new Date(claimedAt).toISOString() });
-      await expect(attempt(() => ({ id: '100@boot-a', startedAtMs: claimedAt - 1_000 }))).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
-      await expect(attempt(() => ({ id: '100@boot-a', startedAtMs: claimedAt + 600_000 }))).resolves.toBe('acquired');
-    });
-
-    it('steals a claim with this process\'s pid that this process does not hold', async () => {
-      const attempt = await setup({ pid: processLike.pid, startTime: '100@boot-a', claimedAt: new Date().toISOString() });
-      await expect(attempt(() => ({ id: '100@boot-a', startedAtMs: null }))).resolves.toBe('acquired');
-    });
-  });
+  // A link is never followed, so what it points to is not read as a claim.
+  const target = join(folder, 'target.json');
+  await writeFile(target, JSON.stringify({ pid: process.pid, nonce: 'x' }));
+  await utimes(target, 0, 0);
+  await symlink(target, lockFile);
+  await expect(attempt(500)).resolves.toBe('taken');
+  await expect(readFile(target, 'utf8')).resolves.toContain('"nonce":"x"');
 });

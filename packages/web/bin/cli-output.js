@@ -1,9 +1,6 @@
 /**
- * CLI output formatting adapter.
- *
- * Wraps @clack/prompts for structured, beautiful terminal output.
- * Custom formatters (icons, redaction) live here to isolate the
- * formatting dependency from the rest of the CLI.
+ * CLI output: @clack/prompts for people, one JSON document for `--json`, and
+ * bare lines for `--quiet`.
  */
 
 import {
@@ -21,57 +18,29 @@ import {
   isCancel,
 } from '@clack/prompts';
 
-// ── Provider icons ──────────────────────────────────────────────
-
-const TUNNEL_PROVIDER_ICON = {
-  cloudflare: '☁',
-};
+const PROVIDER_ICONS = { cloudflare: '☁' };
 
 function formatProviderWithIcon(provider) {
-  if (typeof provider !== 'string' || provider.trim().length === 0) {
-    return 'unknown';
-  }
-  const normalized = provider.trim().toLowerCase();
-  const icon = TUNNEL_PROVIDER_ICON[normalized];
-  return icon ? `${icon} ${normalized}` : normalized;
+  const name = provider?.trim().toLowerCase();
+  if (!name) return 'unknown';
+  return PROVIDER_ICONS[name] ? `${PROVIDER_ICONS[name]} ${name}` : name;
 }
 
-// ── Status-aware log dispatch ───────────────────────────────────
+const LOG = { success: log.success, warning: log.warn, error: log.error, info: log.info, neutral: log.info };
 
-/**
- * Print a status-tagged message using clack log primitives.
- *
- * @param {'success'|'warning'|'error'|'info'|'neutral'} status
- * @param {string} message  Primary line
- * @param {string} [detail] Optional dim secondary line appended after newline
- */
+/** Prints a line marked with its status, and an optional second line of detail. */
 function logStatus(status, message, detail) {
-  const full = detail ? `${message}\n${detail}` : message;
-  switch (status) {
-    case 'success':
-      log.success(full);
-      break;
-    case 'warning':
-      log.warn(full);
-      break;
-    case 'error':
-      log.error(full);
-      break;
-    case 'info':
-    case 'neutral':
-    default:
-      log.info(full);
-      break;
-  }
+  LOG[status](detail ? `${message}\n${detail}` : message);
 }
 
-// ── TTY detection ───────────────────────────────────────────────
-
-/**
- * Whether both stdout and stdin are interactive TTYs.
- * Prompts must be disabled when stdin is piped (e.g. --token-stdin).
- */
+/** Prompts need both: stdin is piped with `--token-stdin`. */
 const isTTY = Boolean(process.stdout?.isTTY) && Boolean(process.stdin?.isTTY);
+
+const PLAIN = process.argv.includes('--plain');
+
+function boldText(value) {
+  return process.stdout.isTTY && process.env.NO_COLOR !== '1' && !PLAIN ? `\x1b[1m${value}\x1b[22m` : value;
+}
 
 function isJsonMode(options) {
   return Boolean(options?.json);
@@ -93,31 +62,69 @@ function createSpinner(options) {
   return canPrompt(options) ? spinner() : null;
 }
 
-async function createProgress(options, config) {
+function createProgress(options, config) {
   return canPrompt(options) ? progress(config) : null;
 }
 
-function printJson(payload) {
-  const base = payload && typeof payload === 'object' && !Array.isArray(payload)
-    ? { ...payload }
-    : { data: payload };
-
-  const messages = Array.isArray(base.messages) ? base.messages : undefined;
-  const hasWarning = Boolean(messages?.some((entry) => entry?.level === 'warning'));
-  const hasError = Boolean(messages?.some((entry) => entry?.level === 'error'));
-  const normalizedStatus = base.status === 'ok' || base.status === 'warning' || base.status === 'error'
-    ? base.status
-    : (hasError ? 'error' : (hasWarning ? 'warning' : 'ok'));
-
-  const output = {
-    status: normalizedStatus,
-    ...base,
+/** One step of a command: a spinner on a terminal, log lines in piped output, nothing with `--quiet` or `--json`. */
+function startStep(options, message) {
+  const spin = createSpinner(options);
+  const show = (method, status) => (line) => {
+    if (spin) spin[method](line);
+    else if (shouldRenderHumanOutput(options)) logStatus(status, line);
   };
+  show('start', 'info')(message);
+  return {
+    update: show('message', 'info'),
+    done: show('stop', 'success'),
+    fail: show('error', 'error'),
+    clear: () => spin?.clear(),
+  };
+}
 
-  process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+/** A prompt the user backed out of. The message is what to tell them; it is not a failure. */
+class PromptCancelled extends Error {}
+
+async function ask(prompt, cancelMessage) {
+  const answer = await prompt;
+  if (isCancel(answer)) throw new PromptCancelled(cancelMessage);
+  return answer;
+}
+
+/** Prints the payload, with the status its messages add up to when it has none. */
+function printJson(payload) {
+  const has = (level) => payload.messages?.some((entry) => entry.level === level);
+  const status = (has('error') && 'error') || (has('warning') && 'warning') || 'ok';
+  process.stdout.write(`${JSON.stringify({ status, ...payload }, null, 2)}\n`);
+}
+
+/** Prints a command's result in the format asked for: the `json` payload, the `quiet` line or lines, or what `human` prints. */
+function printResult(options, { json, quiet = [], human }) {
+  if (isJsonMode(options)) {
+    printJson(json);
+  } else if (isQuietMode(options)) {
+    for (const line of [quiet].flat()) process.stdout.write(`${line}\n`);
+  } else {
+    human();
+  }
+}
+
+async function printQrCode(url) {
+  try {
+    const { default: qrcode } = await import('qrcode-terminal');
+    console.log('\nScan this QR code:\n');
+    qrcode.generate(url, { small: true });
+    console.log('');
+  } catch (error) {
+    console.warn(`Warning: Could not generate QR code: ${error.message}`);
+  }
 }
 
 export {
+  PLAIN,
+  PromptCancelled,
+  ask,
+  boldText,
   intro,
   outro,
   log,
@@ -127,14 +134,16 @@ export {
   text,
   password,
   cancel,
-  isCancel,
   isJsonMode,
   isQuietMode,
   shouldRenderHumanOutput,
   canPrompt,
   createSpinner,
   createProgress,
+  startStep,
   printJson,
+  printResult,
+  printQrCode,
   formatProviderWithIcon,
   logStatus,
 };

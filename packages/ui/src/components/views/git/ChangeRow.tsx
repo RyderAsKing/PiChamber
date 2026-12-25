@@ -1,162 +1,81 @@
-import React, { useCallback, useMemo } from 'react';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import React from 'react';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
-import { Icon } from "@/components/icon/Icon";
-import type { GitStatus } from '@/lib/api/types';
-import { describeGitChange } from './gitChangeDescriptors';
+import { Icon } from '@/components/icon/Icon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
+import { describeGitChange } from './gitChangeDescriptors';
+import type { GitStatusFile } from './gitStatusPredicates';
+
+/** Stages or unstages what its row stands for. */
+export const MoveButton: React.FC<{ label: string; symbol: '+' | '-'; onClick: () => void }> = ({ label, symbol, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="flex size-5 shrink-0 items-center justify-center rounded typography-micro font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
+    aria-label={label}
+    title={label}
+  >
+    {symbol}
+  </button>
+);
 
 interface ChangeRowProps {
-  file: GitStatus['files'][number];
-  actionLabel: string;
-  actionSymbol: '+' | '-';
-  onAction: () => void;
+  file: GitStatusFile;
+  /** The row sits under its folder, so only the file's name is needed. */
+  isInTree: boolean;
+  stats: { insertions: number; deletions: number } | undefined;
+  moveButton: React.ReactNode;
   onViewDiff: () => void;
-  onRevert: () => void;
+  /** Not given for a file whose changes cannot be reverted here. */
+  onRevert?: () => void;
   isReverting: boolean;
-  stats?: { insertions: number; deletions: number };
-  rowPaddingClassName?: string;
-  indentPx?: number;
-  /** Place the stage/unstage action at the row start (flat view) instead of the end (tree view). */
-  actionAtStart?: boolean;
-  showRevert?: boolean;
 }
 
-export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
-  file,
-  actionLabel,
-  actionSymbol,
-  onAction,
-  onViewDiff,
-  onRevert,
-  isReverting,
-  stats,
-  rowPaddingClassName,
-  indentPx = 0,
-  actionAtStart = false,
-  showRevert = true,
-}) {
-  const descriptor = useMemo(() => describeGitChange(file), [file]);
-  
-  const indicatorLabel = descriptor.description;
-  const insertions = stats?.insertions ?? 0;
-  const deletions = stats?.deletions ?? 0;
-
-  const handleKeyDown = useCallback(
-    (event: React.KeyboardEvent) => {
-      if (event.key === ' ') {
-        event.preventDefault();
-        onAction();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        onViewDiff();
-      }
-    },
-    [onAction, onViewDiff]
-  );
-
-  const handleActionClick = useCallback(
-    (event: React.MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onAction();
-    },
-    [onAction]
-  );
-
-  const handleRevertClick = useCallback(
-    (event: React.MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onRevert();
-    },
-    [onRevert]
-  );
-
-  const actionButton = (
-    <button
-      type="button"
-      onClick={handleActionClick}
-      className="flex size-5 shrink-0 items-center justify-center rounded typography-micro font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
-      aria-label={actionLabel}
-      title={actionLabel}
-    >
-      {actionSymbol}
-    </button>
-  );
-
+export const ChangeRow: React.FC<ChangeRowProps> = ({ file, isInTree, stats, moveButton, onViewDiff, onRevert, isReverting }) => {
+  const { code, color, description } = describeGitChange(file);
+  const slash = file.path.lastIndexOf('/');
   return (
-    <div
-      className={`group flex items-center gap-2 py-1.5 cursor-pointer ${rowPaddingClassName ?? 'px-3'}`}
-      role="button"
-      tabIndex={0}
-      onClick={onViewDiff}
-      onKeyDown={handleKeyDown}
-      style={indentPx > 0 ? { paddingLeft: `${indentPx}px` } : undefined}
-    >
-        {actionAtStart ? actionButton : null}
-        <span
-          className="typography-micro font-semibold w-4 text-center uppercase"
-          style={{ color: descriptor.color }}
-          title={indicatorLabel}
-          aria-label={indicatorLabel}
-        >
-          {descriptor.code}
+    <div className="flex items-center gap-2 py-1.5 pr-2">
+      {isInTree ? null : moveButton}
+      <button
+        type="button"
+        onClick={onViewDiff}
+        title={file.path}
+        className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]"
+      >
+        <span className="w-4 text-center typography-micro font-semibold uppercase" style={{ color }} title={description} aria-label={description}>
+          {code}
         </span>
-        <FileTypeIcon filePath={file.path} className="h-3.5 w-3.5 shrink-0" />
-        {(() => {
-          const lastSlash = file.path.lastIndexOf('/');
-          if (lastSlash === -1) {
-            return (
-              <span
-                className="flex-1 min-w-0 truncate typography-ui-label text-foreground"
-                style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}
-                title={file.path}
-              >
-                {file.path}
+        <FileTypeIcon filePath={file.path} className="size-3.5 shrink-0" />
+        <span className="flex min-w-0 flex-1 items-baseline overflow-hidden typography-ui-label text-foreground">
+          {slash === -1 || isInTree ? null : (
+            <>
+              {/* A long folder loses its start, not its end. */}
+              <span className="min-w-0 truncate text-muted-foreground" style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}>
+                {file.path.slice(0, slash)}
               </span>
-            );
-          }
-          const dir = file.path.slice(0, lastSlash);
-          const name = file.path.slice(lastSlash);
-          return (
-            <span className="flex-1 min-w-0 flex items-baseline overflow-hidden" title={file.path}>
-              <span
-                className="min-w-0 truncate typography-ui-label text-muted-foreground"
-                  style={{ direction: 'rtl', textAlign: 'left', unicodeBidi: 'plaintext' }}
-              >
-                {dir}
-              </span>
-              <span className="flex-shrink-0 typography-ui-label"><span className="text-muted-foreground">/</span><span className="text-foreground">{name.slice(1)}</span></span>
-            </span>
-          );
-        })()}
+              <span className="text-muted-foreground">/</span>
+            </>
+          )}
+          <span className={slash === -1 || isInTree ? 'truncate' : 'shrink-0'}>{file.path.slice(slash + 1)}</span>
+        </span>
         <span className="shrink-0 typography-micro">
-          <span style={{ color: 'var(--status-success)' }}>+{insertions}</span>
-          <span className="text-muted-foreground mx-0.5">/</span>
-          <span style={{ color: 'var(--status-error)' }}>-{deletions}</span>
+          <span className="text-status-success">+{stats?.insertions ?? 0}</span>
+          <span className="mx-0.5 text-muted-foreground">/</span>
+          <span className="text-status-error">-{stats?.deletions ?? 0}</span>
         </span>
-        {showRevert ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={handleRevertClick}
-                disabled={isReverting}
-                className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50"
-                aria-label={`Revert changes in ${file.path}`}
-              >
-                {isReverting ? (
-                  <WorkingMark size="sm" className="size-3.5" />
-                ) : (
-                  <Icon name="arrow-go-back" className="size-3.5" />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent sideOffset={8}>{"Revert changes"}</TooltipContent>
-          </Tooltip>
-        ) : null}
-        {actionAtStart ? null : actionButton}
+      </button>
+      {onRevert ? (
+        <button
+          type="button"
+          onClick={onRevert}
+          disabled={isReverting}
+          className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+          aria-label={`Revert changes in ${file.path}`}
+        >
+          {isReverting ? <WorkingMark size="sm" className="size-3.5" /> : <Icon name="arrow-go-back" className="size-3.5" />}
+        </button>
+      ) : null}
+      {isInTree ? moveButton : null}
     </div>
   );
-});
+};

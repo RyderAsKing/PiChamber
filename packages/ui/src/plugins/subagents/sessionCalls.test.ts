@@ -66,7 +66,7 @@ describe('sessionHasSubagentCall', () => {
   });
 
   test('finds a call in a session loaded from history', () => {
-    const { session } = hydrateSessionFromDetail({
+    const session = hydrateSessionFromDetail({
       session: { id: SESSION, directory: '/work' },
       lastSequence: 9,
       messages: [{
@@ -82,7 +82,7 @@ describe('sessionHasSubagentCall', () => {
   });
 
   test('ignores another extension\'s subagent calls', () => {
-    const { session } = hydrateSessionFromDetail({
+    const session = hydrateSessionFromDetail({
       session: { id: SESSION, directory: '/work' },
       lastSequence: 9,
       messages: [{

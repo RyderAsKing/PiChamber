@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { devtools, persist, createJSONStorage } from 'zustand/middleware';
 import type { PersistStorage } from 'zustand/middleware';
 
+import { TERMINAL_TABS_KEY } from '@/lib/tabStorage';
 import { getSafeSessionStorage } from '@/stores/utils/safeStorage';
 
 export interface TerminalChunk {
@@ -16,19 +17,19 @@ export interface TerminalChunk {
  * frequency. Keeping it here leaves tab metadata referentially stable, so
  * output cannot rerender the tab strip or rewrite the persisted snapshot.
  */
-export type TerminalBuffer = {
+type TerminalBuffer = {
   chunks: TerminalChunk[];
   byteLength: number;
   lastSequence: number;
 };
 
-export const EMPTY_TERMINAL_BUFFER: TerminalBuffer = Object.freeze({
+const EMPTY_TERMINAL_BUFFER: TerminalBuffer = Object.freeze({
   chunks: Object.freeze([]) as unknown as TerminalChunk[],
   byteLength: 0,
   lastSequence: -1,
 });
 
-export type TerminalTabLifecycle = 'idle' | 'running' | 'exited';
+type TerminalTabLifecycle = 'idle' | 'running' | 'exited';
 
 export type TerminalTab = {
   id: string;
@@ -39,16 +40,15 @@ export type TerminalTab = {
   isConnecting: boolean;
   createdAt: number;
   previewUrl: string | null;
-  previewAutoOpened: boolean;
   previewUrlLocked: boolean;
 };
 
-export type DirectoryTerminalState = {
+type DirectoryTerminalState = {
   tabs: TerminalTab[];
   activeTabId: string | null;
 };
 
-export type TerminalProjectActionRun = {
+type TerminalProjectActionRun = {
   key: string;
   directory: string;
   actionId: string;
@@ -61,13 +61,8 @@ interface TerminalStore {
   sessions: Map<string, DirectoryTerminalState>;
   buffers: Map<string, TerminalBuffer>;
   projectActionRuns: Record<string, TerminalProjectActionRun>;
-  nextChunkId: number;
-  nextTabId: number;
-  hasHydrated: boolean;
-
   ensureDirectory: (directory: string) => void;
   getDirectoryState: (directory: string) => DirectoryTerminalState | undefined;
-  getActiveTab: (directory: string) => TerminalTab | undefined;
   getBuffer: (directory: string, tabId: string) => TerminalBuffer;
 
   createTab: (directory: string) => string;
@@ -81,13 +76,11 @@ interface TerminalStore {
   setConnecting: (directory: string, tabId: string, isConnecting: boolean) => void;
   replaceBuffer: (directory: string, tabId: string, content: string, sequence: number) => void;
   appendToBuffer: (directory: string, tabId: string, chunk: string, sequence?: number, replayData?: string) => void;
-  setTabPreviewUrl: (directory: string, tabId: string, url: string | null, options?: { locked?: boolean; autoOpened?: boolean }) => void;
-  markPreviewAutoOpened: (directory: string, tabId: string) => void;
+  setTabPreviewUrl: (directory: string, tabId: string, url: string | null, options?: { locked?: boolean }) => void;
   setProjectActionRun: (run: TerminalProjectActionRun) => void;
   updateProjectActionRunStatus: (runKey: string, status: TerminalProjectActionRun['status']) => void;
   removeProjectActionRun: (runKey: string) => void;
 
-  removeDirectory: (directory: string) => void;
   clearAll: () => void;
 }
 
@@ -105,21 +98,15 @@ const trimToBufferLimit = (value: string): { text: string; byteLength: number } 
 };
 // NUL cannot appear in a directory path or a tab id, so the composite key is unambiguous.
 const bufferKey = (directory: string, tabId: string): string => `${directory}\u0000${tabId}`;
-const dropBufferKeys = (
-  buffers: Map<string, TerminalBuffer>,
-  matches: (key: string) => boolean,
-): Map<string, TerminalBuffer> | null => {
-  let next: Map<string, TerminalBuffer> | null = null;
-  for (const key of buffers.keys()) {
-    if (!matches(key)) continue;
-    next ??= new Map(buffers);
-    next.delete(key);
-  }
+const withoutBuffer = (buffers: Map<string, TerminalBuffer>, key: string): Map<string, TerminalBuffer> => {
+  if (!buffers.has(key)) return buffers;
+  const next = new Map(buffers);
+  next.delete(key);
   return next;
 };
-const TERMINAL_STORE_NAME = 'terminal-store';
-let hydrationListenerAttached = false;
 let fallbackTabId = 0;
+// Viewports tell appended output apart by chunk id, so ids never repeat.
+let nextChunkId = 1;
 
 const createTerminalTabId = (): string => {
   if (typeof globalThis.crypto?.randomUUID === 'function') return `tab-${globalThis.crypto.randomUUID()}`;
@@ -136,18 +123,10 @@ type PersistedDirectoryTerminalState = {
 
 type PersistedTerminalStoreState = {
   sessions: Array<[string, PersistedDirectoryTerminalState]>;
-  nextTabId: number;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
-
-const tabIdNumber = (tabId: string): number | null => {
-  const match = /^tab-(\d+)$/.exec(tabId);
-  if (!match) return null;
-  const num = Number(match[1]);
-  return Number.isFinite(num) ? num : null;
-};
 
 function normalizeDirectory(dir: string): string {
   let normalized = dir.trim();
@@ -187,7 +166,6 @@ const createEmptyTab = (id: string, label: string): TerminalTab => ({
   isConnecting: false,
   createdAt: Date.now(),
   previewUrl: null,
-  previewAutoOpened: false,
   previewUrlLocked: false,
 });
 
@@ -196,46 +174,27 @@ const createEmptyDirectoryState = (firstTab: TerminalTab): DirectoryTerminalStat
   activeTabId: firstTab.id,
 });
 
-const findTabIndex = (state: DirectoryTerminalState, tabId: string): number =>
-  state.tabs.findIndex((t) => t.id === tabId);
-
 /**
  * Zustand persist runs `partialize` and writes storage after every `set`, and
- * terminal output calls `set` at streaming frequency. Only `sessions` and
- * `nextTabId` are persisted, so reuse the previous projection whenever both are
- * referentially unchanged and skip the write for an unchanged projection.
+ * terminal output calls `set` at streaming frequency. Only `sessions` is
+ * persisted, so reuse the previous projection while it is referentially
+ * unchanged and skip the write for an unchanged projection.
  */
-let lastPartializeInput: { sessions: unknown; nextTabId: number } | null = null;
-let lastPartializeResult: PersistedTerminalStoreState | null = null;
+let lastPartialized: { sessions: TerminalStore['sessions']; result: PersistedTerminalStoreState } | null = null;
 
-const partializeTerminalStore = (state: TerminalStore): PersistedTerminalStoreState => {
-  if (
-    lastPartializeResult
-    && lastPartializeInput?.sessions === state.sessions
-    && lastPartializeInput.nextTabId === state.nextTabId
-  ) {
-    return lastPartializeResult;
-  }
-
-  const result: PersistedTerminalStoreState = {
-    sessions: Array.from(state.sessions.entries()).map(([directory, dirState]) => [
-      directory,
-      {
-        activeTabId: dirState.activeTabId,
-        tabs: dirState.tabs.map((tab) => ({
-          id: tab.id,
-          label: tab.label,
-          iconKey: tab.iconKey,
-          createdAt: tab.createdAt,
-        })),
+const partializeTerminalStore = ({ sessions }: TerminalStore): PersistedTerminalStoreState => {
+  if (lastPartialized?.sessions !== sessions) {
+    lastPartialized = {
+      sessions,
+      result: {
+        sessions: [...sessions].map(([directory, { activeTabId, tabs }]) => [
+          directory,
+          { activeTabId, tabs: tabs.map(({ id, label, iconKey, createdAt }) => ({ id, label, iconKey, createdAt })) },
+        ]),
       },
-    ]),
-    nextTabId: state.nextTabId,
-  };
-
-  lastPartializeInput = { sessions: state.sessions, nextTabId: state.nextTabId };
-  lastPartializeResult = result;
-  return result;
+    };
+  }
+  return lastPartialized.result;
 };
 
 const createDedupedTerminalStorage = (): PersistStorage<PersistedTerminalStoreState> | undefined => {
@@ -257,629 +216,200 @@ const createDedupedTerminalStorage = (): PersistStorage<PersistedTerminalStoreSt
   };
 };
 
+const readPersistedTabs = (value: unknown): { tabs: TerminalTab[]; activeTabId: string } | null => {
+  if (!isRecord(value)) return null;
+  let activeTabId: string | undefined;
+  const tabs: TerminalTab[] = [];
+  for (const saved of Array.isArray(value.tabs) ? value.tabs : []) {
+    if (!isRecord(saved) || typeof saved.id !== 'string' || !saved.id) continue;
+    // Tabs used to be counted; such an id could meet another tab's.
+    const id = /^tab-\d+$/.test(saved.id) ? createTerminalTabId() : saved.id;
+    if (saved.id === value.activeTabId) activeTabId = id;
+    tabs.push({
+      ...createEmptyTab(id, typeof saved.label === 'string' ? saved.label : 'Terminal'),
+      iconKey: typeof saved.iconKey === 'string' ? saved.iconKey : null,
+      createdAt: typeof saved.createdAt === 'number' ? saved.createdAt : Date.now(),
+    });
+  }
+  return tabs.length > 0 ? { tabs, activeTabId: activeTabId ?? tabs[0].id } : null;
+};
+
 export const useTerminalStore = create<TerminalStore>()(
   devtools(
     persist(
-      (set, get) => ({
-        sessions: new Map(),
-        buffers: new Map(),
-        projectActionRuns: {},
-        nextChunkId: 1,
-        nextTabId: 1,
-        hasHydrated: typeof window === 'undefined',
-
-        ensureDirectory: (directory: string) => {
+      (set, get) => {
+        const updateDirectory = (
+          directory: string,
+          update: (current: DirectoryTerminalState | undefined) => DirectoryTerminalState | undefined,
+        ): void => {
           const key = normalizeDirectory(directory);
-          if (!key) return;
+          const { sessions } = get();
+          const current = sessions.get(key);
+          const next = key ? update(current) : current;
+          if (next && next !== current) set({ sessions: new Map(sessions).set(key, next) });
+        };
 
-          set((state) => {
-            if (state.sessions.has(key)) {
-              return state;
-            }
-
-            const newSessions = new Map(state.sessions);
-            const tabId = createTerminalTabId();
-            const firstTab = createEmptyTab(tabId, 'Terminal');
-            newSessions.set(key, createEmptyDirectoryState(firstTab));
-
-            return { sessions: newSessions, nextTabId: state.nextTabId + 1 };
+        const updateTab = (directory: string, tabId: string, patch: (tab: TerminalTab) => Partial<TerminalTab>): void =>
+          updateDirectory(directory, (current) => {
+            const tab = current?.tabs.find(({ id }) => id === tabId);
+            if (!current || !tab) return current;
+            const changes = patch(tab);
+            const isSame = (Object.keys(changes) as Array<keyof TerminalTab>).every((name) => tab[name] === changes[name]);
+            if (isSame) return current;
+            return { ...current, tabs: current.tabs.map((entry) => (entry === tab ? { ...tab, ...changes } : entry)) };
           });
-        },
 
-        getDirectoryState: (directory: string) => {
-          const key = normalizeDirectory(directory);
-          return get().sessions.get(key);
-        },
-
-        getActiveTab: (directory: string) => {
-          const key = normalizeDirectory(directory);
-          const entry = get().sessions.get(key);
-          if (!entry) return undefined;
-          const activeId = entry.activeTabId;
-          if (!activeId) return entry.tabs[0];
-          return entry.tabs.find((t) => t.id === activeId) ?? entry.tabs[0];
-        },
-
-        getBuffer: (directory: string, tabId: string) =>
-          get().buffers.get(bufferKey(normalizeDirectory(directory), tabId)) ?? EMPTY_TERMINAL_BUFFER,
-
-        createTab: (directory: string) => {
-          const key = normalizeDirectory(directory);
-          if (!key) {
-            return 'tab-invalid';
+        /** Output of a tab that is gone is dropped. */
+        const updateBuffer = (directory: string, tabId: string, update: (buffer: TerminalBuffer) => TerminalBuffer): void => {
+          if (!get().getDirectoryState(directory)?.tabs.some(({ id }) => id === tabId)) return;
+          const current = get().getBuffer(directory, tabId);
+          const next = update(current);
+          if (next !== current) {
+            set({ buffers: new Map(get().buffers).set(bufferKey(normalizeDirectory(directory), tabId), next) });
           }
+        };
 
-          const tabId = createTerminalTabId();
+        const dropBuffer = (directory: string, tabId: string): void => {
+          const buffers = withoutBuffer(get().buffers, bufferKey(normalizeDirectory(directory), tabId));
+          if (buffers !== get().buffers) set({ buffers });
+        };
 
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
+        return {
+          sessions: new Map(),
+          buffers: new Map(),
+          projectActionRuns: {},
 
-            const nextTabId = state.nextTabId + 1;
-            const label = nextDefaultTabLabel(existing?.tabs ?? []);
-            const tab = createEmptyTab(tabId, label);
+          ensureDirectory: (directory) => updateDirectory(directory, (current) =>
+            current ?? createEmptyDirectoryState(createEmptyTab(createTerminalTabId(), 'Terminal'))),
 
-            if (!existing) {
-              newSessions.set(key, createEmptyDirectoryState(tab));
-            } else {
-              newSessions.set(key, {
-                ...existing,
-                tabs: [...existing.tabs, tab],
-              });
-            }
+          getDirectoryState: (directory) => get().sessions.get(normalizeDirectory(directory)),
 
-            return { sessions: newSessions, nextTabId };
-          });
+          getBuffer: (directory, tabId) =>
+            get().buffers.get(bufferKey(normalizeDirectory(directory), tabId)) ?? EMPTY_TERMINAL_BUFFER,
 
-          return tabId;
-        },
-
-        setActiveTab: (directory: string, tabId: string) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-            if (existing.activeTabId === tabId) {
-              return state;
-            }
-            if (findTabIndex(existing, tabId) < 0) {
-              return state;
-            }
-
-            newSessions.set(key, { ...existing, activeTabId: tabId });
-            return { sessions: newSessions };
-          });
-        },
-
-        setTabLabel: (directory: string, tabId: string, label: string) => {
-          const key = normalizeDirectory(directory);
-          const normalizedLabel = label.trim();
-          if (!normalizedLabel) {
-            return;
-          }
-
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            if (existing.tabs[idx]?.label === normalizedLabel) {
-              return state;
-            }
-
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = {
-              ...nextTabs[idx],
-              label: normalizedLabel,
-            };
-
-            newSessions.set(key, {
-              ...existing,
-              tabs: nextTabs,
+          createTab: (directory) => {
+            const id = createTerminalTabId();
+            updateDirectory(directory, (current) => {
+              const tab = createEmptyTab(id, nextDefaultTabLabel(current?.tabs ?? []));
+              return current ? { ...current, tabs: [...current.tabs, tab] } : createEmptyDirectoryState(tab);
             });
-            return { sessions: newSessions };
-          });
-        },
+            return id;
+          },
 
-        setTabIconKey: (directory: string, tabId: string, iconKey: string | null) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
+          setActiveTab: (directory, tabId) => updateDirectory(directory, (current) => (
+            current && current.activeTabId !== tabId && current.tabs.some(({ id }) => id === tabId)
+              ? { ...current, activeTabId: tabId }
+              : current
+          )),
 
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
+          setTabLabel: (directory, tabId, label) => updateTab(directory, tabId, (tab) => ({ label: label.trim() || tab.label })),
 
-            const normalizedIconKey = iconKey?.trim() || null;
-            if (existing.tabs[idx]?.iconKey === normalizedIconKey) {
-              return state;
-            }
+          setTabIconKey: (directory, tabId, iconKey) => updateTab(directory, tabId, () => ({ iconKey: iconKey?.trim() || null })),
 
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = {
-              ...nextTabs[idx],
-              iconKey: normalizedIconKey,
-            };
+          closeTab: (directory, tabId) => {
+            const key = normalizeDirectory(directory);
+            const { buffers, projectActionRuns, sessions } = get();
+            const current = sessions.get(key);
+            const index = current?.tabs.findIndex(({ id }) => id === tabId) ?? -1;
+            if (!current || index < 0) return;
 
-            newSessions.set(key, {
-              ...existing,
-              tabs: nextTabs,
+            const tabs = current.tabs.filter(({ id }) => id !== tabId);
+            const neighbour = tabs[Math.min(index, tabs.length - 1)];
+            set({
+              // The last tab gives way to a fresh one.
+              sessions: new Map(sessions).set(key, neighbour
+                ? { tabs, activeTabId: current.activeTabId === tabId ? neighbour.id : current.activeTabId }
+                : createEmptyDirectoryState(createEmptyTab(createTerminalTabId(), 'Terminal'))),
+              buffers: withoutBuffer(buffers, bufferKey(key, tabId)),
+              projectActionRuns: Object.fromEntries(
+                Object.entries(projectActionRuns).filter(([, run]) => run.directory !== key || run.tabId !== tabId),
+              ),
             });
-            return { sessions: newSessions };
-          });
-        },
+          },
 
-        closeTab: (directory: string, tabId: string) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            const nextTabs = existing.tabs.filter((t) => t.id !== tabId);
-            const nextRuns = Object.fromEntries(
-              Object.entries(state.projectActionRuns).filter(([, run]) => !(run.directory === key && run.tabId === tabId))
-            );
-            const runsChanged = Object.keys(nextRuns).length !== Object.keys(state.projectActionRuns).length;
-            const closedBufferKey = bufferKey(key, tabId);
-            const nextBuffers = state.buffers.has(closedBufferKey)
-              ? dropBufferKeys(state.buffers, (bufferEntryKey) => bufferEntryKey === closedBufferKey)
-              : null;
-
-            if (nextTabs.length === 0) {
-              const newTabId = createTerminalTabId();
-              const newTab = createEmptyTab(newTabId, 'Terminal');
-              newSessions.set(key, createEmptyDirectoryState(newTab));
-              return {
-                sessions: newSessions,
-                nextTabId: state.nextTabId + 1,
-                ...(nextBuffers ? { buffers: nextBuffers } : {}),
-                ...(runsChanged ? { projectActionRuns: nextRuns } : {}),
-              };
-            }
-
-            let nextActive = existing.activeTabId;
-            if (existing.activeTabId === tabId) {
-              const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)];
-              nextActive = fallback?.id ?? nextTabs[0]?.id ?? null;
-            }
-
-            newSessions.set(key, {
-              ...existing,
-              tabs: nextTabs,
-              activeTabId: nextActive,
-            });
-
-            return {
-              sessions: newSessions,
-              ...(nextBuffers ? { buffers: nextBuffers } : {}),
-              ...(runsChanged ? { projectActionRuns: nextRuns } : {}),
-            };
-          });
-        },
-
-        setTabSessionId: (directory: string, tabId: string, sessionId: string | null) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            const tab = existing.tabs[idx];
-            const shouldResetBuffer = sessionId !== null && tab.terminalSessionId !== sessionId;
-
-            const nextLifecycle = sessionId
-              ? 'running'
-              : (tab.terminalSessionId ? 'exited' : tab.lifecycle);
-
-            const nextTab: TerminalTab = {
-              ...tab,
+          setTabSessionId: (directory, tabId, sessionId) => {
+            const previous = get().getDirectoryState(directory)?.tabs.find(({ id }) => id === tabId)?.terminalSessionId;
+            // Scrollback belongs to the session that printed it.
+            if (sessionId !== null && previous !== sessionId) dropBuffer(directory, tabId);
+            updateTab(directory, tabId, (tab) => ({
               terminalSessionId: sessionId,
-              lifecycle: nextLifecycle,
+              lifecycle: sessionId ? 'running' : tab.terminalSessionId ? 'exited' : tab.lifecycle,
               isConnecting: false,
-            };
+            }));
+          },
 
-            const resetKey = bufferKey(key, tabId);
-            const nextBuffers = shouldResetBuffer && state.buffers.has(resetKey)
-              ? dropBufferKeys(state.buffers, (bufferEntryKey) => bufferEntryKey === resetKey)
-              : null;
+          setTabLifecycle: (directory, tabId, lifecycle) =>
+            updateTab(directory, tabId, () => ({ lifecycle, isConnecting: false })),
 
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = nextTab;
-            newSessions.set(key, { ...existing, tabs: nextTabs });
-            return { sessions: newSessions, ...(nextBuffers ? { buffers: nextBuffers } : {}) };
-          });
-        },
+          setConnecting: (directory, tabId, isConnecting) => updateTab(directory, tabId, () => ({ isConnecting })),
 
-        setTabLifecycle: (directory: string, tabId: string, lifecycle: TerminalTabLifecycle) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = { ...nextTabs[idx], lifecycle, isConnecting: false };
-            newSessions.set(key, { ...existing, tabs: nextTabs });
-            return { sessions: newSessions };
-          });
-        },
-
-        setConnecting: (directory: string, tabId: string, isConnecting: boolean) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = { ...nextTabs[idx], isConnecting };
-            newSessions.set(key, { ...existing, tabs: nextTabs });
-            return { sessions: newSessions };
-          });
-        },
-
-        replaceBuffer: (directory: string, tabId: string, content: string, sequence: number) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const existing = state.sessions.get(key);
-            if (!existing || findTabIndex(existing, tabId) < 0) return state;
-            const entryKey = bufferKey(key, tabId);
-            const buffer = state.buffers.get(entryKey) ?? EMPTY_TERMINAL_BUFFER;
-            if (buffer.lastSequence > sequence) return state;
-            const retained = trimToBufferLimit(content);
-            if (
-              buffer.lastSequence === sequence &&
-              buffer.byteLength === retained.byteLength &&
-              buffer.chunks.map((chunk) => chunk.data).join('') === retained.text
-            ) {
-              return state;
-            }
-            const chunkId = state.nextChunkId;
-            const buffers = new Map(state.buffers);
-            buffers.set(entryKey, {
-              chunks: retained.text ? [{ id: chunkId, data: retained.text, byteLength: retained.byteLength }] : [],
-              byteLength: retained.byteLength,
+          replaceBuffer: (directory, tabId, content, sequence) => updateBuffer(directory, tabId, (buffer) => {
+            if (buffer.lastSequence > sequence) return buffer;
+            const { text, byteLength } = trimToBufferLimit(content);
+            const isSame = buffer.lastSequence === sequence
+              && buffer.byteLength === byteLength
+              && buffer.chunks.map((chunk) => chunk.data).join('') === text;
+            if (isSame) return buffer;
+            return {
+              chunks: text ? [{ id: nextChunkId++, data: text, byteLength }] : [],
+              byteLength,
               lastSequence: sequence,
-            });
-            return { buffers, nextChunkId: retained.text ? chunkId + 1 : chunkId };
-          });
-        },
-
-        appendToBuffer: (directory: string, tabId: string, chunk: string, sequence?: number, replayData?: string) => {
-          if (!chunk) {
-            return;
-          }
-
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const existing = state.sessions.get(key);
-            if (!existing || findTabIndex(existing, tabId) < 0) {
-              return state;
-            }
-
-            const entryKey = bufferKey(key, tabId);
-            const buffer = state.buffers.get(entryKey) ?? EMPTY_TERMINAL_BUFFER;
-            if (sequence !== undefined && sequence <= buffer.lastSequence) return state;
-            const chunkId = state.nextChunkId;
-            const retainedChunk = trimToBufferLimit(chunk);
-            const retainedReplayData = replayData !== undefined && replayData !== chunk
-              ? trimToBufferLimit(replayData).text
-              : undefined;
-            const chunkEntry: TerminalChunk = {
-              id: chunkId,
-              data: retainedChunk.text,
-              ...(retainedReplayData !== undefined ? { replayData: retainedReplayData } : {}),
-              byteLength: retainedChunk.byteLength,
             };
+          }),
 
-            const chunks = [...buffer.chunks, chunkEntry];
-            let bufferLength = buffer.byteLength + chunkEntry.byteLength;
+          appendToBuffer: (directory, tabId, chunk, sequence, replayData) => updateBuffer(directory, tabId, (buffer) => {
+            if (!chunk || (sequence !== undefined && sequence <= buffer.lastSequence)) return buffer;
+            const { text, byteLength } = trimToBufferLimit(chunk);
+            const chunks: TerminalChunk[] = [...buffer.chunks, {
+              id: nextChunkId++,
+              data: text,
+              ...(replayData !== undefined && replayData !== chunk ? { replayData: trimToBufferLimit(replayData).text } : {}),
+              byteLength,
+            }];
+            let total = buffer.byteLength + byteLength;
+            while (total > TERMINAL_BUFFER_LIMIT && chunks.length > 1) total -= chunks.shift()?.byteLength ?? 0;
+            return { chunks, byteLength: total, lastSequence: sequence ?? buffer.lastSequence };
+          }),
 
-            while (bufferLength > TERMINAL_BUFFER_LIMIT && chunks.length > 1) {
-              const removed = chunks.shift();
-              if (!removed) {
-                break;
-              }
-              bufferLength -= removed.byteLength;
-            }
+          setTabPreviewUrl: (directory, tabId, url, options = {}) => updateTab(directory, tabId, (tab) => ({
+            previewUrl: url,
+            previewUrlLocked: options.locked ?? tab.previewUrlLocked,
+          })),
 
-            const buffers = new Map(state.buffers);
-            buffers.set(entryKey, {
-              chunks,
-              byteLength: bufferLength,
-              lastSequence: sequence ?? buffer.lastSequence,
-            });
+          setProjectActionRun: (run) => {
+            const existing = get().projectActionRuns[run.key];
+            const isSame = existing && (Object.keys(run) as Array<keyof TerminalProjectActionRun>)
+              .every((name) => existing[name] === run[name]);
+            if (!isSame) set({ projectActionRuns: { ...get().projectActionRuns, [run.key]: run } });
+          },
 
-            return { buffers, nextChunkId: chunkId + 1 };
-          });
-        },
+          updateProjectActionRunStatus: (runKey, status) => {
+            const existing = get().projectActionRuns[runKey];
+            if (existing) get().setProjectActionRun({ ...existing, status });
+          },
 
-        setTabPreviewUrl: (directory: string, tabId: string, url: string | null, options = {}) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
+          removeProjectActionRun: (runKey) => {
+            const { [runKey]: removed, ...others } = get().projectActionRuns;
+            if (removed) set({ projectActionRuns: others });
+          },
 
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            const tab = existing.tabs[idx];
-            const nextPreviewAutoOpened = options.autoOpened ?? tab.previewAutoOpened;
-            const nextPreviewUrlLocked = options.locked ?? tab.previewUrlLocked;
-            if (tab.previewUrl === url && tab.previewAutoOpened === nextPreviewAutoOpened && tab.previewUrlLocked === nextPreviewUrlLocked) {
-              return state;
-            }
-
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = {
-              ...tab,
-              previewUrl: url,
-              previewAutoOpened: nextPreviewAutoOpened,
-              previewUrlLocked: nextPreviewUrlLocked,
-            };
-            newSessions.set(key, { ...existing, tabs: nextTabs });
-            return { sessions: newSessions };
-          });
-        },
-
-        markPreviewAutoOpened: (directory: string, tabId: string) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            const existing = newSessions.get(key);
-            if (!existing) {
-              return state;
-            }
-
-            const idx = findTabIndex(existing, tabId);
-            if (idx < 0) {
-              return state;
-            }
-
-            const tab = existing.tabs[idx];
-            if (!tab.previewUrl || tab.previewAutoOpened) {
-              return state;
-            }
-
-            const nextTabs = [...existing.tabs];
-            nextTabs[idx] = { ...tab, previewAutoOpened: true };
-            newSessions.set(key, { ...existing, tabs: nextTabs });
-            return { sessions: newSessions };
-          });
-        },
-
-        setProjectActionRun: (run: TerminalProjectActionRun) => {
-          set((state) => {
-            const existing = state.projectActionRuns[run.key];
-            if (existing
-              && existing.directory === run.directory
-              && existing.actionId === run.actionId
-              && existing.tabId === run.tabId
-              && existing.sessionId === run.sessionId
-              && existing.status === run.status) {
-              return state;
-            }
-            return { projectActionRuns: { ...state.projectActionRuns, [run.key]: run } };
-          });
-        },
-
-        updateProjectActionRunStatus: (runKey: string, status: TerminalProjectActionRun['status']) => {
-          set((state) => {
-            const existing = state.projectActionRuns[runKey];
-            if (!existing || existing.status === status) {
-              return state;
-            }
-            return {
-              projectActionRuns: {
-                ...state.projectActionRuns,
-                [runKey]: { ...existing, status },
-              },
-            };
-          });
-        },
-
-        removeProjectActionRun: (runKey: string) => {
-          set((state) => {
-            if (!state.projectActionRuns[runKey]) {
-              return state;
-            }
-            const next = { ...state.projectActionRuns };
-            delete next[runKey];
-            return { projectActionRuns: next };
-          });
-        },
-
-        removeDirectory: (directory: string) => {
-          const key = normalizeDirectory(directory);
-          set((state) => {
-            const newSessions = new Map(state.sessions);
-            newSessions.delete(key);
-            const prefix = bufferKey(key, '');
-            const nextBuffers = dropBufferKeys(state.buffers, (entryKey) => entryKey.startsWith(prefix));
-            const nextRuns = Object.fromEntries(
-              Object.entries(state.projectActionRuns).filter(([, run]) => run.directory !== key)
-            );
-            return {
-              sessions: newSessions,
-              ...(nextBuffers ? { buffers: nextBuffers } : {}),
-              projectActionRuns: nextRuns,
-            };
-          });
-        },
-
-        clearAll: () => {
-          set({ sessions: new Map(), buffers: new Map(), projectActionRuns: {}, nextChunkId: 1, nextTabId: 1 });
-        },
-      }),
+          clearAll: () => set({ sessions: new Map(), buffers: new Map(), projectActionRuns: {} }),
+        };
+      },
       {
-        name: TERMINAL_STORE_NAME,
+        name: TERMINAL_TABS_KEY,
         storage: createDedupedTerminalStorage(),
         partialize: partializeTerminalStore,
         merge: (persistedState, currentState) => {
-          if (!isRecord(persistedState)) {
-            return currentState;
-          }
-
-          const rawSessions = Array.isArray(persistedState.sessions)
-            ? (persistedState.sessions as PersistedTerminalStoreState['sessions'])
-            : [];
-
+          const saved = isRecord(persistedState) && Array.isArray(persistedState.sessions) ? persistedState.sessions : [];
           const sessions = new Map<string, DirectoryTerminalState>();
-          let maxTabNum = 0;
-
-          for (const entry of rawSessions) {
-            if (!Array.isArray(entry) || entry.length !== 2) {
-              continue;
-            }
-
-            const [directory, rawState] = entry as [unknown, unknown];
-            if (typeof directory !== 'string' || !isRecord(rawState)) {
-              continue;
-            }
-
-            const rawTabs = Array.isArray(rawState.tabs) ? (rawState.tabs as unknown[]) : [];
-            const tabs: TerminalTab[] = [];
-            const migratedTabIds = new Map<string, string>();
-
-            for (const rawTab of rawTabs) {
-              if (!isRecord(rawTab)) {
-                continue;
-              }
-
-              const persistedId = typeof rawTab.id === 'string' ? rawTab.id : null;
-              if (!persistedId) {
-                continue;
-              }
-
-              const num = tabIdNumber(persistedId);
-              if (num !== null) {
-                maxTabNum = Math.max(maxTabNum, num);
-              }
-              const id = num === null ? persistedId : createTerminalTabId();
-              migratedTabIds.set(persistedId, id);
-
-              tabs.push({
-                id,
-                label: typeof rawTab.label === 'string' ? rawTab.label : 'Terminal',
-                iconKey: typeof rawTab.iconKey === 'string' ? rawTab.iconKey : null,
-                terminalSessionId: null,
-                lifecycle: 'idle',
-                createdAt: typeof rawTab.createdAt === 'number' ? rawTab.createdAt : Date.now(),
-                isConnecting: false,
-                previewUrl: null,
-                previewAutoOpened: false,
-                previewUrlLocked: false,
-              });
-            }
-
-            if (tabs.length === 0) {
-              continue;
-            }
-
-            const activeTabId =
-              typeof rawState.activeTabId === 'string' ? (rawState.activeTabId as string) : null;
-            const migratedActiveTabId = activeTabId ? (migratedTabIds.get(activeTabId) ?? activeTabId) : null;
-            const activeExists = migratedActiveTabId ? tabs.some((t) => t.id === migratedActiveTabId) : false;
-
-            sessions.set(directory, {
-              tabs,
-              activeTabId: activeExists ? migratedActiveTabId : tabs[0].id,
-            });
+          for (const entry of saved) {
+            const state = Array.isArray(entry) && typeof entry[0] === 'string' ? readPersistedTabs(entry[1]) : null;
+            if (state) sessions.set(entry[0], state);
           }
-
-          const persistedNextTabId =
-            typeof persistedState.nextTabId === 'number' && Number.isFinite(persistedState.nextTabId)
-              ? (persistedState.nextTabId as number)
-              : 1;
-
-          const nextTabId = Math.max(currentState.nextTabId, persistedNextTabId, maxTabNum + 1);
-
-          return {
-            ...currentState,
-            sessions,
-            buffers: new Map(),
-            nextChunkId: 1,
-            nextTabId,
-            hasHydrated: true,
-          };
+          return { ...currentState, sessions };
         },
-      }
-    )
-  )
+      },
+    ),
+  ),
 );
-
-// Ensure hydration completes even when no persisted state exists.
-if (typeof window !== 'undefined' && !hydrationListenerAttached) {
-  hydrationListenerAttached = true;
-  const persistApi = (
-    useTerminalStore as unknown as {
-      persist?: {
-        hasHydrated?: () => boolean;
-        onFinishHydration?: (cb: () => void) => (() => void) | void;
-      };
-    }
-  ).persist;
-
-  const markHydrated = () => {
-    if (!useTerminalStore.getState().hasHydrated) {
-      useTerminalStore.setState({ hasHydrated: true });
-    }
-  };
-
-  if (persistApi?.hasHydrated?.()) {
-    markHydrated();
-  } else if (persistApi?.onFinishHydration) {
-    persistApi.onFinishHydration(markHydrated);
-  } else {
-    markHydrated();
-  }
-}

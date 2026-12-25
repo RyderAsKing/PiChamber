@@ -9,6 +9,8 @@ Pairing v2 is implemented by `packages/web/server/lib/client-auth/pairing.js`. I
 
 Browser WebSocket clients mint a 60-second `oc_url_token` through the authenticated `/auth/url-token` route because the WebSocket constructor cannot attach an Authorization header. The token is encrypted with a key derived from the server's persisted JWT secret, so an ordinary server restart does not invalidate a token that the browser may still use. Global sign-out rotates that secret and invalidates outstanding tokens. The token is accepted only for the explicit WebSocket allowlist, currently `/api/terminal/ws`, `/api/stt/ws`, and `/api/server-browser/ws`; unknown upgrade paths reject it. Over plain HTTP it is accepted for GET on exactly two paths and rejected everywhere else: the `/api/pi/events` stream, and `/api/fs/raw`, which the Files viewer hands to `<img>` and `<iframe>` for images and PDFs (they cannot send an Authorization header, and a bearer-only client such as the mobile app has no session cookie to fall back on). `/api/fs/serve/*` is deliberately excluded because served HTML runs scripts that could read the token from their own URL. Only `/api/pi/events` is tracked as a live connection. The token resolves to the UI session or remote-client identity that minted it.
 
+Pages have a pass of their own, for clients without a session cookie (a desktop or mobile app on a remote server). `POST /auth/page-pass` with `{ directory }` answers `{ pass }`, which goes after the project in the address: `/api/fs/serve/<project>.<pass>/<file>`, so the page's relative links keep it. It is encrypted like the URL token, lasts an hour, and opens GET requests for files of that one project only: a script that reads it can read what the page could load anyway. It is matched on the address as sent, exactly as the route reads it, because a normalized address could name another project. Like the URL token it stops working when the session or device that asked for it does.
+
 The 60-second URL token TTL gates **establishment only**. Every establishment (WebSocket upgrade, SSE event-stream request) re-validates the embedded principal — client principals against the credential store, UI session principals against the current signing secret — so a token minted before a revocation or global sign-out is denied at open time (the mint/open race). An established connection's lifetime is governed by live revocation tracking, never by token expiry; see `../client-auth/DOCUMENTATION.md` for the latency guarantee (immediate in-process closure, bounded poll after the next successful read on healthy storage) and resource bounds (50 per principal / 1000 global / 2000 revoked IDs).
 
 Verify-registration barrier: `requireAuth` captures the coordinator generation (`liveRevocation.getGeneration()`) BEFORE its first auth await and passes it to `trackLiveConnection`, so a global invalidation racing verification is rejected without trusting the principal. WebSocket upgrades capture the same generation before `ensureSessionToken`/origin and skip `handleUpgrade` for inactive entries. Per-principal revokes are covered by the coordinator's revoked-ID memory even without the generation.
@@ -51,12 +53,13 @@ server, so `Origin` and `Host` agree) is not caught.
 
 A server can be protected without being given the password. `createUiAuth({ passwordVerifier })` takes a verifier from `ui-password-verifier.js` (`scrypt1$<salt>$<hash>$<binding>`, the same scrypt parameters as a plain-text start). A plain-text `password` wins when both are set. A verifier that does not parse throws, and `startup-credentials.js` refuses to start the server, so a relaunch never comes up without UI auth. With a verifier, passkeys use the binding it carries (the CLI computes it under the signing secret, so it matches a plain-text start); without one, or after a global sign-out rotates the secret, the binding is derived from the hash, and passkeys registered under the other binding are dropped.
 
-`createUiAuth({ cliToken })` enables the local CLI token (`local-cli-auth.js`). `authenticateClientRequest` accepts it as `Authorization: Bearer` only when the TCP peer is loopback (or the server's own address connecting to itself), the `Host` header names loopback or that address, and no forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`, `X-Real-IP`, `Via`, `CF-Connecting-IP`, `True-Client-IP`, `Tailscale-User-Login`, `Tailscale-Funnel-Request`, `X-PiChamber-Relay-Connection`) is present. Tailscale Serve/Funnel and tunnel connectors reach the server over loopback, so the socket address alone is not enough. This check is defence in depth against a leaked token, not proof that a request started on this machine: a local reverse proxy that rewrites `Host` to loopback and adds no header (nginx `proxy_pass` defaults) passes it. The secrecy of the token (256 random bits in an owner-only file) is what protects the server. The comparison is constant time. Its principal is `client:pichamber-local-cli`; URL tokens minted from it never establish a connection.
+`createUiAuth({ cliToken })` enables the local CLI token (`local-cli-auth.js`). `authenticateClientRequest` accepts it as `Authorization: Bearer` only when the TCP peer is loopback (or the server's own address connecting to itself), the `Host` header names loopback or that address, and no forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`, `X-Real-IP`, `Via`, `CF-Connecting-IP`, `True-Client-IP`, `Tailscale-User-Login`, `Tailscale-Funnel-Request`) is present. Tailscale Serve/Funnel and tunnel connectors reach the server over loopback, so the socket address alone is not enough. This check is defence in depth against a leaked token, not proof that a request started on this machine: a local reverse proxy that rewrites `Host` to loopback and adds no header (nginx `proxy_pass` defaults) passes it. The secrecy of the token (256 random bits in an owner-only file) is what protects the server. The comparison is constant time. Its principal is `client:pichamber-local-cli`; URL tokens minted from it never establish a connection.
 
 `server/index.js` reads both from options or from `PICHAMBER_UI_PASSWORD_VERIFIER` and `PICHAMBER_CLI_TOKEN`, then deletes those variables from `process.env` so terminals and other children do not inherit them. The instance run file that holds them is described in `packages/web/bin/lib/DOCUMENTATION.md`.
 
 ## Entrypoints and structure
 - `packages/web/server/lib/ui-auth/ui-auth.js`: UI auth controller runtime, cookie/session issuance, rate limiting, auth route handlers, and the auth-owning boundary where authenticated SSE event streams are registered for live revocation.
+- `packages/web/server/lib/ui-auth/routes.js`: `createApiGate` (the sign-in check in front of `/api`, which sends tunnel requests to the tunnel session and lets preview credentials through to the preview proxy) and the sign-in, passkey and `/connect` routes.
 - `packages/web/server/lib/ui-auth/jwt-secret.js`: reads or creates the signing secret (`PICHAMBER_JWT_SECRET` or the `jwt-secret` file); shared with the CLI.
 - `packages/web/server/lib/ui-auth/ui-password-verifier.js`: creates and parses password verifiers and computes the passkey binding.
 - `packages/web/server/lib/ui-auth/local-cli-auth.js`: local CLI token creation and its direct-local-request check.
@@ -67,11 +70,11 @@ A server can be protected without being given the password. `createUiAuth({ pass
 - `packages/web/server/lib/client-auth/pairing.js`: short-lived Pairing v2 sessions and one-time secret redemption into trusted-device client tokens.
 
 ## Public exports (ui-auth.js)
-- `createUiAuth({ password, passwordVerifier, cliToken, cookieName, sessionTtlMs, getPublicUrl, clientAuthController, requireClientAuth, liveRevocation })`: creates UI auth controller with methods:
+- `createUiAuth({ password, passwordVerifier, cliToken, sessionTtlMs, getPublicUrl, clientAuthController, liveRevocation })`: creates UI auth controller with methods:
   - `enabled`
   - `requireAuth(req, res, next)` — also registers authenticated `/api/pi/events` GET requests under their verified principal with `liveRevocation`
   - `requireSessionAuth(req, res, next)`
-  - `resolveAuthContext(req, res, { allowClientAuth, allowUrlToken })`
+  - `resolveAuthContext(req, res, { allowUrlToken })`
   - `handleSessionStatus(req, res)`
   - `handleSessionCreate(req, res)`
   - `handleUrlAuthToken(req, res)` — mints 60-second establishment tokens
@@ -118,8 +121,7 @@ separate tailnet devices' normal budgets while the socket bucket is not
 exhausted.
 
 ## Public exports (ui-passkeys.js)
-- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, rpName, challengeTtlMs, loadLibrary })`: creates passkey runtime with methods:
-  - `enabled`
+- `createUiPasskeys({ passwordBinding, getPublicUrl, storeFile, loadLibrary })`: creates passkey runtime with methods. A store that cannot be read is an error (500), never an empty list; only `clearAllPasskeys()` replaces it:
   - `getStatus(req)`
   - `listPasskeys(req)`
   - `revokePasskey(req, passkeyId)`

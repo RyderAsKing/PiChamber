@@ -1,82 +1,43 @@
 /**
- * Session engine registry: the Pi-neutral seam that lets a build register
- * extra session "engines" (other coding agents) without touching the Pi
- * runtime code. PiChamber main ships zero engines, so every daemon behavior
- * stays byte-identical to the Pi-only path until a factory is registered.
+ * Session engine registry: lets a build add session "engines" (other coding
+ * agents) beside the Pi runtime. PiChamber main ships none (engines/index.js),
+ * and without one the daemon answers as Pi alone.
  *
- * An engine translates its own agent events into PiChamber's existing
- * session event protocol and publishes them through the host `publish`
- * wrapper, so engine events share the global sequence, stream epoch, and
- * replay log and are indistinguishable on the wire.
+ * An engine turns its agent's events into PiChamber's session events and
+ * publishes them through its host, so they share the daemon's sequence,
+ * stream epoch and replay log. Everything an engine returns or publishes goes
+ * through `redact`, so a server-local attachment path it echoes back never
+ * reaches a client.
  *
- * All engine output (list rows, provider rows, event payloads, detail and
- * command results, snapshot fields) is redacted through the injected
- * `redact` dependency (the daemon passes `redactAttachmentValues`), so a
- * server-local attachment path an engine echoes back never reaches the
- * public wire.
+ * Pending input: an engine publishes `session.input { pending }` on every
+ * change, for sessions it owns, and may carry `inputState: { pending }` on
+ * list rows, snapshots and details. `pending` is `{ count, kind, since }`
+ * (`count` 1 to 99, `kind` `'input'` or `'approval'`, `since` epoch ms of the
+ * oldest open request), or null when nothing is pending. A missing or
+ * malformed value on a row falls back to the last published one; a malformed
+ * published one is refused.
  *
- * Pending input: engines MAY carry `inputState: { pending }` on list rows,
- * snapshot fields, and detail results, where `pending` is
- * `{ count, kind, since }` (`count` an integer 1..99, `kind` `'input'` or
- * `'approval'`, `since` epoch ms of the oldest open request) or `null` when
- * authoritatively nothing is pending. `kind: 'approval'` marks a
- * permission-style request; `'input'` marks any other request. A missing or
- * malformed value falls back to the daemon index without failing the row.
- * Engines MUST publish `session.input { pending }` on every pending-input
- * transition for live updates; the daemon normalizes the summary (unknown
- * kinds become `'input'`) and republishes it canonically as
- * `{ pending, serverNow }` (`serverNow` is the daemon ms clock at publish),
- * rejecting a
- * malformed summary as `INVALID_ARGUMENT`. Only the engine that owns the
- * session may publish its `session.input`: a summary for a session the
- * publishing engine does not own is rejected as `INVALID_ARGUMENT` and
- * never applied.
- *
- * Engine notifications: an engine publishes `extension.notify
- * { message, level }` through the host publish wrapper. The payload is
- * published live through the usual redaction (message capped at 2000
- * characters, level `'info'` unless `'warning'`/`'error'`) with a stable
- * server `id` (`notice-<sessionId>-<random UUID>`, unique across daemon
- * restarts) and daemon `createdAt` wall clock so clients can dedupe replays
- * and place rows where they arrived; notices are live-only and are never
- * stored.
+ * Notices: `extension.notify { message, level }` is shown live and never
+ * stored. The router gives it an id and a time, so clients can tell replays
+ * apart and place it where it arrived.
  */
 
 /**
- * Stable error code an engine throws (as `.code` on the thrown error) when
- * it does not implement a session-scoped command routed to it. The router
- * throws this automatically for a routed command with no handler, so
- * engines never write it themselves.
+ * The code for a session command an engine has no handler for. The router
+ * throws it, so engines never need to.
  */
 export const ENGINE_UNSUPPORTED_OPERATION = 'ENGINE_UNSUPPORTED_OPERATION';
 
 const ENGINE_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+const MAX_LABEL_LENGTH = 64;
+const LIST_TIMEOUT_MS = 10_000;
 
-/**
- * Whether a value is usable as a session engine id. `'pi'` is reserved for
- * the built-in Pi runtime and can never name an engine.
- */
-export const isValidEngineId = (value) => typeof value === 'string'
-  && value !== 'pi'
-  && ENGINE_ID_PATTERN.test(value);
+/** Whether a value can name an engine. `'pi'` is the built-in Pi runtime. */
+export const isValidEngineId = (value) => typeof value === 'string' && value !== 'pi' && ENGINE_ID_PATTERN.test(value);
 
-/**
- * Whether a value is usable as a session engine label: a non-empty string
- * of at most 64 characters. Missing labels default to the engine id.
- */
-export const isValidEngineLabel = (value) => typeof value === 'string'
-  && value.length > 0
-  && value.length <= 64;
-
-/**
- * Session-scoped daemon commands routed to the engine that owns the
- * session. All other commands (extension, resource, settings, provider
- * auth, `sessions.list`, `sessions.create`, `sessions.sendReceipt`,
- * `extensions.draft`, `engines.list`) stay Pi-only or are dispatched
- * separately.
- */
-export const ENGINE_SESSION_COMMANDS = Object.freeze(new Set([
+/** Session commands that go to the engine that owns the session. Every other command stays with Pi. */
+export const ENGINE_SESSION_COMMANDS = new Set([
   'sessions.open',
   'sessions.messages',
   'sessions.rename',
@@ -94,94 +55,41 @@ export const ENGINE_SESSION_COMMANDS = Object.freeze(new Set([
   'sessions.compact',
   'sessions.bash',
   'sessions.abortBash',
-]));
+]);
 
-/**
- * Commands an engine may implement in its handler map: the routed session
- * commands plus `sessions.create`. `engines.list` command strings are drawn
- * from this set, and the route projector keeps only these values.
- */
-export const ENGINE_HANDLER_COMMANDS = Object.freeze(new Set([
-  ...ENGINE_SESSION_COMMANDS,
-  'sessions.create',
-]));
+/** Commands an engine may handle. `engines.list` answers with these. */
+export const ENGINE_HANDLER_COMMANDS = new Set([...ENGINE_SESSION_COMMANDS, 'sessions.create']);
 
-const sanitizeLogToken = (value, fallback) => {
-  if (typeof value !== 'string' || value.length === 0) return fallback;
-  const cleaned = value.replace(/[\r\n]/g, '').slice(0, 128);
-  return cleaned.length > 0 ? cleaned : fallback;
+const writeToLog = (engineId, event, code) => {
+  process.stderr.write(`[session-engine] ${engineId} ${event} ${code}\n`);
 };
 
-const defaultSessionEngineLogger = (engineId, event, code) => {
-  process.stderr.write(
-    `[session-engine] ${sanitizeLogToken(engineId, 'unknown')} ${sanitizeLogToken(event, 'event')} ${sanitizeLogToken(code, 'UNKNOWN')}\n`,
-  );
+/** Log a failure by engine id, event name and stable code only: messages, payloads and paths stay out of the log. */
+export const logSessionEngineError = (engineId, event, error, log = writeToLog) => {
+  log(engineId, event, ERROR_CODE_PATTERN.test(error?.code) ? error.code : 'UNKNOWN');
 };
 
-/**
- * Report an engine failure through the registry logger. Only the engine id,
- * a short event name, and the error's stable `code` cross the boundary:
- * error messages, payloads, credentials, and paths are never logged.
- * A throwing logger cannot break daemon dispatch.
- */
-export const logSessionEngineError = (logger, engineId, event, error) => {
-  const code = typeof error?.code === 'string' && ERROR_CODE_PATTERN.test(error.code) ? error.code : 'UNKNOWN';
-  try {
-    (typeof logger === 'function' ? logger : defaultSessionEngineLogger)(engineId, event, code);
-  } catch {}
-};
+const engineError = (code, message) => Object.assign(new Error(message), { code });
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isFunction = (value) => typeof value === 'function';
 
-const invalidEngineError = (message) => {
-  const error = new Error(message);
-  error.code = 'INVALID_ENGINE';
-  return error;
-};
+const isValidEngine = (engine) => isRecord(engine)
+  && isValidEngineId(engine.id)
+  && (engine.label === undefined || (typeof engine.label === 'string' && engine.label.length > 0 && engine.label.length <= MAX_LABEL_LENGTH))
+  && (engine.listProviders === undefined || isFunction(engine.listProviders))
+  && ['ownsSession', 'ownsProvider', 'listSessions', 'snapshot', 'dispose'].every((method) => isFunction(engine[method]))
+  && isRecord(engine.handlers)
+  && Object.entries(engine.handlers).every(([command, handler]) => ENGINE_HANDLER_COMMANDS.has(command) && isFunction(handler));
 
-const REQUIRED_ENGINE_METHODS = ['ownsSession', 'ownsProvider', 'listSessions', 'snapshot', 'dispose'];
-
-const isInvalidHandlersShape = (handlers) => {
-  if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) return true;
-  return Object.entries(handlers).some(([command, handler]) => (
-    !ENGINE_HANDLER_COMMANDS.has(command) || typeof handler !== 'function'
-  ));
-};
-
-const isInvalidEngineShape = (engine) => {
-  if (!engine || typeof engine !== 'object') return true;
-  if (!isValidEngineId(engine.id)) return true;
-  if (engine.label !== undefined && !isValidEngineLabel(engine.label)) return true;
-  if (engine.listProviders !== undefined && typeof engine.listProviders !== 'function') return true;
-  if (isInvalidHandlersShape(engine.handlers)) return true;
-  return REQUIRED_ENGINE_METHODS.some((method) => typeof engine[method] !== 'function');
-};
-
-const engineLabelOf = (engine) => (
-  typeof engine.label === 'string' && engine.label.length > 0 ? engine.label : engine.id
-);
-
-export const engineCommandsOf = (engine) => Object.keys(engine?.handlers ?? {}).sort();
-
-const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-
-const isValidListRow = (row) => {
-  if (!isRecord(row) || !isRecord(row.session)) return false;
-  if (typeof row.session.id !== 'string' || row.session.id.length === 0) return false;
-  return Number.isFinite(row.session.createdAt)
-    && Number.isFinite(row.session.updatedAt)
-    && Number.isFinite(row.updatedAt);
-};
+const isValidListRow = (row) => isRecord(row?.session)
+  && typeof row.session.id === 'string' && row.session.id.length > 0
+  && [row.session.createdAt, row.session.updatedAt, row.updatedAt].every(Number.isFinite);
 
 const isValidProviderRow = (provider) => isRecord(provider)
   && typeof provider.id === 'string'
   && typeof provider.label === 'string'
   && typeof provider.authenticated === 'boolean'
   && Array.isArray(provider.models);
-
-const extractProviderRows = (result) => {
-  if (Array.isArray(result)) return result;
-  if (isRecord(result) && Array.isArray(result.providers)) return result.providers;
-  return undefined;
-};
 
 /**
  * @typedef {object} SessionEngineHost
@@ -254,219 +162,131 @@ const extractProviderRows = (result) => {
  */
 
 /**
- * @typedef {object} SessionEngineRegistry
- * @property {number} size Number of registered engines.
- * @property {(id: string) => SessionEngine | undefined} get
- * @property {(sessionId: string, directory?: string) => SessionEngine | undefined} ownerOfSession
- * @property {(providerId: string) => SessionEngine | undefined} ownerOfProvider
- * @property {(directory: string) => Promise<{ items: Array<object>, failed: Array<string> }>} listSessions
- * @property {() => Promise<{ providers: Array<object>, failed: Array<string> }>} listProviders
- * @property {() => Array<{ id: string, label: string, commands: Array<string> }>} describeEngines
- * @property {() => Promise<void>} disposeAll
+ * Build the registry from an ordered list of `factory(host)`. Order decides
+ * ownership: the first owner wins. A factory that throws is logged and
+ * skipped, so the daemon still starts. A malformed engine or a repeated id is
+ * a programming error: it throws `INVALID_ENGINE` after disposing the engines
+ * made so far.
  */
+export const createSessionEngineRegistry = async ({ factories = [], host, logger, listTimeoutMs = LIST_TIMEOUT_MS, redact }) => {
+  if (!isFunction(redact)) throw new TypeError('Session engine output requires a redact function.');
+  const log = (engineId, event, error) => logSessionEngineError(engineId, event, error, logger);
+  const engines = new Map();
 
-/**
- * Build the engine registry from an ordered list of factories. Each factory
- * runs as `factory(host)` in registration order; ownership follows that
- * order (first owner wins). A factory that throws is isolated (logged and
- * skipped) so the daemon still starts; a duplicate id or invalid id/shape
- * (including an unknown handler key, a non-function handler, a missing
- * `handlers` object, or an invalid label) is a programming error that
- * throws `INVALID_ENGINE` after best-effort disposal of already-created
- * engines.
- *
- * Listing calls share one in-flight result per directory (sessions) or one
- * global result (providers) across concurrent callers; the entry clears
- * when it settles and failures are never cached beyond the flight. Each
- * engine call receives an AbortSignal aborted when its per-engine timeout
- * fires so a hung engine can stop its work. Returned rows are redacted
- * through `redact` before attribution.
- *
- * @param {{ factories?: Array<(host: SessionEngineHost) => SessionEngine | Promise<SessionEngine>>, host: SessionEngineHost, logger?: (engineId: string, event: string, code: string) => void, listTimeoutMs?: number, redact: (value: unknown) => unknown }} [options]
- * @returns {Promise<SessionEngineRegistry>}
- */
-export const createSessionEngineRegistry = async ({
-  factories = [],
-  host,
-  logger,
-  listTimeoutMs = 10_000,
-  redact,
-} = {}) => {
-  const log = typeof logger === 'function' ? logger : undefined;
-  // Redaction is mandatory: engine output never reaches the wire unredacted.
-  if (typeof redact !== 'function') throw new TypeError('Session engine output requires a redact function.');
-  const applyRedact = redact;
-  const engines = [];
-  const byId = new Map();
-
-  const disposeCreated = async () => {
-    for (const created of engines) {
+  const disposeAll = async () => {
+    const errors = [];
+    for (const engine of engines.values()) {
       try {
-        await created.dispose();
+        await engine.dispose();
       } catch (error) {
-        logSessionEngineError(log, created.id, 'dispose-failed', error);
+        log(engine.id, 'dispose-failed', error);
+        errors.push(error);
       }
     }
+    if (errors.length > 0) throw new AggregateError(errors, 'One or more session engines could not be disposed.');
   };
 
   for (const factory of factories) {
-    // Each engine receives its own host whose publish carries that engine's
-    // id to the router, so `session.input` summaries are accepted only from
-    // the owning engine. The id cell is filled once the factory returns;
-    // publishes after registration carry the id, while a publish during
-    // factory execution (before the id is known) fails ownership as unknown.
-    let boundEngineId;
-    const perEngineHost = host && typeof host === 'object'
-      ? {
-        ...host,
-        publish: (event, payload, sessionId, directory) => host.publish(event, payload, sessionId, directory, boundEngineId),
-      }
-      : host;
     let engine;
     try {
-      engine = await factory(perEngineHost);
+      // `publish` carries the engine's own id, so the router can refuse input
+      // reported for a session of another engine. Nothing is owned yet while
+      // the factory runs.
+      engine = await factory({ ...host, publish: (...event) => host.publish(...event, engine?.id) });
     } catch (error) {
-      logSessionEngineError(log, 'unknown', 'factory-failed', error);
+      log('unknown', 'factory-failed', error);
       continue;
     }
-    boundEngineId = engine?.id;
-    if (isInvalidEngineShape(engine) || byId.has(engine.id)) {
-      await disposeCreated();
-      throw invalidEngineError('The session engine registration is invalid.');
+    if (!isValidEngine(engine) || engines.has(engine.id)) {
+      await disposeAll().catch(() => {});
+      throw engineError('INVALID_ENGINE', 'The session engine registration is invalid.');
     }
-    byId.set(engine.id, engine);
-    engines.push(engine);
+    engines.set(engine.id, engine);
   }
 
-  const ownerOf = (id, directory, check) => {
+  const ownerOf = (id, owns) => {
     if (typeof id !== 'string' || id.length === 0) return undefined;
-    for (const engine of engines) {
+    for (const engine of engines.values()) {
       try {
-        if (check(engine, directory)) return engine;
+        if (owns(engine)) return engine;
       } catch (error) {
-        logSessionEngineError(log, engine.id, 'owns-failed', error);
+        log(engine.id, 'owns-failed', error);
       }
     }
     return undefined;
   };
 
-  const callWithTimeout = (engine, event, invoke) => {
-    const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const withTimeout = async (ask) => {
+    const controller = new AbortController();
     let timer;
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
-        try {
-          controller?.abort();
-        } catch {}
-        const error = new Error('The session engine listing timed out.');
-        error.code = 'ENGINE_TIMEOUT';
-        reject(error);
+        controller.abort();
+        reject(engineError('ENGINE_TIMEOUT', 'The session engine listing timed out.'));
       }, listTimeoutMs);
     });
-    const task = Promise.resolve().then(() => invoke(controller?.signal));
-    return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
+    try {
+      return await Promise.race([ask(controller.signal), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
-  const listSessionsUnshared = async (directory) => {
-    const settled = await Promise.allSettled(engines.map((engine) => callWithTimeout(
-      engine,
-      'list-failed',
-      (signal) => engine.listSessions(directory, { signal }),
-    )));
-    const items = [];
+  /** Ask several engines at once. One that fails, hangs or answers nonsense is named in `failed`, never taken for an empty list. */
+  const listFrom = async (asked, ask, isValidRow, stamp) => {
+    const answers = await Promise.allSettled(asked.map(async (engine) => {
+      const rows = await withTimeout(async (signal) => ask(engine, signal));
+      if (!Array.isArray(rows) || !rows.every(isValidRow)) throw engineError('INVALID_ENGINE', 'The session engine returned an invalid listing.');
+      return rows;
+    }));
+    const rows = [];
     const failed = [];
-    settled.forEach((outcome, index) => {
-      const engine = engines[index];
-      if (outcome.status !== 'fulfilled' || !Array.isArray(outcome.value) || !outcome.value.every(isValidListRow)) {
-        logSessionEngineError(log, engine.id, 'list-failed', outcome.status === 'rejected' ? outcome.reason : invalidEngineError('The session engine returned an invalid listing.'));
-        failed.push(engine.id);
-        return;
-      }
-      for (const row of outcome.value) {
-        const redacted = applyRedact(row);
-        const safeRow = isRecord(redacted) ? redacted : row;
-        const safeSession = isRecord(safeRow.session) ? safeRow.session : row.session;
-        items.push({ ...safeRow, session: { ...safeSession, directory, engine: engine.id } });
+    answers.forEach(({ value, reason }, index) => {
+      const { id } = asked[index];
+      if (value) rows.push(...value.map((row) => stamp(redact(row), id)));
+      else {
+        log(id, 'list-failed', reason);
+        failed.push(id);
       }
     });
-    return { items, failed };
+    return { rows, failed };
   };
 
-  const listProvidersUnshared = async () => {
-    const contributing = engines.filter((engine) => typeof engine.listProviders === 'function');
-    const settled = await Promise.allSettled(contributing.map((engine) => callWithTimeout(
-      engine,
-      'list-failed',
-      (signal) => engine.listProviders({ signal }),
-    )));
-    const providers = [];
-    const failed = [];
-    settled.forEach((outcome, index) => {
-      const engine = contributing[index];
-      const rows = outcome.status === 'fulfilled' ? extractProviderRows(outcome.value) : undefined;
-      if (!rows || !rows.every(isValidProviderRow)) {
-        logSessionEngineError(log, engine.id, 'list-failed', outcome.status === 'rejected' ? outcome.reason : invalidEngineError('The session engine returned invalid providers.'));
-        failed.push(engine.id);
-        return;
-      }
-      // Stamped for merge attribution; the daemon strips it before
-      // responding so the provider wire shape stays Pi-shaped.
-      for (const provider of rows) {
-        const redacted = applyRedact(provider);
-        const safeProvider = isRecord(redacted) ? redacted : provider;
-        providers.push({ ...safeProvider, engine: engine.id });
-      }
-    });
-    return { providers, failed };
+  // Callers that ask while a listing runs share it.
+  const running = new Map();
+  const shared = (key, run) => {
+    if (!running.has(key)) running.set(key, run().finally(() => running.delete(key)));
+    return running.get(key);
   };
-
-  const listSessionsInflightByDirectory = new Map();
-  let listProvidersInflight = null;
 
   return {
-    get size() {
-      return engines.length;
-    },
-    get: (id) => byId.get(id),
-    ownerOfSession: (sessionId, directory) => ownerOf(sessionId, directory,
-      (engine, engineDirectory) => engine.ownsSession(sessionId, engineDirectory)),
-    ownerOfProvider: (providerId) => ownerOf(providerId, undefined,
-      (engine) => engine.ownsProvider(providerId)),
-    listSessions: async (directory) => {
-      const cached = listSessionsInflightByDirectory.get(directory);
-      if (cached) return cached;
-      const pending = listSessionsUnshared(directory).finally(() => {
-        if (listSessionsInflightByDirectory.get(directory) === pending) listSessionsInflightByDirectory.delete(directory);
-      });
-      listSessionsInflightByDirectory.set(directory, pending);
-      return pending;
-    },
-    listProviders: async () => {
-      if (listProvidersInflight) return listProvidersInflight;
-      const pending = listProvidersUnshared().finally(() => {
-        if (listProvidersInflight === pending) listProvidersInflight = null;
-      });
-      listProvidersInflight = pending;
-      return pending;
-    },
-    describeEngines: () => engines.map((engine) => ({
-      id: engine.id,
-      label: engineLabelOf(engine),
-      commands: engineCommandsOf(engine),
-    })),
-    disposeAll: async () => {
-      const errors = [];
-      for (const engine of engines) {
-        try {
-          await engine.dispose();
-        } catch (error) {
-          logSessionEngineError(log, engine.id, 'dispose-failed', error);
-          errors.push(error);
-        }
-      }
-      if (errors.length > 0) {
-        throw new AggregateError(errors, 'One or more session engines could not be disposed.');
-      }
-    },
+    get size() { return engines.size; },
+    get: (id) => engines.get(id),
+    ownerOfSession: (sessionId, directory) => ownerOf(sessionId, (engine) => engine.ownsSession(sessionId, directory)),
+    ownerOfProvider: (providerId) => ownerOf(providerId, (engine) => engine.ownsProvider(providerId)),
+    listSessions: (directory) => shared(`sessions:${directory}`, async () => {
+      const { rows, failed } = await listFrom(
+        [...engines.values()],
+        (engine, signal) => engine.listSessions(directory, { signal }),
+        isValidListRow,
+        (row, engine) => ({ ...row, session: { ...row.session, directory, engine } }),
+      );
+      return { items: rows, failed };
+    }),
+    listProviders: () => shared('providers', async () => {
+      const { rows, failed } = await listFrom(
+        [...engines.values()].filter((engine) => engine.listProviders),
+        async (engine, signal) => {
+          const answer = await engine.listProviders({ signal });
+          return Array.isArray(answer) ? answer : answer?.providers;
+        },
+        isValidProviderRow,
+        // For merging; the router takes it off again.
+        (provider, engine) => ({ ...provider, engine }),
+      );
+      return { providers: rows, failed };
+    }),
+    describeEngines: () => [...engines.values()].map(({ id, label = id, handlers }) => ({ id, label, commands: Object.keys(handlers).sort() })),
+    disposeAll,
   };
 };

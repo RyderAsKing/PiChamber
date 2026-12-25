@@ -21,7 +21,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
 }) as typeof fetch;
 
 const { switchRuntimeEndpoint, subscribeRuntimeEndpointChanged } = await import('@/lib/runtime-switch');
-const { resetFilesystemHomeCache } = await import('@/lib/fsApi');
+const { resetFilesystemCaches } = await import('@/lib/fsApi');
 const { useDirectoryStore } = await import('./useDirectoryStore');
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -36,7 +36,7 @@ describe('useDirectoryStore on an in-place server switch', () => {
     // What App does on a switch; it subscribes after the store has.
     subscribeRuntimeEndpointChanged(() => {
       useDirectoryStore.getState().resetForRuntimeSwitch();
-      resetFilesystemHomeCache();
+      resetFilesystemCaches();
     });
     switchRuntimeEndpoint({ apiBaseUrl: 'http://server-a.test', runtimeKey: 'server-a' });
     await settle();

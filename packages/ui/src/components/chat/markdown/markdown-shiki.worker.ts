@@ -1,30 +1,9 @@
 /// <reference lib="webworker" />
 
-import { bundledLanguages, createHighlighter, type BundledLanguage, type ThemedToken } from 'shiki';
+import { bundledLanguages, createHighlighter, type BundledLanguage } from 'shiki';
 import { MARKDOWN_SHIKI_THEME, MARKDOWN_SHIKI_THEME_DEFINITION } from './markdownShikiThemeDefinition';
 import type { MarkdownWorkerRequest, MarkdownWorkerResponse } from './markdown-worker-protocol';
-
-// Shiki FontStyle bitmask (from @shikijs/types). Inlined to avoid an extra import.
-const FONT_STYLE_ITALIC = 1;
-const FONT_STYLE_BOLD = 2;
-const FONT_STYLE_UNDERLINE = 4;
-
-const escapeHtml = (value: string): string =>
-  value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-
-const tokenSpan = (token: ThemedToken): string => {
-  const styles: string[] = [];
-  if (token.color) styles.push(`color:${token.color}`);
-  const fontStyle = token.fontStyle ?? 0;
-  if (fontStyle & FONT_STYLE_ITALIC) styles.push('font-style:italic');
-  if (fontStyle & FONT_STYLE_BOLD) styles.push('font-weight:bold');
-  if (fontStyle & FONT_STYLE_UNDERLINE) styles.push('text-decoration:underline');
-  const style = styles.length ? ` style="${styles.join(';')}"` : '';
-  return `<span${style}>${escapeHtml(token.content)}</span>`;
-};
+import { errorMessage } from '@/lib/errorMessage';
 
 // Single shared highlighter for the worker. Languages load lazily on demand.
 let highlighter: ReturnType<typeof createHighlighter> | undefined;
@@ -51,11 +30,7 @@ self.onmessage = (event: MessageEvent<MarkdownWorkerRequest>) => {
     queue = queue.then(() => highlight(request)).catch(() => {});
     return;
   }
-  if (request.type === 'highlightTokens') {
-    queue = queue.then(() => highlightTokens(request)).catch(() => {});
-    return;
-  }
-  queue = queue.then(() => highlightLines(request)).catch(() => {});
+  queue = queue.then(() => highlightTokens(request)).catch(() => {});
 };
 
 type Instance = Awaited<ReturnType<typeof createHighlighter>>;
@@ -83,7 +58,7 @@ async function highlight(request: Extract<MarkdownWorkerRequest, { type: 'highli
     });
     post({ type: 'highlight', id: request.id, html });
   } catch (error) {
-    post({ type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) });
+    post({ type: 'error', id: request.id, message: errorMessage(error) });
   }
 }
 
@@ -104,22 +79,7 @@ async function highlightTokens(request: Extract<MarkdownWorkerRequest, { type: '
     );
     post({ type: 'highlightTokens', id: request.id, lines });
   } catch (error) {
-    post({ type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) });
-  }
-}
-
-async function highlightLines(request: Extract<MarkdownWorkerRequest, { type: 'highlightLines' }>): Promise<void> {
-  try {
-    const instance = await ensureHighlighter();
-    const lang = await resolveLanguage(instance, request.lang);
-    const { tokens } = instance.codeToTokens(request.code, {
-      lang: lang as BundledLanguage,
-      theme: MARKDOWN_SHIKI_THEME,
-    });
-    const lines = tokens.map((line) => line.map(tokenSpan).join(''));
-    post({ type: 'highlightLines', id: request.id, lines });
-  } catch (error) {
-    post({ type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) });
+    post({ type: 'error', id: request.id, message: errorMessage(error) });
   }
 }
 

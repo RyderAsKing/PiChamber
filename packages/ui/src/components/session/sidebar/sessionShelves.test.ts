@@ -1,15 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 
 import { partitionSessionShelves, sameShelves } from './sessionShelves';
-import type { SessionNode } from './types';
+import type { SessionListItem } from './types';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date(2026, 10, 10, 14, 0).getTime();
 
 const item = (id: string, updated: number, isPinned = false) => ({
-  node: { session: { id, time: { created: updated, updated } }, children: [] } as unknown as SessionNode,
-  isPinned,
-});
+  node: { session: { id } }, isPinned, timestamp: updated,
+}) as SessionListItem;
 
 const context = {
   entries: {},
@@ -19,7 +18,7 @@ const context = {
   workingShelf: true,
 };
 
-const ids = (items: Array<{ node: SessionNode }>) => items.map((entry) => entry.node.session.id);
+const ids = (items: SessionListItem[]) => items.map((entry) => entry.node.session.id);
 
 describe('partitionSessionShelves', () => {
   test('sorts each section on its own key', () => {

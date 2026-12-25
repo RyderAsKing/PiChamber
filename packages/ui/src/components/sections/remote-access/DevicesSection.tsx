@@ -13,10 +13,8 @@ import type { RemoteDevicesApi } from './useRemoteDevicesState';
  * Behavior is preserved, including the local-desktop-client revoke
  * special-case (owned by the hook).
  *
- * Route note: the server reports `lastTransport` as `relay` or `direct`
- * only. Tailscale connections arrive as direct (loopback proxy), so there is
- * no per-device "Connected · Tailscale" signal to show — and none is
- * invented here.
+ * The server cannot tell which way a device came in (Tailscale and other
+ * proxies connect from loopback), so a row only says that it is connected.
  */
 export const DevicesSection: React.FC<{ devices: RemoteDevicesApi }> = ({ devices }) => {
   const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
@@ -65,11 +63,6 @@ export const DevicesSection: React.FC<{ devices: RemoteDevicesApi }> = ({ device
                   <p className="typography-ui-label text-foreground truncate">
                     {pending.label || 'Pair new device'}
                   </p>
-                  {pending.usesRelay ? (
-                    <span className="typography-micro text-muted-foreground bg-muted px-1 rounded shrink-0 leading-none pb-px border border-border/50">
-                      {'Relay'}
-                    </span>
-                  ) : null}
                 </div>
                 <p className="typography-micro text-muted-foreground truncate">{'Waiting to connect…'}</p>
               </div>
@@ -94,9 +87,7 @@ export const DevicesSection: React.FC<{ devices: RemoteDevicesApi }> = ({ device
             const statusText = client.revokedAt
               ? 'Revoked'
               : isOnline
-                ? client.lastTransport === 'relay' && !isLocalDesktopClient
-                  ? 'Connected · Relay'
-                  : 'Connected · Local network'
+                ? 'Connected'
                 : Number.isFinite(lastUsedMs)
                   ? `Last used ${formatDateTimeForPreference(lastUsedMs, timeFormatPreference, {
                       month: 'short',

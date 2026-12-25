@@ -1,6 +1,8 @@
 import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
+import type { IconName } from '@/components/icon/icons';
+import { ItemCard, ItemRow } from '@/components/extensions/ExtensionItems';
 import { PanelBackBar } from '@/components/extensions/PanelBackBar';
 import { Button } from '@/components/ui/button';
 import type { PiReducerMessagePart } from '@/lib/pi/reducers/reducerTypes';
@@ -8,15 +10,11 @@ import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { isOwnSubagentCall, parseSubagentDetails, type SubagentDetails, type SubagentRun } from './details';
 import { SubagentRunDetail } from './RunDetail';
 import { useSubagentSelection } from './selection';
+import { runItem } from './runItem';
 import { SUBAGENT_TOOL } from './sessionCalls';
-import { SubagentRunCard, SubagentRunRow } from './SubagentRuns';
 
 const sameParts = (a: PiReducerMessagePart[], b: PiReducerMessagePart[]) => (
   a.length === b.length && a.every((part, index) => part === b[index])
-);
-
-const callStatus = (state: string | undefined) => (
-  state === 'running' || state === 'pending' ? 'running' : state === 'error' ? 'error' : state === 'cancelled' ? 'cancelled' : 'completed'
 );
 
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -64,24 +62,17 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
   // changed. Selecting only `subagent` parts keeps other activity cheap.
   const parts = usePiSessionSnapshot(
     (state) => {
-      if (!sessionId) return [] as PiReducerMessagePart[];
-      const session = state.reducer.bySession.get(sessionId);
-      if (!session) return [] as PiReducerMessagePart[];
-      const found: PiReducerMessagePart[] = [];
-      for (const part of session.parts.values()) {
-        if (part.type === 'tool' && part.tool?.name === SUBAGENT_TOOL) found.push(part);
-      }
-      return found;
+      const session = sessionId ? state.reducer.bySession.get(sessionId) : undefined;
+      return [...(session?.parts.values() ?? [])].filter((part) => part.type === 'tool' && part.tool?.name === SUBAGENT_TOOL);
     },
     sameParts,
     sessionId ? `session:${sessionId}` : 'chrome',
   );
 
   const calls = React.useMemo<AgentCall[]>(() => parts.flatMap((part) => {
-    const status = callStatus(part.tool?.state);
     // Only the plugin's own calls; one with no details yet shows with its first update.
     if (!isOwnSubagentCall(part.tool?.metadata)) return [];
-    const details = parseSubagentDetails(part.tool?.metadata, status);
+    const details = parseSubagentDetails(part.tool?.metadata, part.tool?.state === 'pending' ? 'running' : part.tool?.state);
     if (!details || details.runs.length === 0) return [];
     return [{ id: part.id, startedAt: part.tool?.startedAt ?? 0, details }];
   }).sort((a, b) => b.startedAt - a.startedAt), [parts]);
@@ -101,38 +92,31 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
 
   const selected = useSubagentSelection((state) => state.selected);
   const select = useSubagentSelection((state) => state.select);
-  const selectedCall = selected ? calls.find((call) => call.id === selected.callId) : undefined;
-  const selectedRun = selected && selectedCall ? selectedCall.details.runs[selected.index] : undefined;
+  const runs = calls.find((call) => call.id === selected?.callId)?.details.runs;
+  const selectedRun = selected ? runs?.[selected.index] : undefined;
 
-  if (selectedRun && selectedCall) {
-    const { runs } = selectedCall.details;
-    const index = selected?.index ?? 0;
+  if (selected && runs && selectedRun) {
+    const { callId, index } = selected;
+    const step = (label: string, icon: IconName, target: number) => (
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-7"
+        aria-label={label}
+        disabled={!runs[target]}
+        onClick={() => select({ callId, index: target })}
+      >
+        <Icon name={icon} className="size-4" />
+      </Button>
+    );
     return (
       <div className="@container flex h-full min-h-0 flex-col" data-testid="agents-surface">
         <PanelBackBar label="All agents" onBack={() => select(null)}>
           {runs.length > 1 ? (
             <>
               <span className="mr-1 typography-micro tabular-nums text-subtle-foreground">{`${index + 1} of ${runs.length}`}</span>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                aria-label="Previous sub-agent"
-                disabled={index === 0}
-                onClick={() => select({ callId: selectedCall.id, index: index - 1 })}
-              >
-                <Icon name="arrow-up-s" className="size-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                aria-label="Next sub-agent"
-                disabled={index === runs.length - 1}
-                onClick={() => select({ callId: selectedCall.id, index: index + 1 })}
-              >
-                <Icon name="arrow-down-s" className="size-4" />
-              </Button>
+              {step('Previous sub-agent', 'arrow-up-s', index - 1)}
+              {step('Next sub-agent', 'arrow-down-s', index + 1)}
             </>
           ) : null}
         </PanelBackBar>
@@ -161,9 +145,9 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
           <ListHeading title="Working" count={active.length} />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
             {active.map((item) => (
-              <SubagentRunCard
+              <ItemCard
                 key={item.key}
-                run={item.run}
+                item={runItem(item.run, item.key)}
                 onOpen={() => select({ callId: item.callId, index: item.index })}
               />
             ))}
@@ -176,9 +160,8 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
           <ul className="-mx-2 flex flex-col">
             {finished.map((item) => (
               <li key={item.key}>
-                <SubagentRunRow
-                  run={item.run}
-                  time={item.startedAt > 0 ? formatCallTime(item.startedAt) : undefined}
+                <ItemRow
+                  item={runItem(item.run, item.key, item.startedAt > 0 ? formatCallTime(item.startedAt) : undefined)}
                   onOpen={() => select({ callId: item.callId, index: item.index })}
                 />
               </li>

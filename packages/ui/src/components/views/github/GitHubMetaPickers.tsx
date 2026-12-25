@@ -2,66 +2,72 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import type { GitHubAPI, GitHubIssueLabel, GitHubUserSummary } from '@/lib/api/types';
+import { errorMessage } from '@/lib/errorMessage';
 
-/**
- * Label/assignee chip pickers shared by the issue detail editor and the new
- * issue form, plus the `repoMeta` fetch backing both. Candidates load once
- * per repo; failure leaves empty lists (and the pickers' "none in this
- * repository" copy) instead of guessing.
- */
-export const useRepoMeta = (
-  directory: string,
-  repo: string,
-  github: GitHubAPI | null,
-): { labels: GitHubIssueLabel[]; assignees: GitHubUserSummary[]; loading: boolean } => {
-  const [labels, setLabels] = React.useState<GitHubIssueLabel[]>([]);
-  const [assignees, setAssignees] = React.useState<GitHubUserSummary[]>([]);
-  const [loading, setLoading] = React.useState(false);
+const LOADING = { labels: [], assignees: [], loading: true, error: null };
+
+type RepoMeta = {
+  labels: GitHubIssueLabel[];
+  assignees: GitHubUserSummary[];
+  loading: boolean;
+  /** Why they could not be read, which is not the same as there being none. */
+  error: string | null;
+  retry: () => void;
+};
+
+/** The labels and people of a repository, for the pickers of the issue editor and the new issue form. */
+export const useRepoMeta = (directory: string, repo: string, github: GitHubAPI): RepoMeta => {
+  const [attempt, setAttempt] = React.useState(0);
+  const [answer, setAnswer] = React.useState<Pick<RepoMeta, 'labels' | 'assignees' | 'loading' | 'error'>>(LOADING);
 
   React.useEffect(() => {
-    if (!github) return;
-    let cancelled = false;
-    setLoading(true);
-    github
-      .repoMeta(directory, repo)
-      .then((meta) => {
-        if (cancelled) return;
-        setLabels(meta.labels ?? []);
-        setAssignees(meta.assignees ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLabels([]);
-          setAssignees([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [github, directory, repo]);
+    let current = true;
+    setAnswer(LOADING);
+    github.repoMeta(directory, repo).then(
+      ({ labels = [], assignees = [] }) => {
+        if (current) setAnswer({ labels, assignees, loading: false, error: null });
+      },
+      (error: unknown) => {
+        if (current) setAnswer({ ...LOADING, loading: false, error: errorMessage(error, 'GitHub did not answer') });
+      },
+    );
+    return () => { current = false; };
+  }, [github, directory, repo, attempt]);
 
-  return { labels, assignees, loading };
+  return { ...answer, retry: () => setAttempt((count) => count + 1) };
+};
+
+const PickerNote: React.FC<React.PropsWithChildren> = ({ children }) => (
+  <p className="typography-micro text-muted-foreground">{children}</p>
+);
+
+/** What stands in for the choices of a picker: they load, could not be read, or there are none. */
+const pickerNote = ({ loading, error, retry }: RepoMeta, name: string, hasNone: string | false) => {
+  if (loading) return <PickerNote>Loading {name}…</PickerNote>;
+  if (error) {
+    return (
+      <PickerNote>
+        Could not load {name}: {error.replace(/\.$/, '')}.{' '}
+        <button type="button" className="underline" aria-label={`Retry loading ${name}`} onClick={retry}>Retry</button>
+      </PickerNote>
+    );
+  }
+  return hasNone ? <PickerNote>{hasNone}</PickerNote> : null;
 };
 
 const toggleInList = (list: string[], value: string): string[] =>
   list.includes(value) ? list.filter((entry) => entry !== value) : [...list, value];
 
 export const GitHubLabelPicker: React.FC<{
-  candidates: GitHubIssueLabel[];
-  loading: boolean;
+  meta: RepoMeta;
   selected: string[];
   onChange: (next: string[]) => void;
-}> = ({ candidates, loading, selected, onChange }) => {
-  if (loading) return <p className="typography-micro text-muted-foreground">Loading labels…</p>;
-  if (candidates.length === 0) {
-    return <p className="typography-micro text-muted-foreground">No labels in this repository.</p>;
-  }
+}> = ({ meta, selected, onChange }) => {
+  const note = pickerNote(meta, 'labels', meta.labels.length === 0 && 'No labels in this repository.');
+  if (note) return note;
   return (
     <div className="flex flex-wrap gap-1">
-      {candidates.map((label) => {
+      {meta.labels.map((label) => {
         const active = selected.includes(label.name);
         return (
           <Button
@@ -81,18 +87,15 @@ export const GitHubLabelPicker: React.FC<{
 };
 
 export const GitHubAssigneePicker: React.FC<{
-  candidates: GitHubUserSummary[];
-  loading: boolean;
+  meta: RepoMeta;
   selected: string[];
   onChange: (next: string[]) => void;
-}> = ({ candidates, loading, selected, onChange }) => {
-  if (loading) return <p className="typography-micro text-muted-foreground">Loading assignees…</p>;
-  if (candidates.length === 0) {
-    return <p className="typography-micro text-muted-foreground">No assignable users found.</p>;
-  }
+}> = ({ meta, selected, onChange }) => {
+  const note = pickerNote(meta, 'assignees', meta.assignees.length === 0 && 'No assignable users found.');
+  if (note) return note;
   return (
     <div className="flex flex-wrap gap-1">
-      {candidates.map((user) => {
+      {meta.assignees.map((user) => {
         const login = user.login;
         const active = login ? selected.includes(login) : false;
         return (

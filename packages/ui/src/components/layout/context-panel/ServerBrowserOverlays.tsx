@@ -1,10 +1,13 @@
 import React from 'react';
 
+import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
-import { PiChamberLogo } from '@/components/ui/PiChamberLogo';
+import { errorMessage } from '@/lib/errorMessage';
+import { uploadServerBrowserFile } from '@/lib/serverBrowser/api';
 import type { ServerBrowserConnectionPhase } from '@/lib/serverBrowser/connection';
-import type { ServerBrowserDialog, ServerBrowserStatus } from '@/lib/serverBrowser/protocol';
+import { MAX_SERVER_BROWSER_UPLOAD_BYTES, type ServerBrowserDialog, type ServerBrowserStatus } from '@/lib/serverBrowser/protocol';
 
+import { BlankPage } from './browserChrome';
 import { pageHost } from './browserScripts';
 import { ServerBrowserDevServers } from './ServerBrowserDevServers';
 import { ServerBrowserSetup } from './ServerBrowserSetup';
@@ -16,66 +19,101 @@ const dialogText = (dialog: ServerBrowserDialog): { message: string; accept: str
 };
 
 /** The bar shown while the page waits for files from this device. */
-export const FileChooserBar: React.FC<{
-  multiple: boolean;
-  uploading: boolean;
-  onChoose: () => void;
-  onCancel: () => void;
-}> = ({ multiple, uploading, onChoose, onCancel }) => (
-  <div className="absolute inset-x-0 top-0 flex flex-wrap items-center gap-2 border-b border-border bg-[var(--surface-elevated)] px-3 py-2">
-    <span className="min-w-0 flex-1 typography-micro text-foreground">
-      {multiple ? 'This page asks for files.' : 'This page asks for a file.'}
-    </span>
-    <Button type="button" size="xs" disabled={uploading} onClick={onChoose}>
-      {uploading ? 'Uploading...' : multiple ? 'Choose files' : 'Choose file'}
-    </Button>
-    <Button type="button" variant="ghost" size="xs" disabled={uploading} onClick={onCancel}>
-      {'Cancel'}
-    </Button>
-  </div>
-);
+export const FileChooserBar: React.FC<{ multiple: boolean; onAnswer: (uploadIds: string[]) => void }> = ({ multiple, onAnswer }) => {
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const [uploading, setUploading] = React.useState(false);
+
+  const upload = async (files: File[]) => {
+    if (files.length === 0) return;
+    // The page keeps them in memory, so one answer stays under 50 MB.
+    if (files.reduce((total, file) => total + file.size, 0) > MAX_SERVER_BROWSER_UPLOAD_BYTES) {
+      toast.warning(files.length === 1 ? 'The file is too large' : 'The files are too large together', {
+        description: 'The server browser uploads under 50 MB at a time.',
+      });
+      return;
+    }
+    setUploading(true);
+    try {
+      onAnswer(await Promise.all(files.map(uploadServerBrowserFile)));
+    } catch (error) {
+      toast.error(errorMessage(error, 'Upload failed'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="absolute inset-x-0 top-0 flex flex-wrap items-center gap-2 border-b border-border bg-[var(--surface-elevated)] px-3 py-2">
+      <span className="min-w-0 flex-1 typography-micro text-foreground">
+        {multiple ? 'This page asks for files.' : 'This page asks for a file.'}
+      </span>
+      <Button type="button" size="xs" disabled={uploading} onClick={() => inputRef.current?.click()}>
+        {uploading ? 'Uploading...' : multiple ? 'Choose files' : 'Choose file'}
+      </Button>
+      <Button type="button" variant="ghost" size="xs" disabled={uploading} onClick={() => onAnswer([])}>
+        Cancel
+      </Button>
+      <input
+        ref={inputRef}
+        type="file"
+        className="hidden"
+        multiple={multiple}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          // Cleared, so picking the same file again counts as a change.
+          event.target.value = '';
+          void upload(files);
+        }}
+      />
+    </div>
+  );
+};
 
 /** A page's alert, confirm, prompt, or leave-page dialog. */
 export const PageDialog: React.FC<{
   dialog: ServerBrowserDialog;
-  promptText: string;
-  onPromptTextChange: (text: string) => void;
-  onRespond: (accept: boolean) => void;
-}> = ({ dialog, promptText, onPromptTextChange, onRespond }) => {
+  onRespond: (accept: boolean, text?: string) => void;
+}> = ({ dialog, onRespond }) => {
+  const [answer, setAnswer] = React.useState(dialog.defaultPrompt || '');
+  const isPrompt = dialog.kind === 'prompt';
   const copy = dialogText(dialog);
+  const respond = (accept: boolean) => onRespond(accept, isPrompt ? answer : undefined);
   return (
     <div className="absolute inset-0 flex items-center justify-center bg-background/60 p-4">
       <form
         className="flex w-full max-w-sm flex-col gap-3 rounded-lg border border-border bg-[var(--surface-elevated)] p-4 shadow-lg"
-        onSubmit={(event) => { event.preventDefault(); onRespond(true); }}
+        onSubmit={(event) => { event.preventDefault(); respond(true); }}
       >
         <span className="typography-micro text-muted-foreground">{`${pageHost(dialog.url)} says`}</span>
         <p className="max-h-48 overflow-y-auto whitespace-pre-wrap typography-meta text-foreground [text-wrap:pretty]">{copy.message}</p>
-        {dialog.kind === 'prompt' ? (
+        {isPrompt ? (
           <input
             autoFocus
-            value={promptText}
-            onChange={(event) => onPromptTextChange(event.target.value)}
+            value={answer}
+            onChange={(event) => setAnswer(event.target.value)}
             className="h-8 rounded-md border border-border/50 bg-background px-2 typography-meta text-foreground outline-none focus:border-[var(--interactive-focus-ring)]"
             aria-label="Answer"
           />
         ) : null}
         <div className="flex justify-end gap-2">
-          {copy.dismiss ? (
-            <Button type="button" variant="ghost" size="sm" onClick={() => onRespond(false)}>{copy.dismiss}</Button>
-          ) : null}
-          <Button type="submit" size="sm" autoFocus={dialog.kind !== 'prompt'}>{copy.accept}</Button>
+          {copy.dismiss ? <Button type="button" variant="ghost" size="sm" onClick={() => respond(false)}>{copy.dismiss}</Button> : null}
+          <Button type="submit" size="sm" autoFocus={!isPrompt}>{copy.accept}</Button>
         </div>
       </form>
     </div>
   );
 };
 
-export const CrashedPage: React.FC<{ onReload: () => void }> = ({ onReload }) => (
+const Notice: React.FC<{ title: string; detail?: string; action: string; onAction: () => void }> = ({ title, detail, action, onAction }) => (
   <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center">
-    <span className="typography-ui-header text-foreground">{'This page crashed'}</span>
-    <Button type="button" variant="outline" size="sm" onClick={onReload}>{'Reload'}</Button>
+    <span className="typography-ui-header text-foreground">{title}</span>
+    {detail ? <span className="max-w-md typography-micro text-muted-foreground [text-wrap:pretty]">{detail}</span> : null}
+    <Button type="button" variant="outline" size="sm" onClick={onAction}>{action}</Button>
   </div>
+);
+
+export const CrashedPage: React.FC<{ onReload: () => void }> = ({ onReload }) => (
+  <Notice title="This page crashed" action="Reload" onAction={onReload} />
 );
 
 /**
@@ -97,22 +135,9 @@ export const ConnectionOverlay: React.FC<{
 }> = ({ phase, status, failure, hasFrame, showBlank, directory, onRetry, onSetupRetry, onUseDevice, onOpenAddress }) => {
   if (phase === 'unavailable') {
     if (status) return <ServerBrowserSetup status={status} onRetry={onSetupRetry} onUseDevice={onUseDevice} />;
-    return (
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center">
-        <span className="typography-ui-header text-foreground">{'The server browser is not available'}</span>
-        {failure ? <span className="max-w-md typography-micro text-muted-foreground [text-wrap:pretty]">{failure}</span> : null}
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>{'Try again'}</Button>
-      </div>
-    );
+    return <Notice title="The server browser is not available" detail={failure} action="Try again" onAction={onRetry} />;
   }
-  if (phase === 'failed') {
-    return (
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center">
-        <span className="typography-ui-header text-foreground">{'Could not open this tab'}</span>
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>{'Try again'}</Button>
-      </div>
-    );
-  }
+  if (phase === 'failed') return <Notice title="Could not open this tab" action="Try again" onAction={onRetry} />;
   if ((phase === 'connecting' || phase === 'reconnecting') && !hasFrame) {
     return (
       <div className="absolute inset-0 flex items-center justify-center bg-background typography-micro text-muted-foreground">
@@ -129,13 +154,8 @@ export const ConnectionOverlay: React.FC<{
   }
   if (!showBlank) return null;
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center-safe gap-6 overflow-y-auto bg-background p-6 text-center">
-      <PiChamberLogo width={140} height={140} className="opacity-20" />
-      <span className="typography-ui-header text-muted-foreground">{'Web browser'}</span>
-      <span className="max-w-sm typography-micro text-muted-foreground [text-wrap:pretty]">
-        {'Pages run in a browser on the PiChamber server, so localhost addresses reach the server.'}
-      </span>
+    <BlankPage hint="Pages run in a browser on the PiChamber server, so localhost addresses reach the server.">
       <ServerBrowserDevServers directory={directory} onOpen={onOpenAddress} />
-    </div>
+    </BlankPage>
   );
 };

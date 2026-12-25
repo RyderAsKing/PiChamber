@@ -4,30 +4,28 @@ import { useFireworks } from '@/hooks/useFireworks';
 
 interface FireworksContextValue {
   triggerFireworks: () => void;
-  dismissFireworks: () => void;
 }
 
 const FireworksContext = React.createContext<FireworksContextValue | undefined>(undefined);
 
 export const FireworksProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isActive, burstKey, triggerFireworks, dismissFireworks } = useFireworks();
+  const { isActive, burstKey, triggerFireworks } = useFireworks();
 
   const value = React.useMemo<FireworksContextValue>(
-    () => ({ triggerFireworks, dismissFireworks }),
-    [triggerFireworks, dismissFireworks]
+    () => ({ triggerFireworks }),
+    [triggerFireworks]
   );
 
   return (
     <FireworksContext.Provider value={value}>
       {children}
-      <FireworksAnimation isActive={isActive} burstKey={burstKey} />
+      {isActive ? <FireworksAnimation key={burstKey} /> : null}
     </FireworksContext.Provider>
   );
 };
 
 const NOOP_FIREWORKS: FireworksContextValue = {
   triggerFireworks: () => {},
-  dismissFireworks: () => {},
 };
 
 // eslint-disable-next-line react-refresh/only-export-components

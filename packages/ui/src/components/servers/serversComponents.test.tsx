@@ -1,341 +1,107 @@
-import { describe, expect, test } from 'bun:test';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { ServerList } from './ServerList';
-import { ServerRow } from './ServerRow';
-import {
-  resolveDisplayedRoute,
-  selectServerRouteByValue,
-  serverRouteOptionValue,
-} from './serverRouteDisplay';
-import { AddServerDialogBody } from './AddServerDialog';
-import {
-  desktopHostToServerListItem,
-  sortServerListItems,
-  type ServerListItem,
-} from '@/lib/servers/serverViewModel';
+import { expect, test } from 'bun:test';
+import { mount, settle, until, wholePage } from '@/test-kit/page';
 
-const redactUrl = (raw: string): string =>
-  raw.replace(/([?&]t=)[^&]*/, '$1[REDACTED]');
+import { serverListItem, sortServerListItems } from '@/lib/servers/serverViewModel';
+import { AddServerDialog, type AddServerManualInput } from './AddServerDialog';
+import { ServerList, type ServerListProps } from './ServerList';
 
-const noop = () => undefined;
-
-/**
- * Representative desktop harness: current local host, a connected Tailscale
- * host, an offline relay-only host, and a sign-in-required host. Electron
- * runtime verification is pending (desktop shell only); these SSR assertions
- * cover the shared markup contract instead.
- */
-const harnessItems = (): ServerListItem[] => {
-  const raw = [
-    desktopHostToServerListItem(
-      { id: 'local', label: 'Local', url: 'http://127.0.0.1:4020' },
-      {
-        isCurrent: true,
-        isDefault: true,
-        isLocal: true,
-        probe: { status: 'ok', latencyMs: 3 },
-        probing: false,
-        localOrigin: 'http://127.0.0.1:4020',
-        redactUrl,
-      },
-    ),
-    desktopHostToServerListItem(
-      {
-        id: 'tail',
-        label: 'Studio',
-        url: 'https://studio.tail-scale.ts.net',
-        apiUrl: 'https://studio.tail-scale.ts.net',
-      },
-      {
-        isCurrent: false,
-        isDefault: false,
-        isLocal: false,
-        probe: { status: 'ok', latencyMs: 42 },
-        probing: false,
-        redactUrl,
-      },
-    ),
-    desktopHostToServerListItem(
-      {
-        id: 'relay',
-        label: 'Cabin',
-        url: 'relay://server-id-abc',
-        relay: { relayUrl: 'wss://relay.example', serverId: 'server-id-abc' },
-      },
-      {
-        isCurrent: false,
-        isDefault: false,
-        isLocal: false,
-        probe: { status: 'unreachable', latencyMs: 0 },
-        probing: false,
-        redactUrl,
-      },
-    ),
-    desktopHostToServerListItem(
-      {
-        id: 'office',
-        label: 'Office',
-        url: 'https://office.example.com',
-        apiUrl: 'https://office.example.com',
-      },
-      {
-        isCurrent: false,
-        isDefault: true,
-        isLocal: false,
-        probe: { status: 'auth', latencyMs: 31 },
-        probing: false,
-        redactUrl,
-      },
-    ),
-  ];
-  return sortServerListItems(raw);
+type Server = Parameters<typeof serverListItem>[0];
+const LAN = 'http://192.168.1.74:4020';
+const server = (about: Partial<Server> = {}) => serverListItem({
+  id: 'studio', label: 'Studio', isCurrent: false, status: 'unknown', addresses: [LAN], ...about,
+});
+/** What a row was asked to do. */
+let asked: string[] = [];
+const actions = {
+  onSwitch: () => asked.push('switch'),
+  onSetDefault: () => asked.push('default'),
+  onOpenInNewWindow: () => asked.push('window'),
+  onEdit: () => asked.push('edit'),
+  onRemove: () => asked.push('remove'),
 };
+const list = (about: Partial<Server>, props: Partial<ServerListProps> = actions) => mount(<ServerList items={[server(about)]} {...props} />);
 
-describe('ServerRow', () => {
-  test('renders current/default badges, route label, status, and address', () => {
-    const [current] = harnessItems();
-    const markup = renderToStaticMarkup(
-      <ServerRow
-        item={current!}
-        onSwitch={noop}
-        onSetDefault={noop}
-        onOpenInNewWindow={noop}
-      />,
-    );
-    expect(markup).toContain('Local');
-    expect(markup).toContain('Current');
-    expect(markup).toContain('This computer');
-    // Route renders as muted text next to the name, not a pill: no chip
-    // radiogroup remains on single-route rows.
-    expect(markup).toContain('text-muted-foreground');
-    expect(markup).not.toContain('role="radiogroup"');
-    expect(markup).not.toContain('role="radio"');
-    expect(markup.indexOf('>Local<')).toBeLessThan(markup.indexOf('This computer'));
-    expect(markup).toContain('Connected');
-    expect(markup).toContain('http://127.0.0.1:4020');
-    expect(markup).toContain('aria-label="Actions for Local"');
-    expect(markup).toContain('aria-label="Default server Local"');
-  });
-
-  test('tailscale host shows the Tailscale chip and latency', () => {
-    const tail = harnessItems().find((entry) => entry.id === 'tail')!;
-    const markup = renderToStaticMarkup(
-      <ServerRow item={tail} onSwitch={noop} onSetDefault={noop} />,
-    );
-    expect(markup).toContain('Tailscale');
-    expect(markup).toContain('Connected');
-    expect(markup).toContain('42ms');
-    expect(markup).toContain('aria-label="Switch to Studio"');
-    expect(markup).toContain('aria-label="Set Studio as default server"');
-  });
-
-  test('relay-only host shows the relay label and no pseudo-url', () => {
-    const relay = harnessItems().find((entry) => entry.id === 'relay')!;
-    const markup = renderToStaticMarkup(<ServerRow item={relay} onRemove={noop} />);
-    expect(markup).toContain('PiChamber Relay');
-    expect(markup).toContain('Offline');
-    expect(markup).not.toContain('relay://');
-    // No switch handler: no switch button, no actions menu without handlers
-    // other than remove — remove lives behind the menu trigger.
-    expect(markup).toContain('aria-label="Actions for Cabin"');
-  });
-
-  test('sign-in-required host keeps its address with the new vocabulary', () => {
-    const office = harnessItems().find((entry) => entry.id === 'office')!;
-    const markup = renderToStaticMarkup(<ServerRow item={office} onEdit={noop} />);
-    expect(markup).toContain('Sign-in required');
-    expect(markup).toContain('https://office.example.com');
-    expect(markup).not.toContain('Auth required');
-  });
-
-  test('mixed transports render the active route as a dropdown trigger', () => {
-    const mixed = desktopHostToServerListItem(
-      {
-        id: 'm',
-        label: 'Studio',
-        url: 'http://192.168.1.74:4020',
-        apiUrl: 'http://192.168.1.74:4020',
-        relay: { relayUrl: 'wss://relay.example', serverId: 'sid' },
-      },
-      {
-        isCurrent: false,
-        isDefault: false,
-        isLocal: false,
-        probe: { status: 'ok', latencyMs: 210, via: 'relay' },
-        probing: false,
-        redactUrl,
-      },
-    );
-    const markup = renderToStaticMarkup(<ServerRow item={mixed} onSelectRoute={noop} />);
-    // Chrome-less text trigger with the active route label and chevron.
-    expect(markup).toContain('aria-label="Connection route for Studio: PiChamber Relay"');
-    expect(markup).toContain('PiChamber Relay');
-    expect(markup).toContain('arrow-down-s');
-    // No chip radiogroup remains; the closed dropdown menu items are not
-    // part of the server-rendered markup.
-    expect(markup).not.toContain('role="radiogroup"');
-    expect(markup).not.toContain('aria-checked');
-  });
-
-  test('mixed transports without a picker show the active route as plain text', () => {
-    const mixed = desktopHostToServerListItem(
-      {
-        id: 'm',
-        label: 'Studio',
-        url: 'http://192.168.1.74:4020',
-        apiUrl: 'http://192.168.1.74:4020',
-        relay: { relayUrl: 'wss://relay.example', serverId: 'sid' },
-      },
-      {
-        isCurrent: false,
-        isDefault: false,
-        isLocal: false,
-        probe: { status: 'ok', latencyMs: 210, via: 'relay' },
-        probing: false,
-        redactUrl,
-      },
-    );
-    const markup = renderToStaticMarkup(<ServerRow item={mixed} />);
-    expect(markup).toContain('PiChamber Relay');
-    expect(markup).not.toContain('aria-haspopup');
-  });
-
-  test('displayed route prefers the active route and falls back to the first', () => {
-    const mixed = desktopHostToServerListItem(
-      {
-        id: 'm',
-        label: 'Studio',
-        url: 'http://192.168.1.74:4020',
-        apiUrl: 'http://192.168.1.74:4020',
-        relay: { relayUrl: 'wss://relay.example', serverId: 'sid' },
-      },
-      {
-        isCurrent: false,
-        isDefault: false,
-        isLocal: false,
-        probe: { status: 'ok', latencyMs: 210, via: 'relay' },
-        probing: false,
-        redactUrl,
-      },
-    );
-    expect(resolveDisplayedRoute(mixed)?.kind).toBe('relay');
-    // No active route yet: show the first route's label rather than nothing.
-    expect(resolveDisplayedRoute({ routes: mixed.routes, activeRoute: null })?.kind).toBe(
-      mixed.routes[0]!.kind,
-    );
-    // Stale active route (not among the routes): same first-route fallback.
-    expect(
-      resolveDisplayedRoute({
-        routes: mixed.routes,
-        activeRoute: { kind: 'tunnel', label: 'Tunnel', address: null },
-      })?.kind,
-    ).toBe(mixed.routes[0]!.kind);
-    expect(resolveDisplayedRoute({ routes: [], activeRoute: null })).toBeNull();
-  });
-
-  test('selecting a dropdown value resolves the matching route', () => {
-    const mixed = desktopHostToServerListItem(
-      {
-        id: 'm',
-        label: 'Studio',
-        url: 'http://192.168.1.74:4020',
-        apiUrl: 'http://192.168.1.74:4020',
-        relay: { relayUrl: 'wss://relay.example', serverId: 'sid' },
-      },
-      {
-        isCurrent: false,
-        isDefault: false,
-        isLocal: false,
-        probe: { status: 'ok', latencyMs: 210, via: 'relay' },
-        probing: false,
-        redactUrl,
-      },
-    );
-    const direct = mixed.routes.find((route) => route.kind !== 'relay')!;
-    const calls: Array<{ itemId: string; kind: string }> = [];
-    const onSelectRoute = (item: ServerListItem, route: { kind: string }) => {
-      calls.push({ itemId: item.id, kind: route.kind });
-    };
-    // Same value→route→callback path the dropdown RadioGroup uses.
-    const next = selectServerRouteByValue(mixed, serverRouteOptionValue(direct));
-    expect(next?.kind).toBe(direct.kind);
-    if (next) onSelectRoute(mixed, next);
-    expect(calls).toEqual([{ itemId: 'm', kind: direct.kind }]);
-    expect(selectServerRouteByValue(mixed, 'tunnel::')).toBeNull();
-  });
-
-  test('blocked statuses disable defaulting when guarded', () => {
-    const relay = harnessItems().find((entry) => entry.id === 'relay')!;
-    const guarded = renderToStaticMarkup(
-      <ServerRow item={relay} onSetDefault={noop} guardDefaultByStatus />,
-    );
-    expect(guarded).toContain('disabled');
-    const unguarded = renderToStaticMarkup(
-      <ServerRow item={relay} onSetDefault={noop} />,
-    );
-    expect(unguarded).not.toContain('disabled');
-  });
+test.each<[string, Partial<Server>, string[]]>([
+  ['this computer', { isLocal: true, isCurrent: true, addresses: ['http://127.0.0.1:4020'], status: 'connected', latencyMs: 2.6 }, ['Studio', 'This computer', 'Current', 'Connected · 3ms', 'http://127.0.0.1:4020']],
+  ['one not asked yet', {}, ['Studio', 'Local network', 'Unknown', LAN]],
+  ['one that refused the app', { status: 'sign-in-required', addresses: ['https://box.tail.ts.net'] }, ['Studio', 'Tailscale', 'Sign-in required', 'https://box.tail.ts.net']],
+  ['a tunnel', { addresses: ['https://a.trycloudflare.com', 'https://b.cfargotunnel.com'], status: 'wrong-service' }, ['Studio', 'Tunnel', 'Wrong service', 'https://a.trycloudflare.com']],
+  ['a name on the local network', { addresses: ['http://server.local:1'], status: 'checking' }, ['Studio', 'Local network', 'Checking', 'http://server.local:1']],
+  ['any other address', { addresses: ['https://office.example'], status: 'incompatible' }, ['Studio', 'Direct', 'Incompatible', 'https://office.example']],
+])('a row says what is known of %s', async (_, about, lines) => {
+  const page = await list(about, {});
+  expect(page.lines().filter((line) => line !== '·')).toEqual(lines);
 });
 
-describe('ServerList', () => {
-  test('rows render in order with an empty state', () => {
-    const items = harnessItems();
-    const markup = renderToStaticMarkup(
-      <ServerList items={items} onSwitch={noop} emptyMessage="No other servers added yet." />,
-    );
-    expect(markup).toContain('role="list"');
-    // Current local host sorts first.
-    expect(markup.indexOf('Local')).toBeLessThan(markup.indexOf('Studio'));
-    expect(
-      renderToStaticMarkup(<ServerList items={[]} emptyMessage="No other servers added yet." />),
-    ).toContain('No other servers added yet.');
-  });
+test.each<[string, Partial<Server>, string[]]>([
+  ['a saved server', {}, ['Switch to this server', 'Open in new window', 'Edit', 'Remove']],
+  ['this computer', { isLocal: true, isCurrent: true }, ['Current server', 'Open in new window']],
+  ['one that is offline', { status: 'offline' }, ['Switch to this server', 'Server unreachable', 'Edit', 'Remove']],
+])('the menu of %s offers what can be done with it', async (_, about, expected) => {
+  const page = await list(about);
+  await page.click('Actions for Studio');
+  expect([...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(expected);
 });
 
-describe('AddServerDialog', () => {
-  const bodyProps = {
-    open: true,
-    onStepChange: noop,
-    onClose: noop,
-    onImportLink: noop,
-    onAddManual: noop,
-  };
+test('a row switches, becomes the default, and is removed only once confirmed', async () => {
+  asked = [];
+  const page = await list({ status: 'offline' }, { ...actions, guardDefaultByStatus: false });
+  await page.click('Switch to Studio');
+  await page.click('Set Studio as default server');
+  await page.click('Actions for Studio');
+  await wholePage.click('Remove');
+  expect(asked).toEqual(['switch', 'default']);
+  await page.click('Remove');
+  expect(asked).toEqual(['switch', 'default', 'remove']);
 
-  test('menu hides Scan QR code when canScanQr is false', () => {
-    const markup = renderToStaticMarkup(<AddServerDialogBody {...bodyProps} step="menu" canScanQr={false} />);
-    expect(markup).toContain('Paste a pairing link');
-    expect(markup).toContain('Enter address manually');
-    expect(markup).not.toContain('Scan QR code');
-  });
+  // Where the default is opened next, a server that is down cannot become it.
+  asked = [];
+  const guarded = await list({ status: 'offline' }, { ...actions, guardDefaultByStatus: true });
+  await guarded.click('Set Studio as default server');
+  expect(asked).toEqual([]);
+});
 
-  test('menu shows Scan QR code when canScanQr is true', () => {
-    const markup = renderToStaticMarkup(
-      <AddServerDialogBody {...bodyProps} step="menu" canScanQr onScanQr={noop} />,
-    );
-    expect(markup).toContain('Scan QR code');
-  });
+test('the server in use comes first, then the default, then the others by name', async () => {
+  const items = sortServerListItems([server({ id: 'b', label: 'Bravo' }), server({ id: 'd', label: 'Zulu', isDefault: true }), server({ id: 'c', label: 'Yard', isCurrent: true }), server({ id: 'a', label: 'Alfa' })]);
+  expect(items.map(({ id }) => id)).toEqual(['c', 'd', 'a', 'b']);
+  expect((await mount(<ServerList items={[]} emptyMessage="None yet." />)).lines()).toEqual(['None yet.']);
+});
 
-  test('link step renders the import form and error', () => {
-    const markup = renderToStaticMarkup(
-      <AddServerDialogBody
-        {...bodyProps}
-        step="link"
-        canScanQr={false}
-        importError="Invalid PiChamber connection link."
-      />,
-    );
-    expect(markup).toContain('pichamber://connect');
-    expect(markup).toContain('Import link');
-    expect(markup).toContain('role="alert"');
-  });
+test('a server is added by link, by camera, or by address, and what was typed goes with the dialog', async () => {
+  const given: Array<string | AddServerManualInput> = [];
+  const dialog = (open: boolean, error: string | null = null, canScanQr = false) => (
+    <AddServerDialog
+      open={open} onOpenChange={() => {}} canScanQr={canScanQr} onScanQr={() => given.push('scan')}
+      onImportLink={(link) => given.push(link)} importSaving={false} importError={error}
+      onAddManual={(input) => given.push(input)} manualSaving={false} manualError={error}
+    />
+  );
+  const page = await mount(dialog(true));
+  expect(wholePage.has('Scan QR code')).toBe(false);
+  await page.render(dialog(true, null, true));
+  await wholePage.click('Scan QR code');
+  await wholePage.click('Paste a pairing link');
+  await wholePage.type('pichamber://connect?...', 'pichamber://connect?v=2');
+  await page.render(dialog(true, 'Invalid PiChamber connection link.'));
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Invalid PiChamber connection link.');
+  await wholePage.click('Import link');
 
-  test('manual step renders the address form with headers', () => {
-    const markup = renderToStaticMarkup(
-      <AddServerDialogBody {...bodyProps} step="manual" canScanQr={false} />,
-    );
-    expect(markup).toContain('https://host:port');
-    expect(markup).toContain('Connection token');
-    expect(markup).toContain('Additional headers');
-    expect(markup).toContain('Add server');
-  });
+  await wholePage.click('Back');
+  await wholePage.click('Enter address manually');
+  await wholePage.type('https://host:port', LAN);
+  await wholePage.type('Connection token (optional for trusted local servers)', 'secret');
+  await wholePage.click('Add header');
+  await wholePage.click('Add header');
+  await wholePage.type('Header name', 'X-Team');
+  await wholePage.type('Header value', 'core');
+  await settle(() => [...document.querySelectorAll<HTMLElement>('[aria-label="Remove header"]')].at(-1)?.click());
+  await wholePage.click('Add server');
+  expect(given).toMatchObject(['scan', 'pichamber://connect?v=2', { label: '', url: LAN, token: 'secret', headers: [{ name: 'X-Team', value: 'core' }] }]);
+
+  await page.render(dialog(false));
+  await until(() => !wholePage.has('Back'));
+  await page.render(dialog(true));
+  await until(() => wholePage.has('Enter address manually'));
+  await wholePage.click('Enter address manually');
+  expect([...document.querySelectorAll('input')].map(({ value }) => value)).toEqual(['', '', '']);
 });

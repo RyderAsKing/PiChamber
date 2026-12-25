@@ -6,94 +6,50 @@
  * terminal, and losing a half-written prompt to an arrow key is worse than not
  * having history at all.
  *
+ * Emptying or editing a recalled message leaves history too: the next Up starts
+ * at the newest message again, and Down keeps the edit.
+ *
  * Index 0 is the most recent message and higher indices are older, matching
  * how the keys read: up goes further back.
  */
 
 import React from 'react';
 
-/** Not browsing history. */
-export const HISTORY_IDLE = -1;
-
-export interface HistoryState {
-    /** Index into the history, or HISTORY_IDLE when showing the user's draft. */
-    index: number;
-    /** The draft stashed on entry, restored on the way back out. */
-    stashedDraft: string;
-}
-
-export const INITIAL_HISTORY_STATE: HistoryState = { index: HISTORY_IDLE, stashedDraft: '' };
+/** The box holds plain line ends. */
+const asShown = (text: string) => text.replace(/\r\n?/g, '\n');
+/** A shell command with nothing typed is empty too. */
+const isEmpty = (text: string) => /^!{0,2}$/.test(text);
 
 /**
- * The outcome of an arrow key: the next state, and the text the composer
- * should show. A null text means the key does nothing and the composer keeps
- * what it has.
+ * `older` and `newer` take the message now in the box, with the `!` of a shell
+ * command, and return the one to show, or null when the key has nowhere to go. `reset` leaves history without the
+ * stashed draft, after a send.
  */
-export interface HistoryStep {
-    state: HistoryState;
-    text: string | null;
-}
+export function useMessageHistory(history: readonly string[]) {
+    /** Null while the user's own draft is showing. */
+    const [recalled, setRecalled] = React.useState<{ index: number; text: string; stashedDraft: string } | null>(null);
 
-const unchanged = (state: HistoryState): HistoryStep => ({ state, text: null });
+    const older = React.useCallback((currentText: string): string | null => {
+        const isShown = recalled !== null && asShown(currentText) === asShown(recalled.text);
+        const index = isShown ? recalled.index + 1 : 0;
+        if (index >= history.length) return null;
+        // An emptied box holds nothing to come back to, so the earlier draft stays.
+        const stashedDraft = recalled && (isShown || isEmpty(currentText)) ? recalled.stashedDraft : currentText;
+        setRecalled({ index, text: history[index], stashedDraft });
+        return history[index];
+    }, [history, recalled]);
 
-/** Step further back in history. `currentText` is stashed on entry. */
-export function stepOlder(
-    state: HistoryState,
-    history: readonly string[],
-    currentText: string,
-): HistoryStep {
-    if (history.length === 0) return unchanged(state);
+    const newer = React.useCallback((currentText: string): string | null => {
+        if (!recalled) return null;
+        const isShown = asShown(currentText) === asShown(recalled.text);
+        if (!isShown && !isEmpty(currentText)) return null;
+        const index = isShown ? recalled.index - 1 : -1;
+        const text = index < 0 ? recalled.stashedDraft : history[index] ?? null;
+        setRecalled(index < 0 || text === null ? null : { ...recalled, index, text });
+        return text;
+    }, [history, recalled]);
 
-    if (state.index === HISTORY_IDLE) {
-        return { state: { index: 0, stashedDraft: currentText }, text: history[0] };
-    }
-    if (state.index >= history.length - 1) return unchanged(state);
+    const reset = React.useCallback(() => setRecalled(null), []);
 
-    const index = state.index + 1;
-    return { state: { ...state, index }, text: history[index] };
-}
-
-/** Step back toward the draft, restoring it once past the newest message. */
-export function stepNewer(state: HistoryState, history: readonly string[]): HistoryStep {
-    if (state.index === HISTORY_IDLE) return unchanged(state);
-
-    if (state.index === 0) {
-        return { state: INITIAL_HISTORY_STATE, text: state.stashedDraft };
-    }
-
-    const index = state.index - 1;
-    return { state: { ...state, index }, text: history[index] };
-}
-
-export interface MessageHistory {
-    /** True while showing a recalled message rather than the user's draft. */
-    isBrowsing: boolean;
-    /** Recall an older message; returns null when already at the oldest. */
-    older: (currentText: string) => string | null;
-    /** Return toward the draft; returns null when not browsing. */
-    newer: () => string | null;
-    /** Leave history, discarding the stashed draft. Called after a send. */
-    reset: () => void;
-}
-
-export function useMessageHistory(history: readonly string[]): MessageHistory {
-    const [state, setState] = React.useState<HistoryState>(INITIAL_HISTORY_STATE);
-
-    const older = React.useCallback((currentText: string) => {
-        const step = stepOlder(state, history, currentText);
-        if (step.text === null) return null;
-        setState(step.state);
-        return step.text;
-    }, [history, state]);
-
-    const newer = React.useCallback(() => {
-        const step = stepNewer(state, history);
-        if (step.text === null) return null;
-        setState(step.state);
-        return step.text;
-    }, [history, state]);
-
-    const reset = React.useCallback(() => setState(INITIAL_HISTORY_STATE), []);
-
-    return { isBrowsing: state.index !== HISTORY_IDLE, older, newer, reset };
+    return React.useMemo(() => ({ older, newer, reset }), [older, newer, reset]);
 }

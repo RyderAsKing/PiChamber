@@ -16,17 +16,11 @@ const normalizeCount = (value) => {
   return Math.max(0, Math.floor(value));
 };
 
-const normalizeOrigin = (origin) => {
-  if (typeof origin === 'string' && origin.trim().length > 0) return origin.trim();
-  return '__unknown__';
-};
-
 export const originOfUrl = (url) => {
-  if (typeof url !== 'string' || url.trim().length === 0) return '__unknown__';
   try {
-    return new URL(url.trim()).origin;
+    return new URL(url).origin;
   } catch {
-    return url.trim();
+    return url || '__unknown__';
   }
 };
 
@@ -35,8 +29,7 @@ export const createDockBadgeAggregator = () => {
   const bySender = new Map();
 
   const set = (senderId, origin, count) => {
-    if ((typeof senderId !== 'number' && typeof senderId !== 'string') || senderId === '') return 0;
-    bySender.set(senderId, { origin: normalizeOrigin(origin), count: normalizeCount(count) });
+    bySender.set(senderId, { origin: origin || '__unknown__', count: normalizeCount(count) });
     return total();
   };
 
@@ -48,20 +41,12 @@ export const createDockBadgeAggregator = () => {
   const total = () => {
     const maxByOrigin = new Map();
     for (const { origin, count } of bySender.values()) {
-      const current = maxByOrigin.get(origin) ?? 0;
-      if (count > current) maxByOrigin.set(origin, count);
-      else if (!maxByOrigin.has(origin)) maxByOrigin.set(origin, current);
+      maxByOrigin.set(origin, Math.max(count, maxByOrigin.get(origin) ?? 0));
     }
     let sum = 0;
     for (const count of maxByOrigin.values()) sum += count;
     return sum;
   };
 
-  const size = () => bySender.size;
-
-  const clear = () => {
-    bySender.clear();
-  };
-
-  return { set, remove, total, size, clear };
+  return { set, remove, total };
 };

@@ -413,7 +413,9 @@ export function ExtensionsSection({
             {'Try again'}
           </Button>
         )}
-      />
+      >
+        {entry.error}
+      </SettingsCallout>
     );
   } else if (!config) {
     body = <p className={SETTINGS_HELPER_CLASS}>{'Loading extensions…'}</p>;

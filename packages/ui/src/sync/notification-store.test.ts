@@ -7,18 +7,13 @@ import {
   dispatchInputNeededNotification,
   dispatchSessionNotification,
   inputNeededNotificationTag,
+  markSessionViewed,
   notifySessionTurnComplete,
   useNotificationStore,
 } from './notification-store';
 
 const resetNotifications = () => {
-  useNotificationStore.setState({
-    list: [],
-    index: {
-      session: { unseenCount: {}, unseenHasError: {} },
-      project: { unseenCount: {}, unseenHasError: {} },
-    },
-  });
+  useNotificationStore.setState({ list: [], unseenCount: {} });
 };
 
 describe('session turn-complete notifications', () => {
@@ -37,21 +32,19 @@ describe('session turn-complete notifications', () => {
   });
 
   test('records one unseen complete per session until it is viewed', () => {
-    notifySessionTurnComplete('s1', '/repo');
-    notifySessionTurnComplete('s1', '/repo');
-    expect(useNotificationStore.getState().sessionUnseenCount('s1')).toBe(1);
+    notifySessionTurnComplete('s1', '/repo', 'turn-complete');
+    notifySessionTurnComplete('s1', '/repo', 'turn-complete');
+    expect(useNotificationStore.getState().unseenCount).toEqual({ s1: 1 });
 
-    useNotificationStore.getState().markSessionViewed('s1');
-    expect(useNotificationStore.getState().sessionUnseenCount('s1')).toBe(0);
+    markSessionViewed('s1');
+    expect(useNotificationStore.getState().unseenCount).toEqual({});
   });
 
   test('records terminal errors as error attention', () => {
-    notifySessionTurnComplete('s1', '/repo', {
-      error: { code: 'ASSISTANT_ERROR', message: 'limit reached' },
-    });
+    notifySessionTurnComplete('s1', '/repo', 'error');
 
-    expect(useNotificationStore.getState().sessionUnseenCount('s1')).toBe(1);
-    expect(useNotificationStore.getState().sessionHasError('s1')).toBe(true);
+    expect(useNotificationStore.getState().unseenCount).toEqual({ s1: 1 });
+    expect(useNotificationStore.getState().list).toMatchObject([{ type: 'error', session: 's1' }]);
   });
 
   test('dispatches enabled completion and error notifications with event-stable tags', async () => {

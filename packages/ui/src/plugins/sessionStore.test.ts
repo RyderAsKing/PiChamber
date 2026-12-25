@@ -22,7 +22,7 @@ mock.module('@/lib/runtime-switch', () => ({ getRuntimeKey: () => runtimeKey }))
 const toasts: Array<[string, unknown]> = [];
 mock.module('sonner', () => ({ toast: { error: (message: string, options: unknown) => toasts.push([message, options]) } }));
 
-const { usePluginSessionStore, selectComposerOverrides, withOverride, applyDraftSwitches } = await import('./sessionStore');
+const { usePluginSessionStore, selectComposerOverrides, applyDraftSwitches } = await import('./sessionStore');
 const { usePluginsStore } = await import('./store');
 
 const deferred = <T,>() => {
@@ -42,12 +42,6 @@ describe('usePluginSessionStore', () => {
     runtimeKey = 'runtime-1';
     usePluginSessionStore.getState().resetForRuntimeSwitch();
     getImpl = async (sessionId) => ({ sessionId, overrides: {} });
-  });
-
-  test('withOverride sets and removes one value, dropping empty plugins', () => {
-    const one = withOverride({}, 'subagents', 'on', false);
-    expect(one).toEqual({ subagents: { on: false } });
-    expect(withOverride(one, 'subagents', 'on', undefined)).toEqual({});
   });
 
   test('loads a session\'s own values', async () => {

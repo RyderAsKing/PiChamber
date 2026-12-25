@@ -1,3 +1,4 @@
+import '@/test-kit/dom';
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 
 const requestedUrls: string[] = [];
@@ -21,10 +22,9 @@ mock.module('@/lib/desktop', () => ({
     currentVersion: '1.2.0',
   }),
   downloadDesktopUpdate: async () => true,
-  restartToApplyUpdate: async () => true,
+  restartDesktopApp: async () => true,
   isDesktopLocalOriginActive: () => localDesktop,
-  isElectronShell: () => !capacitorApp,
-  isWebRuntime: () => false,
+  isDesktopShell: () => !capacitorApp,
 }));
 
 type RuntimeChange = { runtimeKey: string; previousRuntimeKey: string };
@@ -100,6 +100,7 @@ describe('useUpdateStore native mobile checks', () => {
     requestedUrls.length = 0;
     localDesktop = false;
     capacitorApp = true;
+    localStorage.clear();
     useUpdateStore.getState().reset();
   });
 
@@ -122,16 +123,8 @@ describe('useUpdateStore native mobile checks', () => {
   });
 
   test("sends the app's own update channel, and none for the server check", async () => {
-    // Bun runs this without a DOM; the app's channel lives in localStorage.
-    const stored = new Map([['pichamber.mobileUpdateChannel', 'rc']]);
-    (globalThis as { window?: unknown }).window = {
-      localStorage: { getItem: (key: string) => stored.get(key) ?? null },
-    };
-    try {
-      await useUpdateStore.getState().checkForUpdates();
-    } finally {
-      delete (globalThis as { window?: unknown }).window;
-    }
+    localStorage.setItem('pichamber.mobileUpdateChannel', 'rc');
+    await useUpdateStore.getState().checkForUpdates();
 
     const appCheck = requestedUrls.find((url) => url.includes('appType=mobile-capacitor'));
     const serverCheck = requestedUrls.find((url) => url.includes('appType=web'));
@@ -141,10 +134,7 @@ describe('useUpdateStore native mobile checks', () => {
   });
 
   test('drops a check that finishes after a newer one on another channel', async () => {
-    const stored = new Map([['pichamber.mobileUpdateChannel', 'rc']]);
-    (globalThis as { window?: unknown }).window = {
-      localStorage: { getItem: (key: string) => stored.get(key) ?? null },
-    };
+    localStorage.setItem('pichamber.mobileUpdateChannel', 'rc');
     let releaseRcCheck = () => {};
     fetchGate = new Promise<void>((resolve) => {
       releaseRcCheck = resolve;
@@ -152,14 +142,13 @@ describe('useUpdateStore native mobile checks', () => {
     try {
       const rcCheck = useUpdateStore.getState().checkForUpdates();
       fetchGate = null;
-      stored.set('pichamber.mobileUpdateChannel', 'stable');
+      localStorage.setItem('pichamber.mobileUpdateChannel', 'stable');
       useUpdateStore.getState().reset();
       await useUpdateStore.getState().checkForUpdates();
       releaseRcCheck();
       expect(await rcCheck).toBeNull();
     } finally {
       fetchGate = null;
-      delete (globalThis as { window?: unknown }).window;
     }
 
     const state = useUpdateStore.getState();

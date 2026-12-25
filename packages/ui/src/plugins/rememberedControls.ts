@@ -1,4 +1,6 @@
+import { isRecord } from '@/lib/isRecord';
 import type { PiComposerControl } from '@/lib/pi/protocol';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 
 /**
  * The composer controls a folder's Pi extensions last declared, kept in
@@ -11,7 +13,6 @@ import type { PiComposerControl } from '@/lib/pi/protocol';
 const STORAGE_KEY = 'pichamber:remembered-composer-controls:v1';
 /** Folders kept; the least recently seen go first. */
 const MAX_FOLDERS = 40;
-const MAX_CONTROLS = 16;
 
 interface RememberedEntry {
   controls: PiComposerControl[];
@@ -22,75 +23,43 @@ type RememberedMap = Record<string, RememberedEntry>;
 
 const folderKey = (runtimeKey: string, directory: string): string => `${runtimeKey}\n${directory}`;
 
-const isString = (value: unknown, max: number): value is string => (
-  typeof value === 'string' && value.length > 0 && value.length <= max
+const isString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+/** Every entry of a cycle's or menu's list can be drawn and run. */
+const isList = (value: unknown): boolean => (
+  Array.isArray(value) && value.length > 0
+  && value.every((item) => isRecord(item) && isString(item.label) && isString(item.command))
 );
 
-const optionalString = (value: unknown, max: number): boolean => value === undefined || isString(value, max);
-
 /** A stored control is used only when it still has the shape the composer draws. */
-export const isRememberedControl = (value: unknown): value is PiComposerControl => {
-  if (!value || typeof value !== 'object') return false;
-  const control = value as Record<string, unknown>;
-  if (!isString(control.id, 64) || !isString(control.label, 80)) return false;
-  if (!optionalString(control.description, 400) || !optionalString(control.icon, 64)) return false;
-  if (control.kind === 'toggle') return typeof control.value === 'boolean' && isString(control.command, 200);
-  if (control.kind === 'action') return isString(control.command, 200);
-  if (control.kind === 'menu') {
-    if (!Array.isArray(control.items) || control.items.length === 0 || control.items.length > 23) return false;
-    return control.items.every((entry) => {
-      if (!entry || typeof entry !== 'object') return false;
-      const item = entry as Record<string, unknown>;
-      if (item.separator === true) return true;
-      return isString(item.id, 64) && isString(item.label, 80) && isString(item.command, 200)
-        && optionalString(item.description, 400) && (item.disabled === undefined || typeof item.disabled === 'boolean');
-    });
-  }
-  if (control.kind !== 'cycle' || !Array.isArray(control.options)) return false;
-  if (control.options.length < 2 || control.options.length > 12) return false;
-  if (!control.options.every((option) => option && typeof option === 'object'
-    && isString((option as Record<string, unknown>).value, 64)
-    && isString((option as Record<string, unknown>).label, 80)
-    && isString((option as Record<string, unknown>).command, 200))) return false;
-  return optionalString(control.value, 64);
-};
-
-const storage = (): Storage | null => {
-  try {
-    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
-  } catch {
-    return null;
+const isRememberedControl = (value: unknown): value is PiComposerControl => {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.label)) return false;
+  switch (value.kind) {
+    case 'toggle': return typeof value.value === 'boolean' && isString(value.command);
+    case 'action': return isString(value.command);
+    case 'menu': return isList(value.items);
+    case 'cycle': return isList(value.options);
+    default: return false;
   }
 };
 
 const readAll = (): RememberedMap => {
-  const store = storage();
-  if (!store) return {};
   try {
-    const parsed: unknown = JSON.parse(store.getItem(STORAGE_KEY) ?? '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const result: RememberedMap = {};
-    for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!entry || typeof entry !== 'object') continue;
-      const { controls, at } = entry as Record<string, unknown>;
-      if (!Array.isArray(controls) || typeof at !== 'number' || !Number.isFinite(at)) continue;
-      result[key] = { controls: controls.filter(isRememberedControl).slice(0, MAX_CONTROLS), at };
-    }
-    return result;
+    const parsed: unknown = JSON.parse(getSafeStorage().getItem(STORAGE_KEY) ?? '{}');
+    if (!isRecord(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).flatMap(([key, entry]) => (
+      isRecord(entry) && Array.isArray(entry.controls) && typeof entry.at === 'number'
+        ? [[key, { controls: entry.controls.filter(isRememberedControl), at: entry.at }]]
+        : []
+    )));
   } catch {
     return {};
   }
 };
 
 const writeAll = (map: RememberedMap): void => {
-  const store = storage();
-  if (!store) return;
   const kept = Object.entries(map).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_FOLDERS);
-  try {
-    store.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch {
-    // A full or blocked storage only costs the picture on the next draft.
-  }
+  getSafeStorage().setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
 };
 
 /** What the folder's extensions last declared, or none when nothing is known. */
@@ -111,13 +80,10 @@ export const rememberControls = (
   controls: readonly PiComposerControl[],
   { authoritative }: { authoritative: boolean },
 ): void => {
-  if (!directory) return;
-  if (!authoritative && controls.length === 0) return;
+  if (!directory || (!authoritative && controls.length === 0)) return;
   const map = readAll();
   const key = folderKey(runtimeKey, directory);
-  const next = controls.filter(isRememberedControl).slice(0, MAX_CONTROLS);
-  const previous = map[key]?.controls;
-  if (previous && JSON.stringify(previous) === JSON.stringify(next)) return;
-  map[key] = { controls: next, at: Date.now() };
+  if (JSON.stringify(map[key]?.controls) === JSON.stringify(controls)) return;
+  map[key] = { controls: [...controls], at: Date.now() };
   writeAll(map);
 };

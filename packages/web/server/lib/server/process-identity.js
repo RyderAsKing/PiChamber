@@ -44,7 +44,7 @@ export const parseProcessStat = (text) => {
  * `LC_ALL=C TZ=UTC` (`S    Thu Dec 10 00:25:44 2026`), or null. The start
  * is in whole seconds.
  */
-export const parsePsLine = (line) => {
+const parsePsLine = (line) => {
   const match = /^(\S+)\s+\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})$/.exec(String(line ?? '').trim());
   if (!match) return null;
   const month = MONTHS.indexOf(match[2]);

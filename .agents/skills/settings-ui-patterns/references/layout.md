@@ -36,7 +36,7 @@ All primitives and class constants below live in
 Sidebar groups (`packages/ui/src/lib/settings/metadata.ts`, order in `SettingsView.tsx`):
 
 - **PiChamber** (`general` group): General, Appearance, Chat, Notifications, Sessions, Shortcuts, Voice, Usage, About.
-- **Workspace** (`projects`): Projects, Remote Instances, External Tunnel, Git.
+- **Workspace** (`projects`): Projects, Remote Instances, Git.
 - **Pi** (`pi`): Providers, Behavior, Skills, Snippets, and extensions.
 - **Library** (`content`): Magic Prompts, Snippets, Skills, Skills Catalog.
 

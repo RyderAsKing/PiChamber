@@ -14,6 +14,7 @@ import {
   wallpaperCanvasSize,
   type WallpaperPainter,
 } from './lib/wallpaperPainters';
+import { RecentMap } from '@/lib/recentMap';
 
 /** Redraws wait for a resize to settle, so a drag costs one rebuild. */
 const RESIZE_SETTLE_MS = 120;
@@ -145,26 +146,7 @@ type Layer = { canvas: HTMLCanvasElement; painter: WallpaperPainter | null };
  * cover the new-session screen and sessions, each with and without the
  * picture; anything older is dropped.
  */
-const LAYER_CACHE_SIZE = 4;
-const layerCache = new Map<string, Layer>();
-
-const takeLayer = (key: string): Layer | undefined => {
-  const layer = layerCache.get(key);
-  if (layer) {
-    layerCache.delete(key);
-    layerCache.set(key, layer);
-  }
-  return layer;
-};
-
-const keepLayer = (key: string, layer: Layer) => {
-  layerCache.set(key, layer);
-  while (layerCache.size > LAYER_CACHE_SIZE) {
-    const oldest = layerCache.keys().next().value;
-    if (oldest === undefined) break;
-    layerCache.delete(oldest);
-  }
-};
+const layers = new RecentMap<Layer>(4);
 
 const bitmapIds = new WeakMap<ImageBitmap, number>();
 let nextBitmapId = 1;
@@ -274,7 +256,7 @@ function useLayer(boxRef: React.RefObject<HTMLDivElement | null>, slot: number, 
       frame = requestAnimationFrame(tick);
     };
 
-    const cached = takeLayer(current.key);
+    const cached = layers.get(current.key);
     let cancelIdle: (() => void) | null = null;
     if (cached) {
       // Catch a moving pattern up with the shared drift before it shows; a
@@ -289,7 +271,7 @@ function useLayer(boxRef: React.RefObject<HTMLDivElement | null>, slot: number, 
         if (painter === 'failed') return;
         painter?.draw(driftSeconds);
         const layer = { canvas, painter };
-        keepLayer(current.key, layer);
+        layers.set(current.key, layer);
         show(layer, true);
       });
     }

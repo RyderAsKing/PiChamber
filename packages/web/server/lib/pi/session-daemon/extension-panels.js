@@ -28,13 +28,44 @@ const ATTENTION = new Set(['warning', 'error']);
 export const MAX_PANELS_PER_SESSION = 8;
 const MAX_PANEL_BYTES = 256 * 1024;
 const PANEL_PUBLISH_DELAY_MS = 100;
-export const PANEL_CALLS_PER_SECOND = 10;
-export const PANEL_CALL_BURST = 60;
+const PANEL_CALLS_PER_SECOND = 10;
+const PANEL_CALL_BURST = 60;
 const PANEL_STALE_GRACE_MS = 3_000;
-// Top-level fields an update may clear with `null`.
-const CLEARABLE = ['icon', 'badge', 'count', 'attention', 'body'];
 
-const panelBytes = (panel) => Buffer.byteLength(JSON.stringify(panel), 'utf8');
+const isWithinLimit = (json) => Buffer.byteLength(json, 'utf8') <= MAX_PANEL_BYTES;
+const isPanelId = (id) => typeof id === 'string' && PANEL_ID_PATTERN.test(id);
+/** `body: { data }` alone is an update: the panel keeps the page it has. */
+const isDataOnly = (body) => isRecord(body) && body.html === undefined && body.blocks === undefined;
+
+// What an update may set, in the order a panel is written. Every field but
+// the title is optional, and an update clears it with `null`.
+const FIELDS = {
+  title: {
+    read: (value) => cleanLine(value, 40) || undefined,
+    error: '`title` is a string of up to 40 characters',
+  },
+  icon: {
+    read: (value) => (typeof value === 'string' && ICON_PATTERN.test(value) ? value : undefined),
+    error: '`icon` is an icon name: lowercase letters, digits and dashes',
+  },
+  badge: {
+    read: (value) => (typeof value === 'string' ? cleanLine(value, 24) || null : undefined),
+    error: '`badge` is a string of up to 24 characters',
+  },
+  count: {
+    read: (value) => (Number.isInteger(value) && value >= 0 && value <= 999 ? value : undefined),
+    error: '`count` is a whole number from 0 to 999',
+  },
+  attention: {
+    read: (value) => (ATTENTION.has(value) ? value : undefined),
+    error: '`attention` is \'warning\', \'error\', or null to clear it',
+  },
+};
+
+const checkPanelCall = (raw) => {
+  if (!isRecord(raw)) return { error: 'a panel is an object' };
+  return isPanelId(raw.id) ? {} : { error: '`id` is lowercase letters, digits and dashes, up to 40' };
+};
 
 /**
  * Check one `pichamber.panel` payload. Returns `{ remove: true, id }`,
@@ -42,40 +73,21 @@ const panelBytes = (panel) => Buffer.byteLength(JSON.stringify(panel), 'utf8');
  * or `{ error }` naming the problem.
  */
 export const parseExtensionPanelPatch = (raw) => {
-  if (!isRecord(raw)) return { error: 'a panel is an object' };
-  if (typeof raw.id !== 'string' || !PANEL_ID_PATTERN.test(raw.id)) {
-    return { error: '`id` is lowercase letters, digits and dashes, up to 40' };
-  }
-  const id = raw.id;
+  const checked = checkPanelCall(raw);
+  if (checked.error) return checked;
+  const { id } = raw;
   if (raw.remove === true) return { remove: true, id };
   const patch = { id };
-  if (raw.title !== undefined) {
-    const title = cleanLine(raw.title, 40);
-    if (!title) return { error: '`title` is a string of up to 40 characters' };
-    patch.title = title;
+  for (const [field, { read, error }] of Object.entries(FIELDS)) {
+    if (raw[field] === undefined) continue;
+    patch[field] = raw[field] === null && field !== 'title' ? null : read(raw[field]);
+    if (patch[field] === undefined) return { error };
   }
-  for (const field of CLEARABLE) if (raw[field] === null) patch[field] = null;
-  if (raw.icon !== undefined && raw.icon !== null) {
-    if (typeof raw.icon !== 'string' || !ICON_PATTERN.test(raw.icon)) return { error: '`icon` is an icon name: lowercase letters, digits and dashes' };
-    patch.icon = raw.icon;
-  }
-  if (raw.badge !== undefined && raw.badge !== null) {
-    if (typeof raw.badge !== 'string') return { error: '`badge` is a string of up to 24 characters' };
-    const badge = cleanLine(raw.badge, 24);
-    patch.badge = badge || null;
-  }
-  if (raw.count !== undefined && raw.count !== null) {
-    if (!Number.isInteger(raw.count) || raw.count < 0 || raw.count > 999) return { error: '`count` is a whole number from 0 to 999' };
-    patch.count = raw.count;
-  }
-  if (raw.attention !== undefined && raw.attention !== null) {
-    if (!ATTENTION.has(raw.attention)) return { error: '`attention` is \'warning\', \'error\', or null to clear it' };
-    patch.attention = raw.attention;
-  }
-  if (raw.body !== undefined && raw.body !== null) {
-    const body = parsePanelBody(raw.body);
-    if (body.error) return body;
-    patch.body = body.body;
+  if (raw.body === null) patch.body = null;
+  else if (raw.body !== undefined) {
+    const { body, error } = parsePanelBody(raw.body);
+    if (error) return { error };
+    patch.body = body;
   }
   return { patch };
 };
@@ -85,14 +97,12 @@ export const parseExtensionPanelPatch = (raw) => {
  * copy, so the extension's own object can change afterwards) or `{ error }`.
  */
 const parsePanelData = (raw) => {
-  if (raw === undefined) return { data: undefined };
-  let json;
   try {
-    json = JSON.stringify(raw);
+    const json = JSON.stringify(raw);
+    return { data: json === undefined ? undefined : JSON.parse(json) };
   } catch {
     return { error: '`body.data` is not JSON (a cycle, or a BigInt)' };
   }
-  return { data: json === undefined ? undefined : JSON.parse(json) };
 };
 
 /**
@@ -108,35 +118,19 @@ const parsePanelBody = (raw) => {
     if (raw.html !== undefined && (typeof raw.html !== 'string' || raw.html.trim() === '')) return { error: '`body.html` is a string of HTML' };
     const data = parsePanelData(raw.data);
     if (data.error) return data;
-    return {
-      body: {
-        ...(raw.html !== undefined ? { html: raw.html } : {}),
-        ...(data.data !== undefined ? { data: data.data } : {}),
-      },
-    };
+    const { html } = raw;
+    return { body: { ...(html === undefined ? {} : { html }), ...(data.data === undefined ? {} : data) } };
   }
   const checked = normalizeBlocks(raw.blocks, { where: '`body.blocks`' });
-  if (checked.error) return { error: checked.error };
-  return { body: { blocks: checked.blocks } };
+  return checked.error ? checked : { body: { blocks: checked.blocks } };
 };
 
-/** Apply a patch: given fields replace, `null` clears, missing fields stay. */
+/** Apply a patch: given fields replace, `null` clears, missing fields stay. The field order is fixed, so equal panels serialize equally. */
 const mergePanel = (current, patch) => {
-  const next = { ...(current ?? {}) };
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete next[key];
-    else next[key] = value;
-  }
-  // Stable field order, so equal panels serialize equally.
-  return {
-    id: next.id,
-    title: next.title,
-    ...(next.icon !== undefined ? { icon: next.icon } : {}),
-    ...(next.badge !== undefined ? { badge: next.badge } : {}),
-    ...(next.count !== undefined ? { count: next.count } : {}),
-    ...(next.attention !== undefined ? { attention: next.attention } : {}),
-    ...(next.body !== undefined ? { body: next.body } : {}),
-  };
+  const next = { ...current, ...patch };
+  return Object.fromEntries(['id', ...Object.keys(FIELDS), 'body']
+    .filter((field) => next[field] !== undefined && next[field] !== null)
+    .map((field) => [field, next[field]]));
 };
 
 /**
@@ -144,12 +138,10 @@ const mergePanel = (current, patch) => {
  * checks every frame with this). Returns the cleaned panel or null.
  */
 export const normalizeExtensionPanel = (raw) => {
-  const parsed = parseExtensionPanelPatch(raw);
-  if (!parsed.patch || !parsed.patch.title) return null;
-  // A whole panel's HTML body has its HTML; `{ data }` alone is an update.
-  if (parsed.patch.body && !parsed.patch.body.blocks && parsed.patch.body.html === undefined) return null;
-  const panel = mergePanel(undefined, parsed.patch);
-  return panelBytes(panel) <= MAX_PANEL_BYTES ? panel : null;
+  const { patch } = parseExtensionPanelPatch(raw);
+  if (!patch?.title || isDataOnly(patch.body)) return null;
+  const panel = mergePanel(undefined, patch);
+  return isWithinLimit(JSON.stringify(panel)) ? panel : null;
 };
 
 /**
@@ -161,24 +153,20 @@ export const normalizeExtensionPanel = (raw) => {
  */
 export const normalizeExtensionPanelEvent = (payload) => {
   if (!isRecord(payload)) return null;
-  if (payload.removed === true) {
-    if (typeof payload.id !== 'string' || !PANEL_ID_PATTERN.test(payload.id)) return null;
-    return { id: payload.id, removed: true };
-  }
+  if (payload.removed === true) return isPanelId(payload.id) ? { id: payload.id, removed: true } : null;
   if (!isRecord(payload.panel)) return null;
   if (payload.keepHtml === true) {
     const { body, ...header } = payload.panel;
     const panel = normalizeExtensionPanel(header);
-    if (!panel || !isRecord(body) || body.html !== undefined || body.blocks !== undefined) return null;
-    const data = parsePanelData(body.data);
-    if (data.error) return null;
-    const withData = { ...panel, body: data.data !== undefined ? { data: data.data } : {} };
-    return panelBytes(withData) <= MAX_PANEL_BYTES ? { panel: withData, keepHtml: true } : null;
+    if (!panel || !isDataOnly(body)) return null;
+    const { data, error } = parsePanelData(body.data);
+    if (error) return null;
+    const withData = { ...panel, body: data === undefined ? {} : { data } };
+    return isWithinLimit(JSON.stringify(withData)) ? { panel: withData, keepHtml: true } : null;
   }
   const panel = normalizeExtensionPanel(payload.panel);
   if (!panel) return null;
-  if (payload.keepBody === true && panel.body === undefined) return { panel, keepBody: true };
-  return { panel };
+  return payload.keepBody === true && !panel.body ? { panel, keepBody: true } : { panel };
 };
 
 /**
@@ -200,163 +188,125 @@ export const normalizeExtensionPanelEvent = (payload) => {
  * to declare them again; a panel still stale then is removed. A stale panel
  * does not hold a place against the limit: a new panel takes it.
  */
-export const createExtensionPanels = ({
-  publish,
-  now = () => Date.now(),
-  setTimer = (callback, ms) => setTimeout(callback, ms),
-  clearTimer = (timer) => clearTimeout(timer),
-}) => {
+export const createExtensionPanels = ({ publish }) => {
   // sessionId -> {
-  //   panels: Map<id, { panel, json, stale, publishedBodyJson, publishedHtml }>, publishTimers: Map<id, timer>,
-  //   staleTimer, meter: { tokens, at }, held: Map<id, { raw, replace }>, heldTimer,
+  //   panels: Map<id, { panel, json, stale, publishTimer, publishedBodyJson, publishedHtml }>,
+  //   held: Map<id, { raw, replace }>, heldTimer, staleTimer, meter: { tokens, at },
   // }
   const bySession = new Map();
 
   const stateFor = (sessionId) => {
-    let state = bySession.get(sessionId);
-    if (!state) {
-      state = {
-        panels: new Map(),
-        publishTimers: new Map(),
-        staleTimer: undefined,
-        meter: { tokens: PANEL_CALL_BURST, at: now() },
-        held: new Map(),
-        heldTimer: undefined,
-      };
-      bySession.set(sessionId, state);
+    if (!bySession.has(sessionId)) {
+      bySession.set(sessionId, { panels: new Map(), held: new Map(), meter: { tokens: PANEL_CALL_BURST, at: Date.now() } });
     }
-    return state;
-  };
-
-  const unref = (timer) => {
-    timer?.unref?.();
-    return timer;
+    return bySession.get(sessionId);
   };
 
   const refill = (meter) => {
-    const at = now();
+    const at = Date.now();
     meter.tokens = Math.min(PANEL_CALL_BURST, meter.tokens + ((at - meter.at) * PANEL_CALLS_PER_SECOND) / 1000);
     meter.at = at;
   };
 
-  const takeCall = (state) => {
-    refill(state.meter);
-    if (state.meter.tokens < 1) return false;
-    state.meter.tokens -= 1;
+  const takeCall = ({ meter }) => {
+    refill(meter);
+    if (meter.tokens < 1) return false;
+    meter.tokens -= 1;
     return true;
   };
 
   const dropIfEmpty = (sessionId, state) => {
-    if (state.panels.size > 0 || state.publishTimers.size > 0 || state.staleTimer || state.held.size > 0) return;
+    if (state.panels.size > 0 || state.held.size > 0) return;
     // The meter outlives an empty session only while it is still refilling.
     refill(state.meter);
     if (state.meter.tokens < PANEL_CALL_BURST) return;
+    clearTimeout(state.staleTimer);
     bySession.delete(sessionId);
   };
 
   // A body is most of a panel and usually unchanged when only the count,
   // badge or attention moves, so such an update is sent without it, marked
-  // `keepBody`: clients keep the body they have. Snapshots are always whole.
-  const schedulePublish = (sessionId, state, id) => {
-    if (state.publishTimers.has(id)) return;
-    state.publishTimers.set(id, unref(setTimer(() => {
-      state.publishTimers.delete(id);
-      const entry = state.panels.get(id);
-      if (!entry) return;
-      const body = entry.panel.body;
-      const bodyJson = body === undefined ? undefined : JSON.stringify(body);
-      const { body: _body, ...header } = entry.panel;
-      if (bodyJson !== undefined && bodyJson === entry.publishedBodyJson) {
-        publish(sessionId, { panel: header, keepBody: true });
-        return;
-      }
-      entry.publishedBodyJson = bodyJson;
-      // An HTML body whose page is unchanged sends its data alone: the
-      // page stays loaded and gets the new data.
-      if (body?.html !== undefined && body.html === entry.publishedHtml) {
-        publish(sessionId, { panel: { ...header, body: body.data !== undefined ? { data: body.data } : {} }, keepHtml: true });
-        return;
-      }
-      entry.publishedHtml = body?.html;
-      publish(sessionId, { panel: entry.panel });
-    }, PANEL_PUBLISH_DELAY_MS)));
+  // `keepBody`: clients keep the body they have. An HTML body whose page is
+  // unchanged sends its data alone: the page stays loaded and gets the new
+  // data. Snapshots are always whole.
+  const publishPanel = (sessionId, entry) => {
+    entry.publishTimer = undefined;
+    const { body, ...header } = entry.panel;
+    const bodyJson = body && JSON.stringify(body);
+    if (body && bodyJson === entry.publishedBodyJson) {
+      publish(sessionId, { panel: header, keepBody: true });
+      return;
+    }
+    entry.publishedBodyJson = bodyJson;
+    if (body?.html !== undefined && body.html === entry.publishedHtml) {
+      const { html: _html, ...data } = body;
+      publish(sessionId, { panel: { ...header, body: data }, keepHtml: true });
+      return;
+    }
+    entry.publishedHtml = body?.html;
+    publish(sessionId, { panel: entry.panel });
   };
 
   const removePanel = (sessionId, state, id) => {
-    const timer = state.publishTimers.get(id);
-    if (timer !== undefined) {
-      clearTimer(timer);
-      state.publishTimers.delete(id);
-    }
-    if (!state.panels.delete(id)) return false;
+    const entry = state.panels.get(id);
+    if (!entry) return;
+    clearTimeout(entry.publishTimer);
+    state.panels.delete(id);
     publish(sessionId, { id, removed: true });
-    return true;
   };
 
   /** Check and apply one call that the meter let through. */
   const apply = (sessionId, state, raw) => {
-    const parsed = parseExtensionPanelPatch(raw);
-    if (parsed.error) return parsed;
-    if (parsed.remove) {
-      removePanel(sessionId, state, parsed.id);
+    const { error, remove, id, patch } = parseExtensionPanelPatch(raw);
+    if (error) return { error };
+    if (remove) {
+      removePanel(sessionId, state, id);
       return { ok: true };
     }
-    const current = state.panels.get(parsed.patch.id);
-    if (!current) {
-      if (!parsed.patch.title) return { error: `panel "${parsed.patch.id}" is new and needs a \`title\`` };
+    let entry = state.panels.get(patch.id);
+    if (!entry) {
+      if (!patch.title) return { error: `panel "${patch.id}" is new and needs a \`title\`` };
       if (state.panels.size >= MAX_PANELS_PER_SESSION) {
         // A stale panel gives up its place; a live one never does.
-        const stale = [...state.panels.entries()].find(([, entry]) => entry.stale);
+        const stale = [...state.panels].find(([, { stale }]) => stale);
         if (!stale) return { error: `a session holds up to ${MAX_PANELS_PER_SESSION} panels; remove one first` };
         removePanel(sessionId, state, stale[0]);
       }
     }
-    let patch = parsed.patch;
-    if (patch.body && !patch.body.blocks && patch.body.html === undefined) {
-      // `{ data }` alone keeps the page the panel has.
-      const html = current?.panel.body?.html;
+    if (isDataOnly(patch.body)) {
+      const html = entry?.panel.body?.html;
       if (html === undefined) return { error: `panel "${patch.id}" has no \`body.html\` to give \`data\` to` };
-      patch = { ...patch, body: { html, ...patch.body } };
+      patch.body = { html, ...patch.body };
     }
-    const merged = mergePanel(current?.panel, patch);
-    const json = JSON.stringify(merged);
-    if (Buffer.byteLength(json, 'utf8') > MAX_PANEL_BYTES) return { error: `a panel is at most ${MAX_PANEL_BYTES / 1024} KB as JSON` };
-    if (current && current.json === json) {
-      // Unchanged: clients already have it. A declaration after a runtime
-      // recreation still clears the stale mark.
-      current.stale = false;
-      return { ok: true };
+    const json = JSON.stringify(mergePanel(entry?.panel, patch));
+    if (!isWithinLimit(json)) return { error: `a panel is at most ${MAX_PANEL_BYTES / 1024} KB as JSON` };
+    if (!entry) {
+      entry = {};
+      state.panels.set(patch.id, entry);
     }
+    // Any declaration after a runtime recreation clears the stale mark.
+    entry.stale = false;
+    if (entry.json === json) return { ok: true };
     // Stored from its JSON, so later changes to the extension's own objects
     // never reach daemon state unchecked.
-    state.panels.set(merged.id, {
-      panel: JSON.parse(json),
-      json,
-      stale: false,
-      publishedBodyJson: current?.publishedBodyJson,
-      publishedHtml: current?.publishedHtml,
-    });
-    schedulePublish(sessionId, state, merged.id);
+    entry.json = json;
+    entry.panel = JSON.parse(json);
+    entry.publishTimer ??= setTimeout(() => publishPanel(sessionId, entry), PANEL_PUBLISH_DELAY_MS).unref();
     return { ok: true };
   };
 
-  const flushHeld = (sessionId) => {
-    const state = bySession.get(sessionId);
-    if (!state) return;
-    state.heldTimer = undefined;
-    for (const [id, entry] of [...state.held.entries()]) {
-      if (!takeCall(state)) break;
-      state.held.delete(id);
-      if (entry.replace) removePanel(sessionId, state, id);
-      apply(sessionId, state, entry.raw);
-    }
-    if (state.held.size > 0) scheduleHeld(sessionId, state);
-    else dropIfEmpty(sessionId, state);
-  };
-
   const scheduleHeld = (sessionId, state) => {
-    if (state.heldTimer !== undefined) return;
-    state.heldTimer = unref(setTimer(() => flushHeld(sessionId), Math.ceil(1000 / PANEL_CALLS_PER_SECOND)));
+    state.heldTimer ??= setTimeout(() => {
+      state.heldTimer = undefined;
+      for (const [id, { raw, replace }] of state.held) {
+        if (!takeCall(state)) break;
+        state.held.delete(id);
+        if (replace) removePanel(sessionId, state, id);
+        apply(sessionId, state, raw);
+      }
+      if (state.held.size > 0) scheduleHeld(sessionId, state);
+      else dropIfEmpty(sessionId, state);
+    }, 1000 / PANEL_CALLS_PER_SECOND).unref();
   };
 
   /**
@@ -364,21 +314,15 @@ export const createExtensionPanels = ({
    * updates do; a removal replaces whatever was held, and an update held
    * after a removal re-creates the panel from that update alone.
    */
-  const hold = (sessionId, state, id, raw) => {
-    const previous = state.held.get(id);
-    if (raw.remove === true) {
-      state.held.set(id, { raw: { id, remove: true }, replace: false });
-    } else if (previous?.raw.remove === true) {
-      state.held.set(id, { raw: { ...raw }, replace: true });
-    } else {
-      const merged = { ...(previous?.raw ?? {}), ...raw };
-      // `body: { data }` alone keeps the page; a page held before it stays.
-      const before = previous?.raw.body;
-      if (isRecord(raw.body) && raw.body.html === undefined && raw.body.blocks === undefined && isRecord(before) && typeof before.html === 'string') {
-        merged.body = { html: before.html, ...raw.body };
-      }
-      state.held.set(id, { raw: merged, replace: previous?.replace ?? false });
-    }
+  const hold = (sessionId, state, raw) => {
+    const previous = state.held.get(raw.id);
+    const isRemoval = raw.remove === true;
+    const followsRemoval = previous?.raw.remove === true;
+    const held = isRemoval || followsRemoval ? { ...raw } : { ...previous?.raw, ...raw };
+    // A page held before new data for it stays.
+    const html = followsRemoval ? undefined : previous?.raw.body?.html;
+    if (!isRemoval && isDataOnly(raw.body) && typeof html === 'string') held.body = { html, ...raw.body };
+    state.held.set(raw.id, { raw: held, replace: !isRemoval && (followsRemoval || Boolean(previous?.replace)) });
     scheduleHeld(sessionId, state);
   };
 
@@ -387,16 +331,14 @@ export const createExtensionPanels = ({
    * the meter) or `{ error }`; the caller rejects with a TypeError naming it.
    */
   const set = (sessionId, raw) => {
-    if (typeof sessionId !== 'string' || sessionId.length === 0) return { error: 'the session is no longer available' };
+    if (!sessionId) return { error: 'the session is no longer available' };
     // Checked before holding, so a malformed call still rejects.
-    if (!isRecord(raw)) return { error: 'a panel is an object' };
-    if (typeof raw.id !== 'string' || !PANEL_ID_PATTERN.test(raw.id)) {
-      return { error: '`id` is lowercase letters, digits and dashes, up to 40' };
-    }
+    const checked = checkPanelCall(raw);
+    if (checked.error) return checked;
     const state = stateFor(sessionId);
     // A panel with held calls keeps its order: later calls queue behind them.
     if (state.held.has(raw.id) || !takeCall(state)) {
-      hold(sessionId, state, raw.id, raw);
+      hold(sessionId, state, raw);
       return { ok: true };
     }
     const result = apply(sessionId, state, raw);
@@ -409,43 +351,32 @@ export const createExtensionPanels = ({
     const state = bySession.get(sessionId);
     if (!state) return;
     bySession.delete(sessionId);
-    if (state.staleTimer !== undefined) clearTimer(state.staleTimer);
-    if (state.heldTimer !== undefined) clearTimer(state.heldTimer);
-    for (const timer of state.publishTimers.values()) clearTimer(timer);
-    for (const id of state.panels.keys()) publish(sessionId, { id, removed: true });
+    clearTimeout(state.staleTimer);
+    clearTimeout(state.heldTimer);
+    for (const id of state.panels.keys()) removePanel(sessionId, state, id);
   };
 
   /** The runtime is being recreated: keep the panels, marked stale. */
   const markStale = (sessionId) => {
     const state = bySession.get(sessionId);
     if (!state) return;
-    if (state.staleTimer !== undefined) {
-      clearTimer(state.staleTimer);
-      state.staleTimer = undefined;
-    }
+    clearTimeout(state.staleTimer);
     for (const entry of state.panels.values()) entry.stale = true;
   };
 
-  const removeStale = (sessionId) => {
-    const state = bySession.get(sessionId);
-    if (!state) return;
-    if (state.staleTimer !== undefined) {
-      clearTimer(state.staleTimer);
-      state.staleTimer = undefined;
-    }
-    for (const [id, entry] of [...state.panels.entries()]) if (entry.stale) removePanel(sessionId, state, id);
+  const removeStale = (sessionId, state) => {
+    clearTimeout(state.staleTimer);
+    for (const [id, { stale }] of state.panels) if (stale) removePanel(sessionId, state, id);
     dropIfEmpty(sessionId, state);
   };
+  const hasStale = (state) => [...state.panels.values()].some(({ stale }) => stale);
 
   /** The new runtime's `session_start` has run: stale panels get 3 seconds. */
   const sessionStarted = (sessionId) => {
     const state = bySession.get(sessionId);
-    if (!state || ![...state.panels.values()].some((entry) => entry.stale)) return;
-    if (state.staleTimer !== undefined) clearTimer(state.staleTimer);
-    state.staleTimer = unref(setTimer(() => {
-      state.staleTimer = undefined;
-      removeStale(sessionId);
-    }, PANEL_STALE_GRACE_MS));
+    if (!state || !hasStale(state)) return;
+    clearTimeout(state.staleTimer);
+    state.staleTimer = setTimeout(() => removeStale(sessionId, state), PANEL_STALE_GRACE_MS).unref();
   };
 
   /**
@@ -453,18 +384,13 @@ export const createExtensionPanels = ({
    * `session_start`, so its stale panels go at once.
    */
   const removeStaleWhere = (shouldRemove) => {
-    for (const [sessionId, state] of [...bySession.entries()]) {
-      if (![...state.panels.values()].some((entry) => entry.stale)) continue;
-      if (shouldRemove(sessionId)) removeStale(sessionId);
-    }
+    for (const [sessionId, state] of bySession) if (hasStale(state) && shouldRemove(sessionId)) removeStale(sessionId, state);
   };
 
   const snapshot = (sessionId) => {
-    const state = bySession.get(sessionId);
-    return state?.panels.size ? [...state.panels.values()].map((entry) => entry.panel) : undefined;
+    const panels = [...bySession.get(sessionId)?.panels.values() ?? []];
+    return panels.length > 0 ? panels.map(({ panel }) => panel) : undefined;
   };
 
-  const sessionIds = () => [...bySession.keys()];
-
-  return { set, clear, markStale, sessionStarted, removeStaleWhere, snapshot, sessionIds };
+  return { set, clear, markStale, sessionStarted, removeStaleWhere, snapshot, sessionIds: () => [...bySession.keys()] };
 };

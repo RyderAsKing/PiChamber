@@ -1,34 +1,28 @@
-/**
- * Module-level tracker for user-send animations.
- *
- * Marks a session when the user presses "send" so that MessageList
- * can distinguish genuinely new user messages from historical ones
- * arriving via async loading / session switch.
- */
+// The entrance of a message the person just sent. A send is counted when it
+// starts and spent on the row that shows up for it, so messages that arrive
+// from history or another device stay still.
 
-const pendingCounts = new Map<string, number>();
+const pendingSends = new Map<string, number>();
+const arrivingMessages = new Set<string>();
 
-/** Call when user triggers a send (before the API call). */
+/** Call when a send starts, before its request. */
 export const markPendingUserSendAnimation = (sessionId: string): void => {
-    pendingCounts.set(sessionId, (pendingCounts.get(sessionId) ?? 0) + 1);
+    pendingSends.set(sessionId, (pendingSends.get(sessionId) ?? 0) + 1);
 };
 
-/** Check whether this session has pending send animations. */
-export const hasPendingUserSendAnimation = (sessionId: string): boolean => {
-    return (pendingCounts.get(sessionId) ?? 0) > 0;
-};
-
-/**
- * Consume one pending send animation for the session.
- * Returns true if there was one to consume.
- */
-export const consumePendingUserSendAnimation = (sessionId: string): boolean => {
-    const count = pendingCounts.get(sessionId) ?? 0;
-    if (count <= 0) return false;
-    if (count === 1) {
-        pendingCounts.delete(sessionId);
-    } else {
-        pendingCounts.set(sessionId, count - 1);
+/** Gives messages new at the end of the list the entrance their sends asked for. */
+export const claimUserSendAnimations = (sessionId: string, messageIds: readonly string[]): void => {
+    for (const messageId of messageIds) {
+        const pending = pendingSends.get(sessionId) ?? 0;
+        if (pending === 0) return;
+        if (pending === 1) pendingSends.delete(sessionId);
+        else pendingSends.set(sessionId, pending - 1);
+        arrivingMessages.add(messageId);
     }
-    return true;
+};
+
+export const hasUserSendAnimation = (messageId: string): boolean => arrivingMessages.has(messageId);
+
+export const finishUserSendAnimation = (messageId: string): void => {
+    arrivingMessages.delete(messageId);
 };

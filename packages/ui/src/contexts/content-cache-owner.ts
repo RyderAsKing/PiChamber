@@ -20,7 +20,7 @@ export function createContentCachedFiles(files: FilesAPI): { files: FilesAPI; di
   let active = true;
   let mutationBarrier = Promise.resolve();
 
-  const cacheKey = (path: string, options?: Parameters<NonNullable<FilesAPI['readFile']>>[1]) =>
+  const cacheKey = (path: string, options?: Parameters<FilesAPI['readFile']>[1]) =>
     JSON.stringify([options?.directory ?? '', path]);
   const contentBytes = (content: string) => new TextEncoder().encode(content).byteLength;
   const removeEntry = (key: string) => {
@@ -67,43 +67,41 @@ export function createContentCachedFiles(files: FilesAPI): { files: FilesAPI; di
   const readFresh = async (
     key: string,
     path: string,
-    options: Parameters<NonNullable<FilesAPI['readFile']>>[1] | undefined,
+    options: Parameters<FilesAPI['readFile']>[1] | undefined,
     capturedGeneration: number,
   ): Promise<{ content: string; path: string; revision?: FileContentRevision }> => {
-    const before = await files.statFile?.(path, options).catch(() => null);
-    const result = await files.readFile!(path, options);
-    const after = await files.statFile?.(path, options).catch(() => null);
+    const before = await files.statFile(path, options).catch(() => null);
+    const result = await files.readFile(path, options);
+    const after = await files.statFile(path, options).catch(() => null);
     if (!active) throw new Error('File cache owner disposed');
-    if (capturedGeneration !== generation) return cachedReadFile!(path, options);
+    if (capturedGeneration !== generation) return cachedReadFile(path, options);
     const stable = before && after && before.isFile && after.isFile
       && before.mtimeMs !== undefined && after.mtimeMs !== undefined
       && before.size === after.size && before.mtimeMs === after.mtimeMs;
     return stable ? cacheResult(key, path, result, after) : result;
   };
 
-  const cachedReadFile: FilesAPI['readFile'] = files.readFile
-    ? async (path, options) => {
-        await mutationBarrier;
-        if (!active) throw new Error('File cache owner disposed');
-        const capturedGeneration = generation;
-        if (options?.allowOutsideWorkspace) return files.readFile!(path, options);
-        const key = cacheKey(path, options);
-        const hit = cache.get(key);
-        if (!hit) return readFresh(key, path, options, capturedGeneration);
-        const latest = await files.statFile?.(path, options).catch(() => null);
-        if (!active) throw new Error('File cache owner disposed');
-        if (capturedGeneration !== generation) return cachedReadFile!(path, options);
-        if (!latest || !metadataMatches(hit, latest)) {
-          removeEntry(key);
-          return readFresh(key, path, options, capturedGeneration);
-        }
-        cache.delete(key);
-        cache.set(key, hit);
-        // Serve the cached bytes with their exact captured revision so a
-        // cached read can still authorize a guarded save for those bytes.
-        return { content: hit.content, path: hit.path, revision: hit.revision };
-      }
-    : undefined;
+  const cachedReadFile: FilesAPI['readFile'] = async (path, options) => {
+    await mutationBarrier;
+    if (!active) throw new Error('File cache owner disposed');
+    const capturedGeneration = generation;
+    if (options?.allowOutsideWorkspace) return files.readFile(path, options);
+    const key = cacheKey(path, options);
+    const hit = cache.get(key);
+    if (!hit) return readFresh(key, path, options, capturedGeneration);
+    const latest = await files.statFile(path, options).catch(() => null);
+    if (!active) throw new Error('File cache owner disposed');
+    if (capturedGeneration !== generation) return cachedReadFile(path, options);
+    if (!latest || !metadataMatches(hit, latest)) {
+      removeEntry(key);
+      return readFresh(key, path, options, capturedGeneration);
+    }
+    cache.delete(key);
+    cache.set(key, hit);
+    // Serve the cached bytes with their exact captured revision so a
+    // cached read can still authorize a guarded save for those bytes.
+    return { content: hit.content, path: hit.path, revision: hit.revision };
+  };
 
   const mutate = async <T>(paths: string[], operation: () => Promise<T>): Promise<T> => {
     const previous = mutationBarrier;
@@ -127,11 +125,9 @@ export function createContentCachedFiles(files: FilesAPI): { files: FilesAPI; di
     // Guarded saves must reach the underlying API with their write options
     // intact; dropping them would silently degrade every guarded save made
     // through this cache into a legacy unconditional write.
-    writeFile: files.writeFile
-      ? (path, content, options) => mutate([path], () => files.writeFile!(path, content, options))
-      : undefined,
-    delete: files.delete ? (path) => mutate([path], () => files.delete!(path)) : undefined,
-    rename: files.rename ? (oldPath, newPath) => mutate([oldPath, newPath], () => files.rename!(oldPath, newPath)) : undefined,
+    writeFile: (path, content, options) => mutate([path], () => files.writeFile(path, content, options)),
+    delete: (path) => mutate([path], () => files.delete(path)),
+    rename: (oldPath, newPath) => mutate([oldPath, newPath], () => files.rename(oldPath, newPath)),
   };
   const unsubscribeRuntime = subscribeRuntimeEndpointWillChange((detail) => {
     if (detail.runtimeKey === detail.previousRuntimeKey) return;

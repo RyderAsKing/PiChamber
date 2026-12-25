@@ -1,6 +1,5 @@
 import { isDesktopShell } from '@/lib/desktop';
 import { isCapacitorApp } from '@/lib/platform';
-import { getStoredMobileLayoutPreference } from '@/lib/mobileLayoutPreference';
 
 export type HostedSurface = 'desktop' | 'mobile';
 
@@ -26,10 +25,9 @@ const isTouchOrCoarsePointer = (): boolean => {
  * Single authority for the mobile-vs-desktop surface decision.
  *
  * Priority: explicit stamp (set once at boot) → URL override → Capacitor
- * shell (always the mobile surface) → desktop shells → phone heuristic
- * gated by the stored mobile layout preference.
+ * shell (always the mobile surface) → desktop shells → phone heuristic.
  */
-export const detectHostedSurface = (): HostedSurface => {
+const detectHostedSurface = (): HostedSurface => {
   if (typeof window === 'undefined') return 'desktop';
 
   const explicitSurface = window.__PICHAMBER_SURFACE__;
@@ -52,7 +50,7 @@ export const detectHostedSurface = (): HostedSurface => {
   const likelyPhone = Number.isFinite(width)
     && width <= MOBILE_SURFACE_MAX_WIDTH
     && isTouchOrCoarsePointer();
-  return likelyPhone && getStoredMobileLayoutPreference() === 'new' ? 'mobile' : 'desktop';
+  return likelyPhone ? 'mobile' : 'desktop';
 };
 
 /**

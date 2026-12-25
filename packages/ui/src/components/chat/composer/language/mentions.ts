@@ -7,12 +7,12 @@
  * extraction, deletion, and the autocomplete trigger). Each new reference
  * type had to be taught to all four. Everything
  * that needs to know where mentions are now scans with `scanMentions` and
- * decides what they are with `classifyMention`.
+ * decides what they are with `isFileMention`.
  *
  * A mention is `@` at a token boundary followed by non-whitespace. The visible
  * span (`start`..`end`) covers the raw token including any punctuation that
  * merely brushes against it; `name` is that token cleaned of wrapping
- * punctuation, and is what gets matched against agents and file paths.
+ * punctuation, and is what gets matched against file paths.
  */
 
 /**
@@ -34,7 +34,7 @@ const TRAILING_NOISE = /[)\]},.;:!?`"'>]+$/;
 
 const MENTION_SCAN = /@([^\s]+)/g;
 
-export interface MentionToken {
+interface MentionToken {
     /** Offset of the `@`. */
     start: number;
     /**
@@ -50,13 +50,13 @@ export interface MentionToken {
 }
 
 /** True when `@` at `index` starts a mention rather than continuing a word. */
-export function isMentionBoundary(text: string, index: number): boolean {
+function isMentionBoundary(text: string, index: number): boolean {
     if (index <= 0) return true;
     return MENTION_BOUNDARY_BEFORE.test(text[index - 1]);
 }
 
 /** Strip the punctuation that wraps a mention without belonging to it. */
-export function cleanMentionName(rawName: string): string {
+function cleanMentionName(rawName: string): string {
     return rawName
         .trim()
         .replace(LEADING_NOISE, '')
@@ -97,39 +97,13 @@ export function scanMentions(text: string): MentionToken[] {
     return tokens;
 }
 
-export type MentionKind = 'agent' | 'file';
-
-export interface MentionClassifier {
-    /** Lowercased names of the agents that can be mentioned. */
-    knownAgentNames: ReadonlySet<string>;
-    /** Mention paths confirmed by the picker, a drop, or a restored draft. */
-    confirmedMentions: ReadonlySet<string>;
-}
-
 /**
  * A name looks like a file when it carries path structure (a separator or an
- * extension) or when the user confirmed it explicitly through the picker.
- * Agents win over files: an agent name is an exact, known identifier.
+ * extension) or when the user confirmed it explicitly through the picker, a
+ * drop, or a restored draft.
  */
-export function classifyMention(
-    name: string,
-    classifier: MentionClassifier,
-): MentionKind | null {
-    if (!name) return null;
+export function isFileMention(name: string, confirmedMentions: ReadonlySet<string>): boolean {
     // HTML fragments are prompt text, never references. In particular, do not
     // interpret CSS syntax such as `@import</style>` as a local file path.
-    if (name.includes('<') || name.includes('>')) return null;
-    if (classifier.knownAgentNames.has(name.toLowerCase())) return 'agent';
-    if (looksLikeFilePath(name, classifier.confirmedMentions)) return 'file';
-    return null;
-}
-
-export function looksLikeFilePath(
-    name: string,
-    confirmedMentions: ReadonlySet<string>,
-): boolean {
-    return name.includes('/')
-        || name.includes('\\')
-        || name.includes('.')
-        || confirmedMentions.has(name);
+    return !/[<>]/.test(name) && (/[/\\.]/.test(name) || confirmedMentions.has(name));
 }

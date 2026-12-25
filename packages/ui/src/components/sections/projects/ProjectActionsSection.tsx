@@ -1,310 +1,197 @@
 import React from 'react';
-import { Button } from '@/components/ui/button';
+import { Icon } from '@/components/icon/Icon';
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { toast } from '@/components/ui';
-import { Icon } from "@/components/icon/Icon";
-import {
-  getProjectActionsState,
-  saveProjectActionsState,
-  type PiChamberProjectAction,
-  type ProjectRef,
-} from '@/lib/pichamberConfig';
-import {
-  PROJECT_ACTION_ICON_MAP,
-  PROJECT_ACTION_ICONS,
-  PROJECT_ACTIONS_UPDATED_EVENT,
-} from '@/lib/projectActions';
-import { ProjectSettingsSubsection } from '@/components/sections/projects/ProjectSettingsSubsection';
-import { SETTINGS_CONTROL_CLUSTER_CLASS } from '@/components/sections/shared/SettingsSection';
-import {
+  SETTINGS_CONTROL_CLUSTER_CLASS,
   SETTINGS_FIELDS_STACK_CLASS,
   SETTINGS_GROUP_TITLE_CLASS,
   SettingsCheckboxRow,
+  SettingsSection,
   SettingsStackedField,
 } from '@/components/sections/shared/SettingsSection';
+import { useAutoSave } from '@/components/sections/shared/useAutoSave';
+import { toast } from '@/components/ui';
+import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { errorMessage } from '@/lib/errorMessage';
+import { getProjectActions, saveProjectActions, type ProjectAction } from '@/lib/pichamberConfig';
+import { PROJECT_ACTION_ICONS, PROJECT_ACTIONS_UPDATED_EVENT, projectActionIcon } from '@/lib/projectActions';
 import { cn } from '@/lib/utils';
-import {
-  getPersistableProjectActions,
-  isProjectActionPartial,
-} from '@/components/sections/projects/projectActionDraft';
 
-type EditableProjectAction = PiChamberProjectAction;
+const isBlank = ({ name, command }: ProjectAction) => !name.trim() && !command.trim();
+const isComplete = ({ name, command }: ProjectAction) => Boolean(name.trim() && command.trim());
 
-const AUTO_SAVE_DELAY_MS = 450;
+const IconPicker = ({ value, onChange }: { value: string | null; onChange: (icon: string) => void }) => (
+  <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <button
+        type="button"
+        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--interactive-border)] text-foreground hover:bg-[var(--interactive-hover)]"
+        aria-label="Select icon"
+      >
+        <Icon name={projectActionIcon(value)} className="h-4 w-4" />
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="start" className="w-56 p-2">
+      <div className="grid grid-cols-6 gap-1">
+        {PROJECT_ACTION_ICONS.map(({ key, label, Icon: name }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onChange(key)}
+            aria-pressed={(value ?? 'play') === key}
+            className={cn(
+              'inline-flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-foreground hover:bg-[var(--interactive-hover)]',
+              (value ?? 'play') === key && 'border-[var(--primary-base)] bg-[var(--primary-base)]/10 text-[var(--primary-base)]',
+            )}
+            aria-label={`Icon ${label}`}
+          >
+            <Icon name={name} className="h-4 w-4" />
+          </button>
+        ))}
+      </div>
+    </DropdownMenuContent>
+  </DropdownMenu>
+);
 
-const createActionId = (): string => {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `action_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+type ActionFieldsProps = {
+  action: ProjectAction;
+  title: string;
+  onChange: (changes: Partial<ProjectAction>) => void;
+  onDelete: () => void;
 };
 
-const createEmptyAction = (): EditableProjectAction => ({
-  id: createActionId(),
-  name: '',
-  command: '',
-  icon: 'play',
-});
+const ActionFields = ({ action, title, onChange, onDelete }: ActionFieldsProps) => (
+  <div className={SETTINGS_FIELDS_STACK_CLASS}>
+    <div className="flex items-center justify-between gap-2">
+      <h3 className={SETTINGS_GROUP_TITLE_CLASS}>{title}</h3>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="h-8 w-8 px-0 text-muted-foreground hover:text-[var(--status-error)]"
+        onClick={onDelete}
+        aria-label={`Delete ${title}`}
+      >
+        <Icon name="delete-bin" className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+    <SettingsStackedField label="Name" controlClassName="w-full max-w-none">
+      <IconPicker value={action.icon} onChange={(icon) => onChange({ icon })} />
+      <Input
+        value={action.name}
+        onChange={(event) => onChange({ name: event.target.value })}
+        placeholder="Action name"
+        aria-label="Action name"
+        className="h-8 min-w-0 flex-1 rounded-md px-3"
+      />
+    </SettingsStackedField>
+    <SettingsStackedField label="Command" controlClassName="w-full max-w-none">
+      <Textarea
+        value={action.command}
+        onChange={(event) => onChange({ command: event.target.value })}
+        placeholder="e.g. bun run lint"
+        aria-label="Command"
+        className="min-h-[88px] w-full font-mono text-xs"
+      />
+    </SettingsStackedField>
+    {isComplete(action) || isBlank(action) ? null : (
+      <p className="typography-meta text-muted-foreground">Enter a name and command to save this action.</p>
+    )}
+    <SettingsCheckboxRow
+      checked={action.autoOpenUrl === true}
+      onChange={(checked) => onChange(checked ? { autoOpenUrl: true } : { autoOpenUrl: undefined, openUrl: undefined })}
+      label="Auto-open URL"
+      info="Opens a URL from command output, or a custom URL if you set one."
+      ariaLabel={`Auto-open URL for ${title}`}
+    />
+    {action.autoOpenUrl ? (
+      <SettingsStackedField
+        label="Custom URL"
+        info="Leave empty to use the best URL from command output."
+        controlClassName="w-full max-w-none"
+      >
+        <Input
+          value={action.openUrl ?? ''}
+          onChange={(event) => onChange({ openUrl: event.target.value })}
+          placeholder="https://localhost:3000"
+          aria-label="Custom URL"
+          className="h-8 w-full rounded-md px-3"
+        />
+      </SettingsStackedField>
+    ) : null}
+  </div>
+);
 
-interface ProjectActionsSectionProps {
-  projectRef: ProjectRef;
-}
+/** The commands of the header's Run button, saved while they are edited. */
+export const ProjectActionsSection = ({ projectId, path }: { projectId: string; path: string }) => {
+  /** What the server holds; null until it was read, as nothing may be saved before that. */
+  const [saved, setSaved] = React.useState<ProjectAction[] | null>(null);
+  const [actions, setActions] = React.useState<ProjectAction[]>([]);
+  const [failure, setFailure] = React.useState<string | null>(null);
 
-export const ProjectActionsSection: React.FC<ProjectActionsSectionProps> = ({ projectRef }) => {
-  const [actions, setActions] = React.useState<EditableProjectAction[]>([]);
-  const [isLoading, setIsLoading] = React.useState(false);
-  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const [savedActionIds, setSavedActionIds] = React.useState<Set<string>>(new Set());
-  const isSavingRef = React.useRef(false);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    setIsLoading(true);
-
-    (async () => {
-      try {
-        const state = await getProjectActionsState(projectRef);
-        if (cancelled) {
-          return;
-        }
-        setActions(state.actions);
-        setInitialSnapshot(JSON.stringify({ actions: state.actions }));
-        setSavedActionIds(new Set(state.actions.map((entry) => entry.id)));
-      } catch {
-        if (cancelled) {
-          return;
-        }
-        setActions([]);
-        setInitialSnapshot(JSON.stringify({ actions: [] }));
-        setSavedActionIds(new Set());
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRef]);
-
-  const persistPlan = React.useMemo(
-    () => getPersistableProjectActions(actions, savedActionIds),
-    [actions, savedActionIds],
-  );
-
-  const persistSnapshot = React.useMemo(
-    () => JSON.stringify({ actions: persistPlan.actions }),
-    [persistPlan.actions],
-  );
-
-  const hasPersistableChanges = initialSnapshot !== null
-    && persistPlan.canPersist
-    && persistSnapshot !== initialSnapshot;
-
-  const persistActions = React.useCallback(async (nextActions: EditableProjectAction[]) => {
-    const ok = await saveProjectActionsState(projectRef, {
-      actions: nextActions,
-      primaryActionId: null,
-    });
-    if (!ok) {
-      toast.error("Failed to save actions");
-      return false;
+  const load = React.useCallback(async () => {
+    setFailure(null);
+    try {
+      const read = await getProjectActions({ id: projectId, path });
+      setActions(read);
+      setSaved(read);
+    } catch (error) {
+      setFailure(errorMessage(error));
     }
-    setInitialSnapshot(JSON.stringify({ actions: nextActions }));
-    setSavedActionIds(new Set(nextActions.map((entry) => entry.id)));
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(PROJECT_ACTIONS_UPDATED_EVENT, {
-        detail: { projectId: projectRef.id },
-      }));
+  }, [path, projectId]);
+  React.useEffect(() => { void load(); }, [load]);
+
+  // A new action is saved once complete. An action that loses its name or
+  // command holds everything back: leaving it out would delete it.
+  const complete = actions.filter(isComplete);
+  const isHeldBack = saved?.some(({ id }) => actions.some((action) => action.id === id && !isComplete(action)));
+  const isChanged = saved !== null && !isHeldBack && JSON.stringify(complete) !== JSON.stringify(saved);
+  useAutoSave(isChanged ? complete : null, async (next) => {
+    try {
+      await saveProjectActions({ id: projectId, path }, next);
+      setSaved(next);
+      window.dispatchEvent(new CustomEvent(PROJECT_ACTIONS_UPDATED_EVENT, { detail: { projectId } }));
+    } catch (error) {
+      toast.error('Failed to save actions', { description: errorMessage(error) });
     }
-    return true;
-  }, [projectRef]);
+  });
 
-  React.useEffect(() => {
-    if (!hasPersistableChanges || isLoading || isSavingRef.current) {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      if (isSavingRef.current) {
-        return;
-      }
-      isSavingRef.current = true;
-      void (async () => {
-        try {
-          await persistActions(persistPlan.actions);
-        } finally {
-          isSavingRef.current = false;
-        }
-      })();
-    }, AUTO_SAVE_DELAY_MS);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [hasPersistableChanges, isLoading, persistActions, persistPlan.actions]);
-
-  const handleAddAction = React.useCallback(() => {
-    const nextAction = createEmptyAction();
-    setActions((prev) => [...prev, nextAction]);
-  }, []);
-
-  const handleRemoveAction = React.useCallback((id: string) => {
-    setActions((prev) => prev.filter((entry) => entry.id !== id));
-  }, []);
-
-  const updateAction = React.useCallback((id: string, updater: (current: EditableProjectAction) => EditableProjectAction) => {
-    setActions((prev) => prev.map((entry) => (entry.id === id ? updater(entry) : entry)));
-  }, []);
-
+  const add = () => setActions((all) => [...all, { id: crypto.randomUUID?.() ?? `action_${Date.now()}`, name: '', command: '', icon: 'play' }]);
   return (
-    <ProjectSettingsSubsection
-      title={"Actions"}
-      info={"Per-project commands shown in the header next to the project name."}
+    <SettingsSection
+      title="Actions"
+      info="Per-project commands shown in the header next to the project name."
       settingsItem="projects.actions"
       headerAction={(
-        <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={handleAddAction}>
+        <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={add} disabled={!saved}>
           <Icon name="add" className="h-3.5 w-3.5" />
-          {"Add action"}
+          Add action
         </Button>
       )}
       contentClassName="space-y-4"
     >
-      {isLoading ? (
-        <p className="typography-meta text-muted-foreground">{"Loading..."}</p>
+      {failure !== null ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="typography-meta text-muted-foreground">The actions could not be loaded: {failure}</p>
+          <Button type="button" variant="outline" size="xs" onClick={() => void load()}>Try again</Button>
+        </div>
       ) : actions.length === 0 ? (
-        <p className="typography-meta text-muted-foreground">{"No actions configured yet."}</p>
+        <p className="typography-meta text-muted-foreground">{saved ? 'No actions configured yet.' : 'Loading…'}</p>
       ) : (
         <div className={cn('space-y-6', SETTINGS_CONTROL_CLUSTER_CLASS)}>
-          {actions.map((action, index) => {
-            const selectedIconKey = (action.icon as keyof typeof PROJECT_ACTION_ICON_MAP) || 'play';
-            const selectedIconName = PROJECT_ACTION_ICON_MAP[selectedIconKey] || 'play';
-            const title = action.name.trim() || `Action ${index + 1}`;
-            const isPartial = isProjectActionPartial(action);
-
-            return (
-              <div key={action.id} className={SETTINGS_FIELDS_STACK_CLASS}>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className={SETTINGS_GROUP_TITLE_CLASS}>{title}</h3>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-8 w-8 px-0 text-muted-foreground hover:text-[var(--status-error)]"
-                    onClick={() => handleRemoveAction(action.id)}
-                    aria-label={`Delete ${title}`}
-                  >
-                    <Icon name="delete-bin" className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-
-                <SettingsStackedField
-                  label={"Name"}
-                  controlClassName="w-full max-w-none"
-                >
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--interactive-border)] text-foreground hover:bg-[var(--interactive-hover)]"
-                        aria-label={"Select icon"}
-                      >
-                        <Icon name={selectedIconName} className="h-4 w-4" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="w-56 p-2">
-                      <div className="grid grid-cols-6 gap-1">
-                        {PROJECT_ACTION_ICONS.map((entry) => {
-                          const iconName = entry.Icon;
-                          const selected = (action.icon || 'play') === entry.key;
-                          return (
-                            <button
-                              key={entry.key}
-                              type="button"
-                              onClick={() => updateAction(action.id, (current) => ({ ...current, icon: entry.key }))}
-                              className={cn(
-                                'inline-flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-foreground hover:bg-[var(--interactive-hover)]',
-                                selected && 'border-[var(--primary-base)] bg-[var(--primary-base)]/10 text-[var(--primary-base)]'
-                              )}
-                              aria-label={`Icon ${entry.label}`}
-                            >
-                              <Icon name={iconName} className="h-4 w-4" />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Input
-                    value={action.name}
-                    onChange={(event) => updateAction(action.id, (current) => ({ ...current, name: event.target.value }))}
-                    placeholder={"Action name"}
-                    className="h-8 min-w-0 flex-1 rounded-md px-3"
-                  />
-                </SettingsStackedField>
-
-                <SettingsStackedField
-                  label={"Command"}
-                  controlClassName="w-full max-w-none"
-                >
-                  <Textarea
-                    value={action.command}
-                    onChange={(event) => updateAction(action.id, (current) => ({ ...current, command: event.target.value }))}
-                    placeholder={"e.g. bun run lint"}
-                    className="min-h-[88px] w-full font-mono text-xs"
-                  />
-                </SettingsStackedField>
-
-                {isPartial ? (
-                  <p className="typography-meta text-muted-foreground">
-                    {"Enter a name and command to save this action."}
-                  </p>
-                ) : null}
-
-                <SettingsCheckboxRow
-                  checked={action.autoOpenUrl === true}
-                  onChange={(checked) => updateAction(action.id, (current) => ({
-                    ...current,
-                    ...(checked ? { autoOpenUrl: true } : { autoOpenUrl: undefined, openUrl: undefined }),
-                  }))}
-                  label={"Auto-open URL"}
-                  info={"Opens a URL from command output, or a custom URL if you set one."}
-                  ariaLabel={`Auto-open URL for ${title}`}
-                />
-
-                {action.autoOpenUrl === true ? (
-                  <>
-                    <SettingsStackedField
-                      label={"Custom URL"}
-                      info={"Leave empty to use the best URL from command output."}
-                      controlClassName="w-full max-w-none"
-                    >
-                      <Input
-                        value={action.openUrl || ''}
-                        onChange={(event) => updateAction(action.id, (current) => ({
-                          ...current,
-                          openUrl: event.target.value,
-                        }))}
-                        placeholder={"https://localhost:3000"}
-                        className="h-8 w-full rounded-md px-3"
-                      />
-                    </SettingsStackedField>
-
-                  </>
-                ) : null}
-              </div>
-            );
-          })}
+          {actions.map((action, index) => (
+            <ActionFields
+              key={action.id}
+              action={action}
+              title={action.name.trim() || `Action ${index + 1}`}
+              onChange={(changes) => setActions((all) => all.map((entry) => (entry.id === action.id ? { ...entry, ...changes } : entry)))}
+              onDelete={() => setActions((all) => all.filter(({ id }) => id !== action.id))}
+            />
+          ))}
         </div>
       )}
-    </ProjectSettingsSubsection>
+    </SettingsSection>
   );
 };

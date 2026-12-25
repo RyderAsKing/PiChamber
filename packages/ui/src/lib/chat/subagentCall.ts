@@ -1,3 +1,5 @@
+import { isRecord } from '@/lib/isRecord';
+
 /**
  * Reads a `subagent` tool call's input. The bundled Sub-agents plugin and
  * packages such as pi-subagents share the tool name and the launch shapes
@@ -6,11 +8,7 @@
  * child.
  */
 
-const asRecord = (value: unknown): Record<string, unknown> | undefined => (
-    value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : undefined
-);
+const asRecord = (value: unknown): Record<string, unknown> | undefined => (isRecord(value) ? value : undefined);
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 

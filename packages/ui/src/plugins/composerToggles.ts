@@ -1,6 +1,7 @@
 import type { PiPluginComposerToggle, PiPluginView } from '@/lib/pi/protocol';
 import type { PluginOverrides } from './sessionStore';
 import { selectPlugins, usePluginsStore } from './store';
+import { useLoadPlugins } from './usePlugins';
 
 export interface ComposerToggleItem {
   plugin: PiPluginView;
@@ -31,9 +32,11 @@ export const listComposerToggles = (
 });
 
 /**
- * Whether the composer shows any plugin toggle for `directory`. A boolean
- * selector, so the composer re-renders only when that answer changes.
+ * Whether the composer shows any plugin toggle for `directory`. The composer
+ * leaves the toggles out until then, so this loads the list. A boolean
+ * selector: the composer re-renders only when that answer changes.
  */
-export const useHasComposerToggles = (directory?: string | null): boolean => usePluginsStore(
-  (state) => listComposerToggles(selectPlugins(directory)(state)).length > 0,
-);
+export const useHasComposerToggles = (directory?: string | null): boolean => {
+  useLoadPlugins(directory);
+  return usePluginsStore((state) => listComposerToggles(selectPlugins(directory)(state)).length > 0);
+};

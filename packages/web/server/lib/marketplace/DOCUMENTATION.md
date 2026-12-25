@@ -13,7 +13,7 @@ is a Pi package-manager write owned by the session daemon
 ## Entrypoints
 
 - `npm-registry.js` is the only code that talks to npm.
-  `createNpmRegistry({ fetchImpl, registryUrl, downloadsUrl, timeoutMs })`
+  `createNpmRegistry({ registryUrl, downloadsUrl, timeoutMs })`
   returns `searchRaw`, `latest(name)` and `weeklyDownloads(name)`. Responses
   are size-capped (search 2 MB, manifest 512 KB) and time out after 8 s.
   Failures are `MarketplaceError` with code `MARKETPLACE_UNAVAILABLE` or
@@ -29,7 +29,7 @@ is a Pi package-manager write owned by the session daemon
   on the network: it answers with the newer of the cached and built-in lists
   (by `updated`; on the same date the cached copy wins) and starts a refresh
   in the background when one is due.
-- `service.js` combines them with in-memory TTL caches (search 5 minutes,
+- `service.js` combines them with in-memory caches from `../ttl-cache.js` (search 5 minutes,
   package and downloads 10 minutes, 300 entries, shared in-flight requests,
   failures not kept).
 - `routes.js` registers the routes below. `server/index.js` builds the
@@ -91,5 +91,6 @@ hours; a release carries the file as the fallback.
 
 ## Tests
 
-`*.test.js` beside each file (vitest), with a fake `fetchImpl`; nothing
-reaches the network.
+`marketplace.test.js` drives the routes against a small made-up npm on
+loopback, which also serves the remote featured list; nothing reaches the
+network.

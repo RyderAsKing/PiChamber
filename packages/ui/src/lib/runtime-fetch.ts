@@ -1,7 +1,5 @@
 import { raceSignalAbort } from './concurrency';
 import { isCapacitorApp } from './platform';
-import { getActiveRelayTunnel } from './relay/runtime-tunnel';
-import { TUNNEL_PARSE_BASE } from './relay/tunnel-payloads';
 import { buildRuntimeAuthHeaders } from './runtime-auth';
 import { getRuntimeUrlResolver, type RuntimeUrlQuery } from './runtime-url';
 
@@ -41,13 +39,11 @@ const appendRuntimeQuery = (url: URL, query?: RuntimeUrlQuery): void => {
   }
 };
 
-const isActiveRuntimeServiceUrl = (url: URL): boolean => {
+const isActiveRuntimeServiceUrl = (raw: string): boolean => {
   try {
+    const url = new URL(raw);
     const apiBase = getRuntimeUrlResolver().api('/api');
-    if (!/^[a-z][a-z\d+.-]*:\/\//i.test(apiBase)) return false;
-    const base = new URL(apiBase);
-    if (url.origin !== base.origin) return false;
-    return shouldResolveApiPath(url.pathname);
+    return isAbsoluteUrl(apiBase) && url.origin === new URL(apiBase).origin && shouldResolveApiPath(url.pathname);
   } catch {
     return false;
   }
@@ -55,7 +51,7 @@ const isActiveRuntimeServiceUrl = (url: URL): boolean => {
 
 const shouldResolveFetchInput = (input: string): boolean => {
   if (shouldResolveApiPath(input)) return true;
-  if (!/^[a-z][a-z\d+.-]*:\/\//i.test(input)) return false;
+  if (!isAbsoluteUrl(input)) return false;
   try {
     const url = new URL(input);
     return isCurrentWindowUrl(url) && shouldResolveApiPath(url.pathname);
@@ -79,25 +75,17 @@ const buildRuntimeFetchUrlFromAbsolute = (input: string, query?: RuntimeUrlQuery
   }
 };
 
-export const buildRuntimeFetchUrl = (input: string, query?: RuntimeUrlQuery): string => {
+const buildRuntimeFetchUrl = (input: string, query?: RuntimeUrlQuery): string => {
   if (input === '/health') return getRuntimeUrlResolver().health(query);
   if (input.startsWith('/auth/') || input === '/auth') return getRuntimeUrlResolver().auth(input, query);
   if (shouldResolveApiPath(input)) return getRuntimeUrlResolver().api(input, query);
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(input)) return buildRuntimeFetchUrlFromAbsolute(input, query);
+  if (isAbsoluteUrl(input)) return buildRuntimeFetchUrlFromAbsolute(input, query);
   return input;
 };
 
 const shouldAttachRuntimeAuth = (input: string | URL | Request): boolean => {
   const raw = input instanceof Request ? input.url : input.toString();
-  if (!isAbsoluteUrl(raw)) {
-    return shouldResolveApiPath(raw);
-  }
-
-  try {
-    return isActiveRuntimeServiceUrl(new URL(raw));
-  } catch {
-    return false;
-  }
+  return isAbsoluteUrl(raw) ? isActiveRuntimeServiceUrl(raw) : shouldResolveApiPath(raw);
 };
 
 // Headers API only accepts ISO-8859-1 (Latin-1) characters. Any value containing
@@ -106,97 +94,41 @@ const shouldAttachRuntimeAuth = (input: string | URL | Request): boolean => {
 // safely through the browser's Headers API. Directory hints get an explicit marker
 // only when encoded, so plain ASCII paths remain compatible with routes that read
 // the header directly.
-export const isLatin1Safe = (value: string): boolean => {
+const isLatin1Safe = (value: string): boolean => {
   for (let i = 0; i < value.length; i += 1) {
     if (value.charCodeAt(i) > 0xFF) return false;
   }
   return true;
 };
 
-const shouldEncodeHeaderValue = (_key: string, value: string): boolean => !isLatin1Safe(value);
-
-export const sanitizeHeadersForBrowser = (init?: HeadersInit): [string, string][] | undefined => {
-  if (!init) return undefined;
-  // Normalize any HeadersInit shape into a plain array of entries so we can
-  // safely inspect and re-encode non-Latin-1 values.
-  const sourceEntries: [string, string][] = init instanceof Headers
-    ? Array.from(init.entries())
-    : Array.isArray(init)
-      ? init
-      : Object.entries(init);
-  if (sourceEntries.length === 0) return undefined;
-  const entries: [string, string][] = [];
-  let dirty = false;
-  for (const [key, value] of sourceEntries) {
-    if (shouldEncodeHeaderValue(key, value)) {
-      entries.push([key, encodeURIComponent(value)]);
-      dirty = true;
-    } else {
-      entries.push([key, value]);
-    }
-  }
-  return dirty ? entries : undefined;
+const encodeHeaders = (init?: HeadersInit): Headers => {
+  const entries = init instanceof Headers ? [...init.entries()] : Array.isArray(init) ? init : Object.entries(init ?? {});
+  return new Headers(entries.map(([key, value]): [string, string] => [key, isLatin1Safe(value) ? value : encodeURIComponent(value)]));
 };
 
-const mergeHeaders = async (inputHeaders?: HeadersInit, initHeaders?: HeadersInit, attachAuth = true): Promise<Headers> => {
-  const headers = new Headers(sanitizeHeadersForBrowser(inputHeaders) ?? inputHeaders);
-  if (initHeaders) {
-    new Headers(sanitizeHeadersForBrowser(initHeaders) ?? initHeaders).forEach((value, key) => headers.set(key, value));
-  }
-  if (!attachAuth) {
-    return headers;
-  }
-  return buildRuntimeAuthHeaders(headers);
+const mergeHeaders = (inputHeaders?: HeadersInit, initHeaders?: HeadersInit, attachAuth = true): Headers => {
+  const headers = encodeHeaders(inputHeaders);
+  encodeHeaders(initHeaders).forEach((value, key) => headers.set(key, value));
+  return attachAuth ? buildRuntimeAuthHeaders(headers) : headers;
 };
 
-// ── Relay-mode routing ─────────────────────────────────────────────────────
-// When the active runtime is a private relay, runtime HTTP does not go to the
-// network: it rides the E2EE tunnel. We route exactly the same paths we would
-// resolve for a network runtime (/api, /auth, /health) and attach identical
-// auth headers; the bearer/url-token semantics are unchanged, only the
-// transport differs. Non-runtime requests (external URLs) fall through to the
-// real network fetch.
-const appendPathQuery = (path: string, query?: RuntimeUrlQuery): string => {
-  if (!query) return path;
-  const url = new URL(path, TUNNEL_PARSE_BASE);
-  appendRuntimeQuery(url, query);
-  return `${url.pathname}${url.search}`;
-};
-
-const extractRelayPath = (input: string | URL | Request, query?: RuntimeUrlQuery): string | null => {
-  const raw = input instanceof Request ? input.url : input.toString();
-  if (!isAbsoluteUrl(raw)) {
-    if (!shouldResolveApiPath(raw)) return null;
-    return appendPathQuery(raw, query);
-  }
-  try {
-    const url = new URL(raw);
-    if (!isCurrentWindowUrl(url) || !shouldResolveApiPath(url.pathname)) return null;
-    appendRuntimeQuery(url, query);
-    return `${url.pathname}${url.search}`;
-  } catch {
-    return null;
-  }
-};
-
-const tryRelayFetch = async (
+/** The request with its URL, headers and credentials, ready to send. */
+const prepareFetch = (
   input: string | URL | Request,
-  requestInit: RequestInit,
+  init: RequestInit,
   query?: RuntimeUrlQuery,
-): Promise<Response | null> => {
-  const relay = getActiveRelayTunnel();
-  if (!relay) return null;
-  const path = extractRelayPath(input, query);
-  if (path === null) return null;
-  const inputHeaders = input instanceof Request ? input.headers : undefined;
-  const headers = await mergeHeaders(inputHeaders, requestInit.headers, true);
-  if (input instanceof Request) {
-    // Forward the Request itself — the tunnel reads its method/body/signal
-    // natively (incl. stream bodies). Re-wrapping as `new Request(path, input)`
-    // throws on a stream body without duplex:'half'.
-    return relay.fetch(input, { ...requestInit, headers });
-  }
-  return relay.fetch(path, { ...requestInit, headers });
+): { url: string; send: () => Promise<Response> } => {
+  const target = resolveRuntimeFetchInput(input, query);
+  const headers = mergeHeaders(target instanceof Request ? target.headers : undefined, init.headers, shouldAttachRuntimeAuth(target));
+  const send = target instanceof Request
+    ? () => fetch(new Request(target, { ...init, headers }))
+    : () => fetch(target, { ...init, headers });
+  // Capacitor's own fetch does not stop when the signal says so.
+  const signal = isCapacitorApp() ? init.signal ?? (input instanceof Request ? input.signal : undefined) : undefined;
+  return {
+    url: target instanceof Request ? target.url : String(target),
+    send: signal ? () => raceSignalAbort(send, signal) : send,
+  };
 };
 
 const resolveRuntimeFetchInput = (input: string | URL | Request, query?: RuntimeUrlQuery): string | URL | Request => {
@@ -240,58 +172,20 @@ const coalesceReadKey = (method: string, url: string, hasSignal: boolean): strin
 
 export const runtimeFetch = async (input: string | URL | Request, init: RuntimeFetchOptions = {}): Promise<Response> => {
   const { query, ...requestInit } = init;
-
-  // Resolve the transport once — relay tunnel or network — then apply the SAME
-  // read-coalescing to both. On a relay the tunnel is bandwidth/latency-bound, so
-  // deduping concurrent identical GETs matters there most.
-  const relay = getActiveRelayTunnel();
-  const relayPath = relay ? extractRelayPath(input, query) : null;
-
-  const signal = requestInit.signal ?? (input instanceof Request ? input.signal : undefined);
-
-  let doFetch: () => Promise<Response>;
-  let url: string;
-  let method: string;
-  if (relay && relayPath !== null) {
-    const inputHeaders = input instanceof Request ? input.headers : undefined;
-    const headers = await mergeHeaders(inputHeaders, requestInit.headers, true);
-    doFetch = input instanceof Request
-      ? () => relay.fetch(input, { ...requestInit, headers })
-      : () => relay.fetch(relayPath, { ...requestInit, headers });
-    url = relayPath;
-    method = String(requestInit.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-  } else {
-    const resolvedInput = resolveRuntimeFetchInput(input, query);
-    const inputHeaders = resolvedInput instanceof Request ? resolvedInput.headers : undefined;
-    const headers = await mergeHeaders(inputHeaders, requestInit.headers, shouldAttachRuntimeAuth(resolvedInput));
-    let directFetch = resolvedInput instanceof Request
-      ? () => fetch(new Request(resolvedInput, { ...requestInit, headers }))
-      : () => fetch(resolvedInput, { ...requestInit, headers });
-    if (isCapacitorApp() && signal) {
-      const underlyingFetch = directFetch;
-      directFetch = () => raceSignalAbort(underlyingFetch, signal);
-    }
-    doFetch = directFetch;
-    url =
-      resolvedInput instanceof Request ? resolvedInput.url
-      : resolvedInput instanceof URL ? resolvedInput.toString()
-      : String(resolvedInput);
-    method = String(
-      requestInit.method ?? (resolvedInput instanceof Request ? resolvedInput.method : 'GET'),
-    ).toUpperCase();
-  }
+  const { url, send } = prepareFetch(input, requestInit, query);
+  const method = String(requestInit.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
 
   // A Request always carries a (possibly default) signal; treat any Request, or
   // an explicit init.signal, as "has signal" and skip coalescing for safety.
   const hasSignal = requestInit.signal != null || input instanceof Request;
 
   const key = coalesceReadKey(method, url, hasSignal);
-  if (!key) return doFetch();
+  if (!key) return send();
 
   const existing = READ_COALESCE.get(key);
   if (existing) return existing.then((res) => res.clone());
 
-  const pending = doFetch();
+  const pending = send();
   READ_COALESCE.set(key, pending);
   pending.then(
     () => READ_COALESCE.delete(key),
@@ -308,57 +202,12 @@ export const installRuntimeFetchBridge = (): void => {
 
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const relayResponse = await tryRelayFetch(input, init ?? {});
-    if (relayResponse) return relayResponse;
-    if (typeof input === 'string') {
-      if (!shouldResolveFetchInput(input)) {
-        try {
-          const url = new URL(input);
-          if (isActiveRuntimeServiceUrl(url)) {
-            const headers = await mergeHeaders(undefined, init?.headers);
-            return nativeFetch(input, { ...init, headers });
-          }
-        } catch {
-          // Non-URL fetch inputs should fall through unchanged.
-        }
-        return nativeFetch(input, init);
-      }
-      const headers = await mergeHeaders(undefined, init?.headers);
-      return nativeFetch(buildRuntimeFetchUrl(input), { ...init, headers });
-    }
-
-    if (input instanceof URL) {
-      const raw = input.toString();
-      if (!shouldResolveFetchInput(raw)) {
-        if (isActiveRuntimeServiceUrl(input)) {
-          const headers = await mergeHeaders(undefined, init?.headers);
-          return nativeFetch(input, { ...init, headers });
-        }
-        return nativeFetch(input, init);
-      }
-      const headers = await mergeHeaders(undefined, init?.headers);
-      return nativeFetch(buildRuntimeFetchUrl(raw), { ...init, headers });
-    }
-
-    if (input instanceof Request) {
-      if (!shouldResolveFetchInput(input.url)) {
-        try {
-          const url = new URL(input.url);
-          if (isActiveRuntimeServiceUrl(url)) {
-            const headers = await mergeHeaders(input.headers, init?.headers);
-            return nativeFetch(new Request(input, { ...init, headers }));
-          }
-        } catch {
-          // Non-URL request inputs should fall through unchanged.
-        }
-        return nativeFetch(input, init);
-      }
-      const headers = await mergeHeaders(input.headers, init?.headers);
-      const target = buildRuntimeFetchUrl(input.url);
-      const request = target === input.url ? input : new Request(target, input);
-      return nativeFetch(new Request(request, { ...init, headers }));
-    }
-
-    return nativeFetch(input, init);
+    const raw = input instanceof Request ? input.url : String(input);
+    const isRewritten = shouldResolveFetchInput(raw);
+    if (!isRewritten && !isActiveRuntimeServiceUrl(raw)) return nativeFetch(input, init);
+    const target = isRewritten ? buildRuntimeFetchUrl(raw) : raw;
+    const headers = mergeHeaders(input instanceof Request ? input.headers : undefined, init?.headers);
+    if (!(input instanceof Request)) return nativeFetch(target, { ...init, headers });
+    return nativeFetch(new Request(target === input.url ? input : new Request(target, input), { ...init, headers }));
   };
 };

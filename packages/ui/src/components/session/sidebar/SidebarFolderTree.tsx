@@ -1,448 +1,302 @@
 import React from 'react';
-import {
-  DndContext,
-  MouseSensor,
-  TouchSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
-import { formatPathForDisplay } from '@/lib/utils';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import type { MainTab } from '@/stores/useUIStore';
-import type { SessionGroup, SessionNode, ProjectSection } from './types';
-import { ProjectHeaderIdentity, ProjectHeaderChevron, SortableProjectItem, folderActionButtonClassName, folderActionHiddenClassName, type SortableDragHandleProps } from './sortableItems';
-import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
-import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
+import { DndContext } from '@dnd-kit/core';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { Icon } from '@/components/icon/Icon';
-import { cn } from '@/lib/utils';
-import { SessionRowVariantContext } from './sessionRowVariant';
-import { getProjectLabel } from './utils';
-import { treeRowGapClassName } from './sessionRowVariant';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { ProjectIcon } from '@/components/ui/ProjectIcon';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { WorkingMark } from '@/components/ui/WorkingMark';
+import { updateDesktopSettings } from '@/lib/persistence';
+import { getRuntimeKey } from '@/lib/runtime-switch';
+import { formatSessionCount } from '@/lib/sessionRetention';
+import { sessionEvents } from '@/lib/sessionEvents';
+import { cn, formatPathForDisplay } from '@/lib/utils';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
+import { usePiSessionSnapshot } from '@/sync/pi-session-context';
+import { useFolderSorting } from './hooks/useFolderSorting';
+import { formatSessionsNeedingInputLabel, hasPendingInput } from './sessionAttention';
+import { SessionRow } from './SessionRow';
+import { SessionRowVariantContext, treeRowGapClassName } from './sessionRowVariant';
 import type { SessionShelves } from './sessionShelves';
-import { SessionShelfRowContext, type SessionShelfRowState } from './sessionShelfRowContext';
-import { SessionShelfStack, type ShelfId, type ThreadsListItem } from './SidebarThreadsList';
+import { SessionShelfRowContext } from './sessionShelfRowContext';
+import { useSidebar } from './sidebarContext';
+import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
+import { readStoredSet, writeStored } from './sidebarStorage';
+import { BottomShelves, SessionCards } from './SidebarThreadsList';
+import { HOME_PROJECT_ID, type ProjectSection, type SessionListItem, type SessionNode } from './types';
+import { sidebarRowIconClassName, sidebarRowLabelClassName } from './utils';
 
-const NO_ARCHIVED: readonly ThreadsListItem[] = [];
-const FOLDER_SHELVES: readonly ShelfId[] = ['snoozed', 'archived'];
+const COLLAPSED_KEY = 'oc.sessions.projectCollapse';
+const SAVE_DELAY_MS = 700;
 
-/**
- * Takes pinned and snoozed sessions out of their folders; they show
- * once, above or below the folder list.
- */
-const withoutShelvedSessions = (section: ProjectSection, hidden: ReadonlySet<string>): ProjectSection => {
-  let changed = false;
-  const groups = section.groups.map((group) => {
-    const sessions = group.sessions.filter((node) => !hidden.has(node.session.id));
-    if (sessions.length === group.sessions.length) return group;
-    changed = true;
-    return { ...group, sessions };
-  });
-  return changed ? { ...section, groups } : section;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/** Which folders are closed is kept on this device and, once it settles, with the folders on the server. */
+const saveCollapsed = (collapsed: ReadonlySet<string>) => {
+  writeStored(COLLAPSED_KEY, [...collapsed]);
+  clearTimeout(saveTimer);
+  const runtimeKey = getRuntimeKey();
+  saveTimer = setTimeout(() => {
+    // After a switch of server the folders are another server's, or not known yet.
+    if (getRuntimeKey() !== runtimeKey) return;
+    const projects = useProjectsStore.getState().projects.map((project) => ({ ...project, sidebarCollapsed: collapsed.has(project.id) }));
+    void updateDesktopSettings({ projects }).catch(() => {});
+  }, SAVE_DELAY_MS);
 };
 
-const countSessions = (section: ProjectSection): number =>
-  section.groups.reduce((total, group) => total + group.sessions.length, 0);
+/** The closed folders. Turning to another folder opens it. */
+const useCollapsedFolders = () => {
+  const [collapsed, setCollapsed] = React.useState(() => readStoredSet(COLLAPSED_KEY));
+  const toggle = React.useCallback((id: string) => {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(id)) next.add(id);
+      saveCollapsed(next);
+      return next;
+    });
+  }, []);
+  const activeId = useProjectsStore((state) => state.activeProjectId);
+  const previousActiveRef = React.useRef(activeId);
+  React.useEffect(() => {
+    const previous = previousActiveRef.current;
+    previousActiveRef.current = activeId;
+    if (previous && activeId && previous !== activeId && collapsed.has(activeId)) toggle(activeId);
+  }, [activeId, collapsed, toggle]);
+  return { collapsed, toggle };
+};
 
-// Rows keep the full sidebar width; the `tree` session row variant indents
-// its own content under the folder label.
-const folderBodyClassName = 'pt-0.5 pb-1';
+/** What the sessions of a closed folder are up to; one waiting for the user comes first. */
+const ClosedFolderMark: React.FC<{ sessions: readonly SessionNode[] }> = ({ sessions }) => {
+  // Negative while any session works, otherwise how many wait for input.
+  const state = usePiSessionSnapshot(({ catalog }) => {
+    const records = sessions.map((node) => catalog.byId.get(node.session.id));
+    const waiting = records.filter((record) => hasPendingInput(record?.pendingInput)).length;
+    return waiting || (records.some((record) => record?.lifecycle === 'busy' || record?.lifecycle === 'retry') ? -1 : 0);
+  }, undefined, 'catalog');
+  if (state === 0) return null;
+  const label = state > 0 ? formatSessionsNeedingInputLabel(state) : 'Session active';
+  return (
+    <span className="ml-1 inline-flex shrink-0 items-center" aria-label={label} title={label}>
+      {state > 0
+        ? <span className="size-1.5 shrink-0 rounded-full bg-status-warning" />
+        : <WorkingMark size="sm" className="shrink-0 text-primary" />}
+    </span>
+  );
+};
 
-interface SidebarFolderTreeProps {
-  /** Shelf partition. While searching it only feeds row menus (Archive, Snooze,
-   *  Wake); every match stays in its folder and no shelf sections render. */
-  shelves?: SessionShelves<ThreadsListItem> | null;
-  /** Archived sessions, newest first; empty while searching, when they show in place. */
-  archived?: readonly ThreadsListItem[];
-  sections: ProjectSection[];
-  homeSection?: ProjectSection | null;
-  homeDirectory: string | null;
-  collapsedProjects: Set<string>;
-  toggleProject: (id: string) => void;
-  hasSessionSearchQuery: boolean;
-  activeProjectId: string | null;
-  hideDirectoryControls: boolean;
-  mobileVariant: boolean;
-  alwaysShowActions: boolean;
-  isInlineEditing: boolean;
-  stickyFolderHeaders?: boolean;
-  renderGroupSessions: (
-    group: SessionGroup,
-    groupKey: string,
-    projectId?: string | null,
-    hideGroupLabel?: boolean,
-    dragHandleProps?: SortableDragHandleProps | null,
-    compactBodyPadding?: boolean,
-  ) => React.ReactNode;
-  renderSessionNode?: (
-    node: SessionNode,
-    depth?: number,
-    groupDirectory?: string | null,
-    projectId?: string | null,
-    archivedBucket?: boolean,
-    secondaryMeta?: { projectLabel?: string | null; branchLabel?: string | null; showFolderLabel?: boolean; globalSession?: boolean } | null,
-    renderContext?: 'project' | 'recent',
-  ) => React.ReactNode;
-  getOrderedGroups: (projectId: string, groups: SessionGroup[]) => SessionGroup[];
-  renderProjectStatusIndicator?: (projectId: string, groups: SessionGroup[]) => React.ReactNode;
-  setActiveProjectIdOnly: (id: string) => void;
-  setActiveMainTab: (tab: MainTab) => void;
-  setSessionSwitcherOpen: (open: boolean) => void;
-  openNewSessionDraft: (options?: { selectedProjectId?: string | null; directoryOverride?: string | null }) => void;
-  openProjectEditDialog: (id: string) => void;
-  removeProject: (id: string) => void;
-  reorderProjects: (fromIndex: number, toIndex: number) => void;
-  openSidebarMenuKey: string | null;
-  setOpenSidebarMenuKey: (key: string | null) => void;
-  onOpenDirectoryDialog?: () => void;
-  emptyState: React.ReactNode;
-  searchEmptyState: React.ReactNode;
+const actionClassName =
+  'inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color,color] hover:bg-interactive-active hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50';
+const actionHiddenClassName =
+  'opacity-0 pointer-events-none group-hover/project:opacity-100 group-hover/project:pointer-events-auto group-focus-within/project:opacity-100 group-focus-within/project:pointer-events-auto';
+
+interface FolderProps {
+  section: ProjectSection;
+  collapsed: boolean;
+  sortable: boolean;
+  onToggle: (id: string) => void;
+  onEdit: (id: string) => void;
 }
 
-const SidebarFolderTreeComponent: React.FC<SidebarFolderTreeProps> = ({
-  shelves: allShelves = null,
-  archived = NO_ARCHIVED,
-  sections: allSections,
-  homeSection: allHomeSection,
-  homeDirectory,
-  collapsedProjects,
-  toggleProject,
-  hasSessionSearchQuery,
-  activeProjectId,
-  hideDirectoryControls,
-  mobileVariant,
-  alwaysShowActions,
-  isInlineEditing,
-  stickyFolderHeaders,
-  renderGroupSessions,
-  renderSessionNode,
-  getOrderedGroups,
-  renderProjectStatusIndicator,
-  setActiveProjectIdOnly,
-  setActiveMainTab,
-  setSessionSwitcherOpen,
-  openNewSessionDraft,
-  openProjectEditDialog,
-  removeProject,
-  reorderProjects,
-  openSidebarMenuKey,
-  setOpenSidebarMenuKey,
-  onOpenDirectoryDialog,
-  emptyState,
-  searchEmptyState,
-}) => {
-  // A search shows every match in its folder, shelved or not, so the shelf
-  // layout steps aside; rows still read their shelf state for their menus.
-  const shelves = hasSessionSearchQuery ? null : allShelves;
-  const hiddenIds = React.useMemo(() => {
-    if (!shelves) return null;
-    const ids = new Set<string>();
-    for (const item of [...shelves.pinned, ...shelves.snoozed]) ids.add(item.node.session.id);
-    return ids;
-  }, [shelves]);
-  const sections = React.useMemo(
-    () => (hiddenIds ? allSections.map((section) => withoutShelvedSessions(section, hiddenIds)) : allSections),
-    [allSections, hiddenIds],
+const Folder: React.FC<FolderProps> = ({ section: { project, sessions }, collapsed, sortable, onToggle, onEdit }) => {
+  const { alwaysShowActions, newSession } = useSidebar();
+  const isHome = project.id === HOME_PROJECT_ID;
+  const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
+  const stickyHeaders = useSessionDisplayStore((state) => state.stickyZoneHeaders);
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: project.id, disabled: !sortable });
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const pressOpensMenuRef = React.useRef(false);
+
+  const isEmpty = sessions.length === 0;
+  // A closed folder is only its header, so it has nothing to stick over; leaving
+  // it out keeps the scroller from tracking a sticky box per folder.
+  const isSticky = stickyHeaders && !collapsed && !isHome;
+  const startSession = () => {
+    if (!isHome) useProjectsStore.getState().setActiveProjectIdOnly(project.id);
+    newSession({ selectedProjectId: project.id, ...(isHome ? {} : { directoryOverride: project.normalizedPath }) });
+  };
+  const menuItems = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) => (
+    <>
+      <Item onClick={startSession}><Icon name="add" className="mr-1.5 size-4" />New session</Item>
+      <Item onClick={() => onEdit(project.id)}><Icon name="pencil-ai" className="mr-1.5 size-4" />Edit folder</Item>
+      <Item onClick={() => useProjectsStore.getState().removeProject(project.id)} className="text-destructive focus:text-destructive">
+        <Icon name="close" className="mr-1.5 size-4" />Close folder
+      </Item>
+    </>
   );
-  const homeSection = React.useMemo(
-    () => (hiddenIds && allHomeSection ? withoutShelvedSessions(allHomeSection, hiddenIds) : allHomeSection),
-    [allHomeSection, hiddenIds],
-  );
-  const rowState = React.useMemo<SessionShelfRowState | null>(
-    () => (allShelves ? { sectionById: allShelves.sectionById, wokeIds: allShelves.wokeIds } : null),
-    [allShelves],
-  );
-  // Pinned, Snoozed and Archived mix folders, so their rows are cards that
-  // name the folder, as in Threads.
-  const renderShelfItem = (item: ThreadsListItem) => (
-    <React.Fragment key={item.node.session.id}>
-      {renderSessionNode?.(
-        item.node,
-        0,
-        item.node.session.directory ?? item.project.normalizedPath,
-        item.project.id,
-        false,
-        { projectLabel: item.projectLabel, showFolderLabel: true, globalSession: item.globalSession },
-        'project',
+
+  const header = (
+    <div
+      data-sidebar-tree-row=""
+      className="relative flex items-center gap-1 rounded-xl px-3 py-1.5 transition-colors hover:bg-interactive-hover"
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            style={{ touchAction: 'manipulation' }}
+            {...listeners}
+            onMouseDown={(event) => {
+              listeners?.onMouseDown?.(event);
+              pressOpensMenuRef.current = event.button === 2 || (event.button === 0 && event.ctrlKey);
+            }}
+            onClick={(event) => {
+              // Dropping the focus lets the hover actions hide when the pointer leaves.
+              event.currentTarget.blur();
+              // A keyboard press has no click count, and no mouse press before it to reset the ref.
+              if (!pressOpensMenuRef.current || event.detail === 0) onToggle(project.id);
+            }}
+            className={cn(
+              treeRowGapClassName,
+              'flex min-w-0 flex-1 items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+              !isHome && 'cursor-grab active:cursor-grabbing',
+            )}
+          >
+            {isHome
+              ? <Icon name="folder" className={cn(sidebarRowIconClassName, 'text-subtle-foreground')} />
+              : <ProjectIcon directory={project.normalizedPath} label={project.label} className={sidebarRowIconClassName} />}
+            <span className={cn(sidebarRowLabelClassName, 'font-medium text-foreground')}>{project.label}</span>
+            {collapsed && sessions.length > 0 ? (
+              <span className="shrink-0 typography-micro text-subtle-foreground tabular-nums" aria-label={formatSessionCount(sessions.length)}>
+                {sessions.length}
+              </span>
+            ) : null}
+            {collapsed ? <ClosedFolderMark sessions={sessions} /> : null}
+            {/* The left padding keeps the label clear of the hover actions. */}
+            <span
+              className={cn(
+                'ml-auto inline-flex shrink-0 items-center pl-2 text-muted-foreground transition-[padding]',
+                isEmpty && 'invisible',
+                !alwaysShowActions && 'group-hover/project:pl-14 group-focus-within/project:pl-14',
+              )}
+            >
+              <Icon name={collapsed ? 'arrow-right-s' : 'arrow-down-s'} className={sidebarRowIconClassName} />
+            </span>
+          </button>
+        </TooltipTrigger>
+        {/* On touch a long press opens the menu, and the path would cover it. */}
+        {alwaysShowActions || isHome ? null : (
+          <TooltipContent side="right" sideOffset={8}>{formatPathForDisplay(project.normalizedPath, homeDirectory)}</TooltipContent>
+        )}
+      </Tooltip>
+
+      {/* Touch has no hover, so there a long press opens the same menu. */}
+      {alwaysShowActions ? null : (
+        <div className={cn('absolute top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5', isEmpty ? 'right-2' : 'right-7')}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button type="button" onClick={startSession} className={cn(actionClassName, actionHiddenClassName)} aria-label="New session">
+                <Icon name="add" className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={4}>New session</TooltipContent>
+          </Tooltip>
+          {isHome ? null : (
+            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={cn(actionClassName, menuOpen ? 'bg-interactive-active text-foreground' : actionHiddenClassName)}
+                  aria-label="Folder menu"
+                >
+                  <Icon name="more-fill" className="size-4" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[180px]">{menuItems(DropdownMenuItem)}</DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
       )}
-    </React.Fragment>
+    </div>
   );
-
-  const sensors = useSensors(
-    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 6 } }),
-  );
-
-  const canSort = sections.length > 1 && !hasSessionSearchQuery && !isInlineEditing;
-
-  const handleDragEnd = React.useCallback(
-    (event: DragEndEvent) => {
-      if (isInlineEditing || hasSessionSearchQuery) return;
-      const { active, over } = event;
-      if (!over || active.id === over.id) return;
-      const storeProjects = useProjectsStore.getState().projects;
-      const fromIndex = storeProjects.findIndex((project) => project.id === active.id);
-      const toIndex = storeProjects.findIndex((project) => project.id === over.id);
-      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
-      reorderProjects(fromIndex, toIndex);
-    },
-    [isInlineEditing, hasSessionSearchQuery, reorderProjects],
-  );
-
-  const [homeLimit, setHomeLimit] = React.useState(5);
-  React.useEffect(() => {
-    setHomeLimit(5);
-  }, [hasSessionSearchQuery]);
-
-  const allHomeSessions = React.useMemo(() => {
-    if (!homeSection) return [];
-    return homeSection.groups.flatMap((group) => group.sessions);
-  }, [homeSection]);
-
-  const visibleHomeSessions = hasSessionSearchQuery || shelves
-    ? allHomeSessions
-    : allHomeSessions.slice(0, homeLimit);
-
-  const remainingHomeCount = allHomeSessions.length - visibleHomeSessions.length;
-  const isHomeCollapsed = hasSessionSearchQuery ? false : collapsedProjects.has('__home__');
-  // Touch layouts and hidden directory controls keep the header to its name
-  // and chevron, the same rule folder headers follow.
-  const showHomeHeaderActions = !hideDirectoryControls && !alwaysShowActions;
-  const handleHomeNewSession = React.useCallback(() => {
-    setActiveMainTab('chat');
-    if (mobileVariant) setSessionSwitcherOpen(false);
-    openNewSessionDraft({ selectedProjectId: '__home__' });
-  }, [mobileVariant, openNewSessionDraft, setActiveMainTab, setSessionSwitcherOpen]);
-
-  if (sections.length === 0 && !homeSection && !(shelves && archived.length > 0)) {
-    return hasSessionSearchQuery ? searchEmptyState : emptyState;
-  }
 
   return (
-    <SessionShelfRowContext.Provider value={rowState}>
-    <div className={shelves ? 'flex min-h-full flex-1 flex-col gap-1' : 'space-y-1'}>
-      {shelves && shelves.pinned.length > 0 ? (
-        <SessionRowVariantContext.Provider value="card">
-          <section aria-label={'Pinned'} data-session-shelf="pinned">
-            <SidebarSectionHeading label={'Pinned'} first />
-            {shelves.pinned.map(renderShelfItem)}
-          </section>
-        </SessionRowVariantContext.Provider>
-      ) : null}
-
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragEnd={handleDragEnd}
-      >
-        <SortableContext
-          items={sections.map((s) => s.project.id)}
-          strategy={verticalListSortingStrategy}
+    <div ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }} className={cn('relative', isDragging && 'opacity-60')}>
+      <ContextMenu disabled={isHome || isDragging}>
+        <ContextMenuTrigger
+          render={(
+            <div
+              className={cn(
+                'group/project select-none text-left',
+                // The ::before covers the scroller's top padding above a stuck header.
+                isSticky && 'oc-sidebar-sticky-header sticky top-0 z-20 bg-sidebar before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-2 before:bg-sidebar',
+              )}
+            />
+          )}
         >
-          {sections.map((section) => {
-            const project = section.project;
-            const projectKey = project.id;
-            const projectLabel = getProjectLabel(project, homeDirectory);
-            const projectDescription = formatPathForDisplay(project.normalizedPath, homeDirectory);
-            const isCollapsed = hasSessionSearchQuery ? false : collapsedProjects.has(projectKey);
-
-            const orderedGroups = isCollapsed ? [] : getOrderedGroups(projectKey, section.groups);
-            const rootGroup = isCollapsed ? null : (orderedGroups.find((group) => group.isMain) ?? null);
-            const nestedGroups = isCollapsed
-              ? []
-              : rootGroup
-                ? orderedGroups.filter((group) => group.id !== rootGroup.id)
-                : orderedGroups;
-
-            return (
-              <SortableProjectItem
-                key={projectKey}
-                id={projectKey}
-                disabled={!canSort}
-                projectLabel={projectLabel}
-                projectPath={project.normalizedPath}
-                projectDescription={projectDescription}
-                isCollapsed={isCollapsed}
-                hideDirectoryControls={hideDirectoryControls}
-                mobileVariant={mobileVariant}
-                alwaysShowActions={alwaysShowActions}
-                stickyHeader={stickyFolderHeaders}
-                statusIndicator={isCollapsed ? renderProjectStatusIndicator?.(projectKey, section.groups) : null}
-                sessionCount={isCollapsed ? countSessions(section) : null}
-                isEmpty={Boolean(shelves) && countSessions(section) === 0}
-                onToggle={() => toggleProject(projectKey)}
-                onNewSession={() => {
-                  if (projectKey !== activeProjectId) {
-                    setActiveProjectIdOnly(projectKey);
-                  }
-                  setActiveMainTab('chat');
-                  if (mobileVariant) {
-                    setSessionSwitcherOpen(false);
-                  }
-                  openNewSessionDraft({
-                    selectedProjectId: projectKey,
-                    directoryOverride: project.normalizedPath,
-                  });
-                }}
-                onRenameStart={() => openProjectEditDialog(projectKey)}
-                onClose={() => removeProject(projectKey)}
-                openSidebarMenuKey={openSidebarMenuKey}
-                setOpenSidebarMenuKey={setOpenSidebarMenuKey}
-              >
-                {!isCollapsed ? (
-                  <div className={folderBodyClassName}>
-                    {rootGroup
-                      ? renderGroupSessions(
-                          rootGroup,
-                          `${projectKey}:${rootGroup.id}`,
-                          projectKey,
-                          true,
-                          null,
-                        )
-                      : null}
-                    {nestedGroups.map((group) => {
-                      const groupKey = `${projectKey}:${group.id}`;
-                      const hideGroupLabel = orderedGroups.length === 1;
-                      return (
-                        <React.Fragment key={group.id}>
-                          {renderGroupSessions(
-                            group,
-                            groupKey,
-                            projectKey,
-                            hideGroupLabel,
-                            null,
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </SortableProjectItem>
-            );
-          })}
-        </SortableContext>
-      </DndContext>
-
-      {homeSection ? (
-        <div>
-          <div data-sidebar-tree-row="" className="group/project relative flex items-center gap-1 py-1.5 px-3 rounded-xl transition-colors hover:bg-interactive-hover">
-            <button
-              type="button"
-              aria-expanded={!isHomeCollapsed}
-              style={{ touchAction: 'manipulation' }}
-              onClick={() => toggleProject('__home__')}
-              className={`${treeRowGapClassName} flex-1 min-w-0 flex items-center text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 rounded-md`}
-            >
-              <ProjectHeaderIdentity
-                id="__home__"
-                projectLabel="No folder"
-                mobileVariant={mobileVariant}
-              />
-              {/* The left padding reserves the slot the hover action takes, so
-                  the label truncates before it, as in a folder header. */}
-              <ProjectHeaderChevron
-                isCollapsed={isHomeCollapsed}
-                mobileVariant={mobileVariant}
-                className={cn(
-                  'transition-[padding]',
-                  showHomeHeaderActions && 'group-hover/project:pl-14 group-focus-within/project:pl-14',
-                )}
-              />
-            </button>
-            {showHomeHeaderActions ? (
-              <div className="absolute right-7 top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handleHomeNewSession();
-                      }}
-                      className={cn(folderActionButtonClassName, folderActionHiddenClassName)}
-                      aria-label={"New session"}
-                    >
-                      <Icon name="add" className="size-4" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom" sideOffset={4}>
-                    <p>{"New session"}</p>
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            ) : null}
-          </div>
-
-          {!isHomeCollapsed ? (
-            <div className={folderBodyClassName}>
-              {visibleHomeSessions.map((node) => (
-                <React.Fragment key={node.session.id}>
-                  {renderSessionNode?.(
-                    node,
-                    0,
-                    node.session.directory ?? '~',
-                    '__home__',
-                    false,
-                    { globalSession: true },
-                    'project',
-                  )}
-                </React.Fragment>
-              ))}
-              {!hasSessionSearchQuery && remainingHomeCount > 0 ? (
-                <SidebarSessionLikeButton
-                  icon="arrow-down-s"
-                  mobileVariant={mobileVariant}
-                  onClick={() => setHomeLimit((prev) => prev + 7)}
-                >
-                  {remainingHomeCount === 1
-                    ? "Show 1 more session"
-                    : `Show ${remainingHomeCount} more sessions`}
-                </SidebarSessionLikeButton>
-              ) : null}
-              {!hasSessionSearchQuery && homeLimit > 5 && allHomeSessions.length > 5 ? (
-                <SidebarSessionLikeButton
-                  icon="arrow-up-s"
-                  mobileVariant={mobileVariant}
-                  onClick={() => setHomeLimit(5)}
-                >
-                  {"Show fewer sessions"}
-                </SidebarSessionLikeButton>
-              ) : null}
-            </div>
+          {header}
+          {isSticky ? (
+            <span
+              aria-hidden
+              className="oc-sidebar-sticky-header-fade pointer-events-none absolute inset-x-0 top-full h-4 bg-gradient-to-b from-sidebar to-transparent"
+            />
           ) : null}
+        </ContextMenuTrigger>
+        <ContextMenuContent className="min-w-[180px]">{menuItems(ContextMenuItem)}</ContextMenuContent>
+      </ContextMenu>
+
+      {collapsed ? null : (
+        <div className="pb-1 pt-0.5">
+          {sessions.map((node) => <SessionRow key={node.session.id} node={node} project={project} />)}
         </div>
-      ) : null}
-
-      {!hideDirectoryControls && onOpenDirectoryDialog ? (
-        <SidebarSessionLikeButton
-          icon="add"
-          mobileVariant={mobileVariant}
-          onClick={onOpenDirectoryDialog}
-        >
-          {"Add folder"}
-        </SidebarSessionLikeButton>
-      ) : null}
-
-      {shelves ? (
-        <SessionRowVariantContext.Provider value="card">
-          <SessionShelfStack
-            shelfIds={FOLDER_SHELVES}
-            shelves={{ snoozed: shelves.snoozed, archived }}
-            renderItem={renderShelfItem}
-            hasSessionSearchQuery={hasSessionSearchQuery}
-            mobileVariant={mobileVariant}
-            className="mt-auto pt-1"
-          />
-        </SessionRowVariantContext.Provider>
-      ) : null}
+      )}
     </div>
+  );
+};
+
+/** The By folder view: Pinned, every folder with its sessions, then Snoozed and Archived. */
+export const SidebarFolderTree: React.FC<{
+  sections: readonly ProjectSection[];
+  shelves: SessionShelves;
+  archived: readonly SessionListItem[];
+  onEditFolder: (id: string) => void;
+}> = ({ sections, shelves, archived, onEditFolder }) => {
+  // A search lists every match in its folder; its rows still read their shelf for their menus.
+  const searching = useSidebar().query !== '';
+  const { collapsed, toggle } = useCollapsedFolders();
+  const sorting = useFolderSorting();
+
+  const isShelved = (node: SessionNode) => ['pinned', 'snoozed'].includes(shelves.sectionById.get(node.session.id) ?? '');
+  const listed = searching ? sections : sections.map((section) => (
+    section.sessions.some(isShelved) ? { ...section, sessions: section.sessions.filter((node) => !isShelved(node)) } : section
+  ));
+  const folders = listed.filter((section) => section.project.id !== HOME_PROJECT_ID);
+  const home = listed.find((section) => section.project.id === HOME_PROJECT_ID);
+  const sortable = folders.length > 1 && !searching;
+  const folder = (section: ProjectSection) => (
+    <Folder
+      key={section.project.id}
+      section={section}
+      collapsed={!searching && collapsed.has(section.project.id)}
+      sortable={sortable && section !== home}
+      onToggle={toggle}
+      onEdit={onEditFolder}
+    />
+  );
+
+  return (
+    <SessionShelfRowContext.Provider value={shelves}>
+      <div className="flex min-h-full flex-1 flex-col gap-1">
+        {!searching && shelves.pinned.length > 0 ? (
+          <section aria-label="Pinned" data-session-shelf="pinned">
+            <SidebarSectionHeading label="Pinned" first />
+            <SessionCards items={shelves.pinned} />
+          </section>
+        ) : null}
+        <SessionRowVariantContext.Provider value="tree">
+          <DndContext {...sorting}>
+            <SortableContext items={folders.map((section) => section.project.id)} strategy={verticalListSortingStrategy}>
+              {folders.map(folder)}
+            </SortableContext>
+          </DndContext>
+          {home ? folder(home) : null}
+          <SidebarSessionLikeButton icon="add" onClick={() => sessionEvents.requestDirectoryDialog()}>Add folder</SidebarSessionLikeButton>
+        </SessionRowVariantContext.Provider>
+        {searching ? null : <BottomShelves snoozed={shelves.snoozed} archived={archived} />}
+      </div>
     </SessionShelfRowContext.Provider>
   );
 };
-
-export const SidebarFolderTree = React.memo(SidebarFolderTreeComponent);

@@ -183,5 +183,5 @@ export const createOpenUrlIntake = ({
     await rm(socketPath, { force: true }).catch(() => {});
   };
 
-  return { start, stop, rebindIfMissing };
+  return { start, stop };
 };

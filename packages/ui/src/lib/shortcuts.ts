@@ -7,7 +7,7 @@ export type ShortcutCombo = string;
 
 export const UNASSIGNED_SHORTCUT: ShortcutCombo = '__unassigned__';
 
-export interface ShortcutAction {
+interface ShortcutAction {
   id: string;
   defaultCombo: ShortcutCombo;
   label: string;
@@ -100,7 +100,7 @@ function isUnassignedShortcut(combo: ShortcutCombo): boolean {
   return combo.trim().toLowerCase() === UNASSIGNED_SHORTCUT;
 }
 
-export function keyToShortcutToken(key: string): string {
+function keyToShortcutToken(key: string): string {
   const lowered = key.toLowerCase();
 
   if (lowered === ',') return 'comma';
@@ -115,6 +115,28 @@ export function keyToShortcutToken(key: string): string {
   if (lowered === 'arrowright') return 'arrowright';
 
   return SHIFTED_KEY_BASE_MAP[lowered] ?? lowered;
+}
+
+type KeyPress = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>;
+
+/**
+ * The combo a key press makes, for a field that records one. Null while only
+ * modifiers are held, unless modifiers alone will do (a chord's prefix), and
+ * for Tab, which must keep moving the focus out of the field.
+ */
+export function comboFromKeyEvent(event: KeyPress, { modifiersAlone = false } = {}): ShortcutCombo | null {
+  const modifiers = [
+    (event.metaKey || event.ctrlKey) && 'mod',
+    event.shiftKey && 'shift',
+    event.altKey && 'alt',
+  ].filter((modifier) => modifier !== false);
+  const key = event.key.toLowerCase();
+  if (['shift', 'control', 'alt', 'meta'].includes(key)) {
+    return modifiersAlone && modifiers.length > 0 ? normalizeCombo(modifiers.join('+')) : null;
+  }
+  const token = keyToShortcutToken(event.key);
+  if (!token || (key === 'tab' && !modifiers.some((modifier) => modifier !== 'shift'))) return null;
+  return normalizeCombo([...modifiers, token].join('+'));
 }
 
 const SHORTCUT_ACTIONS: ReadonlyArray<ShortcutAction> = [
@@ -254,6 +276,7 @@ const SHORTCUT_ACTIONS: ReadonlyArray<ShortcutAction> = [
     defaultCombo: 'mod+shift+t',
     label: 'Cycle thinking',
     description: 'Cycle thinking while in chat',
+    customizable: true,
   },
   {
     id: 'cycle_favorite_model_forward',

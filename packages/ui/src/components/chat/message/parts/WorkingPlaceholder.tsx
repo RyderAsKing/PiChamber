@@ -7,9 +7,7 @@ interface WorkingPlaceholderProps {
   isWorking: boolean;
   statusText: string | null;
   isGenericStatus?: boolean;
-  isWaitingForPermission?: boolean;
   retryInfo?: { attempt?: number; next?: number } | null;
-  agentName?: string;
   modelName?: string | null;
   providerId?: string | null;
   /** Authoritative turn start (unix ms); null keeps the elapsed readout hidden until it arrives. */
@@ -61,7 +59,6 @@ export function WorkingPlaceholder({
   isWorking,
   statusText,
   isGenericStatus,
-  isWaitingForPermission,
   retryInfo,
   modelName,
   providerId,
@@ -70,7 +67,7 @@ export function WorkingPlaceholder({
   const { src: providerLogoSrc, onError: handleProviderLogoError, hasLogo: hasProviderLogo } = useProviderLogo(providerId ?? null);
   const { currentTheme } = useThemeSystem();
   const isDarkTheme = currentTheme?.metadata.variant === 'dark';
-  const displayedStatusRef = React.useRef<{ text: string; permission: boolean } | null>(null);
+  const displayedStatusRef = React.useRef<string | null>(null);
 
   // Countdown state for retry mode
   const [retryCountdown, setRetryCountdown] = React.useState<number | null>(null);
@@ -116,51 +113,32 @@ export function WorkingPlaceholder({
         aria-label={`${retryText}...`}
         data-agent-thinking-row="true"
       >
-        <AgentThinkingLoader text={retryText} variant="inline" showElapsed={false} className="min-w-0" />
+        <AgentThinkingLoader text={retryText} showElapsed={false} className="min-w-0" />
       </div>
     );
   }
-
-  const incomingText = isWaitingForPermission ? 'waiting for permission' : statusText;
-  const incomingPermission = Boolean(isWaitingForPermission);
-  const incomingGeneric = Boolean(isGenericStatus) && !incomingPermission;
 
   // Render real phase changes in the same pass as their props. The previous
   // effect-backed mirror left one stale or empty frame between tool calls and
   // caused an extra render for every phase change. Generic filler keeps the
   // latest useful status after a real phase, while the first generic frame
   // starts with the stable default instead of exposing a random filler phrase.
-  if (displayedStatusRef.current === null) {
-    displayedStatusRef.current = {
-      text: incomingGeneric ? DEFAULT_WORKING_STATUS : (incomingText ?? DEFAULT_WORKING_STATUS),
-      permission: incomingPermission,
-    };
-  } else if (incomingText && (!incomingGeneric || incomingPermission)) {
-    displayedStatusRef.current = { text: incomingText, permission: incomingPermission };
-  } else if (incomingGeneric && displayedStatusRef.current.permission) {
-    // Permission is a blocking state, not a useful phase to retain after the
-    // reply arrives. Return to the default until Pi reports the next phase.
-    displayedStatusRef.current = { text: DEFAULT_WORKING_STATUS, permission: false };
-  }
-
+  if (statusText && !isGenericStatus) displayedStatusRef.current = statusText;
+  displayedStatusRef.current ??= DEFAULT_WORKING_STATUS;
   const displayedStatus = displayedStatusRef.current;
-  if (!displayedStatus) {
-    return null;
-  }
 
   const trimmedModelName = typeof modelName === 'string' ? modelName.trim() : '';
   const label = trimmedModelName.length > 0
-    ? `${trimmedModelName} is ${displayedStatus.text}`
-    : displayedStatus.text.charAt(0).toUpperCase() + displayedStatus.text.slice(1);
+    ? `${trimmedModelName} is ${displayedStatus}`
+    : displayedStatus.charAt(0).toUpperCase() + displayedStatus.slice(1);
 
   return (
     <div
       className="flex h-full min-w-0 items-center text-muted-foreground"
       role="status"
-      aria-live={displayedStatus.permission ? 'assertive' : 'polite'}
+      aria-live="polite"
       aria-label={label}
       data-agent-thinking-row="true"
-      data-waiting={displayedStatus.permission ? 'true' : undefined}
     >
       <span className="typography-markdown inline-flex min-w-0 items-center gap-1.5 leading-5">
         {hasProviderLogo && providerLogoSrc ? (
@@ -177,8 +155,6 @@ export function WorkingPlaceholder({
         ) : null}
         <AgentThinkingLoader
           text={label}
-          variant="inline"
-          animationType="spinner"
           animateText
           startedAt={startedAt}
           className="min-w-0"

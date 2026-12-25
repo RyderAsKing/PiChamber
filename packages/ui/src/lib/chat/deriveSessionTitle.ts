@@ -27,5 +27,6 @@ export function deriveSessionTitle(promptText: string, maxLength = 50): string {
     return singleSpaced;
   }
 
-  return `${singleSpaced.slice(0, maxLength).trimEnd()}…`;
+  // Never half of an emoji.
+  return `${singleSpaced.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…`;
 }

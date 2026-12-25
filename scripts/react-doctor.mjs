@@ -1,92 +1,13 @@
 #!/usr/bin/env node
-
+// Runs React Doctor and picks a batch of files worth fixing in one pull request.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, extname, join } from "node:path";
+import { parseArgs } from "node:util";
 
-const PROJECT_NAME = "pichamber-monorepo";
 const RUNS_DIR = join(process.cwd(), ".tmp", "react-doctor", "runs");
 
-const PRIORITY_RULES = new Map([
-  ["effect-needs-cleanup", 100],
-  ["no-mutable-in-deps", 95],
-  ["click-events-have-key-events", 90],
-  ["no-static-element-interactions", 88],
-  ["no-direct-state-mutation", 86],
-  ["no-secrets-in-client-code", 85],
-  ["no-danger", 84],
-  ["no-prevent-default", 82],
-  ["async-await-in-loop", 80],
-  ["server-sequential-independent-await", 80],
-  ["async-parallel", 78],
-  ["async-defer-await", 76],
-  ["js-set-map-lookups", 75],
-  ["js-index-maps", 74],
-  ["js-cache-property-access", 72],
-  ["advanced-event-handler-refs", 70],
-  ["client-passive-event-listeners", 70],
-  ["js-combine-iterations", 68],
-  ["js-flatmap-filter", 66],
-  ["js-batch-dom-css", 66],
-  ["js-cache-storage", 64],
-  ["js-hoist-intl", 64],
-  ["js-hoist-regexp", 64],
-  ["js-length-check-first", 64],
-  ["js-min-max-loop", 64],
-  ["js-tosorted-immutable", 62],
-  ["no-fetch-in-effect", 62],
-  ["rerender-state-only-in-handlers", 62],
-  ["rerender-functional-setstate", 60],
-  ["rerender-lazy-state-init", 60],
-  ["rerender-memo-before-early-return", 60],
-  ["rerender-memo-with-default-value", 60],
-  ["rendering-hydration-mismatch-time", 58],
-  ["rendering-hydration-no-flicker", 58],
-  ["rendering-usetransition-loading", 58],
-  ["rendering-conditional-render", 56],
-  ["rendering-svg-precision", 56],
-  ["no-unknown-property", 55],
-  ["no-autofocus", 54],
-  ["no-array-index-as-key", 52],
-  ["no-react19-deprecated-apis", 52],
-  ["client-localstorage-no-version", 50],
-  ["no-dynamic-import-path", 50],
-  ["no-flush-sync", 50],
-  ["no-long-transition-duration", 48],
-  ["no-tiny-text", 48],
-  ["prefer-dynamic-import", 48],
-  ["use-lazy-motion", 48],
-  ["duplicates", 45],
-  ["no-barrel-import", 45],
-  ["no-derived-useState", 44],
-  ["no-derived-state-effect", 42],
-  ["no-effect-chain", 42],
-  ["no-effect-event-handler", 42],
-  ["no-mirror-prop-effect", 42],
-  ["no-prop-callback-in-effect", 42],
-  ["prefer-use-effect-event", 42],
-  ["no-cascading-set-state", 40],
-  ["no-usememo-simple-expression", 40],
-  ["design-no-redundant-size-axes", 35],
-  ["design-no-redundant-padding-axes", 35],
-  ["design-no-em-dash-in-jsx-text", 34],
-  ["design-no-space-on-flex-children", 34],
-  ["design-no-three-period-ellipsis", 34],
-  ["no-inline-prop-on-memo-component", 32],
-  ["no-many-boolean-props", 30],
-  ["no-polymorphic-children", 30],
-  ["no-render-in-render", 28],
-  ["prefer-useReducer", 26],
-  ["no-generic-handler-names", 24],
-  ["no-giant-component", 15],
-  ["exports", 10],
-  ["types", 10],
-  ["files", 5],
-]);
-
-function usage(exitCode = 0) {
-  const out = exitCode === 0 ? console.log : console.error;
-  out(`Usage:
+const USAGE = `Usage:
   bun run doctor -- next-batch [--min-issues 75] [--max-issues 120] [--max-files 4]
   bun run doctor -- check-batch --run <run-id>
   bun run doctor -- file <path>
@@ -95,396 +16,293 @@ function usage(exitCode = 0) {
 Examples:
   bun run doctor -- next-batch --min-issues 75 --max-issues 120
   bun run doctor -- file packages/ui/src/components/chat/ChatInput.tsx
-  bun run doctor -- check-batch --run 2026-05-14T12-31-44`);
-  process.exit(exitCode);
-}
+  bun run doctor -- check-batch --run 2026-05-14T12-31-44Z`;
 
-function parseArgs(argv) {
-  const args = { _: [] };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (!arg.startsWith("--")) {
-      args._.push(arg);
-      continue;
-    }
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (!next || next.startsWith("--")) {
-      args[key] = true;
-      continue;
-    }
-    args[key] = next;
-    i += 1;
+// How much a fix is worth, by rule. A rule not listed here is worth 50.
+const RULES_BY_PRIORITY = {
+  100: ["effect-needs-cleanup"],
+  95: ["no-mutable-in-deps"],
+  90: ["click-events-have-key-events"],
+  88: ["no-static-element-interactions"],
+  86: ["no-direct-state-mutation"],
+  85: ["no-secrets-in-client-code"],
+  84: ["no-danger"],
+  82: ["no-prevent-default"],
+  80: ["async-await-in-loop", "server-sequential-independent-await"],
+  78: ["async-parallel"],
+  76: ["async-defer-await"],
+  75: ["js-set-map-lookups"],
+  74: ["js-index-maps"],
+  72: ["js-cache-property-access"],
+  70: ["advanced-event-handler-refs", "client-passive-event-listeners"],
+  68: ["js-combine-iterations"],
+  66: ["js-flatmap-filter", "js-batch-dom-css"],
+  64: ["js-cache-storage", "js-hoist-intl", "js-hoist-regexp", "js-length-check-first", "js-min-max-loop"],
+  62: ["js-tosorted-immutable", "no-fetch-in-effect", "rerender-state-only-in-handlers"],
+  60: [
+    "rerender-functional-setstate", "rerender-lazy-state-init", "rerender-memo-before-early-return",
+    "rerender-memo-with-default-value",
+  ],
+  58: ["rendering-hydration-mismatch-time", "rendering-hydration-no-flicker", "rendering-usetransition-loading"],
+  56: ["rendering-conditional-render", "rendering-svg-precision"],
+  55: ["no-unknown-property"],
+  54: ["no-autofocus"],
+  52: ["no-array-index-as-key", "no-react19-deprecated-apis"],
+  48: ["no-long-transition-duration", "no-tiny-text", "prefer-dynamic-import", "use-lazy-motion"],
+  45: ["duplicates", "no-barrel-import"],
+  44: ["no-derived-useState"],
+  42: [
+    "no-derived-state-effect", "no-effect-chain", "no-effect-event-handler", "no-mirror-prop-effect",
+    "no-prop-callback-in-effect", "prefer-use-effect-event",
+  ],
+  40: ["no-cascading-set-state", "no-usememo-simple-expression"],
+  35: ["design-no-redundant-size-axes", "design-no-redundant-padding-axes"],
+  34: ["design-no-em-dash-in-jsx-text", "design-no-space-on-flex-children", "design-no-three-period-ellipsis"],
+  32: ["no-inline-prop-on-memo-component"],
+  30: ["no-many-boolean-props", "no-polymorphic-children"],
+  28: ["no-render-in-render"],
+  26: ["prefer-useReducer"],
+  24: ["no-generic-handler-names"],
+  15: ["no-giant-component"],
+  10: ["exports", "types"],
+  5: ["files"],
+};
+const PRIORITY_BY_RULE = new Map(
+  Object.entries(RULES_BY_PRIORITY).flatMap(([priority, rules]) => rules.map((rule) => [rule, Number(priority)])),
+);
+const priorityOf = ({ rule }) => PRIORITY_BY_RULE.get(rule) ?? 50;
+
+const sum = (numbers) => numbers.reduce((total, number) => total + number, 0);
+
+const runReactDoctor = () => JSON.parse(execFileSync(
+  "npx",
+  ["react-doctor@latest", "--project", "pichamber-monorepo", "--json", "--offline", "--fail-on", "none"],
+  { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
+));
+
+const diagnosticsOf = (report) => (
+  report.diagnostics ?? report.projects?.flatMap((project) => project.diagnostics ?? []) ?? []
+);
+
+const groupByFile = (diagnostics) => Map.groupBy(diagnostics, ({ filePath }) => filePath);
+
+/** [label, count] pairs, most frequent first. */
+const countBy = (diagnostics, label) => [...Map.groupBy(diagnostics, label)]
+  .map(([key, matches]) => [key, matches.length])
+  .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+const ruleLabel = ({ category, rule }) => `${category} / ${rule}`;
+const countRules = (diagnostics) => countBy(diagnostics, ruleLabel);
+const categoryLine = (diagnostics) => countBy(diagnostics, ({ category }) => category)
+  .map(([category, count]) => `${category} ${count}`).join(", ");
+
+/** What fixing a file is worth: high for valuable rules, low when style noise makes up most of it. */
+const fileScore = (diagnostics) => {
+  const priorities = diagnostics.map(priorityOf);
+  const valuable = priorities.filter((priority) => priority >= 66).length;
+  const noisy = priorities.filter((priority) => priority <= 35).length;
+  const noisePenalty = noisy > priorities.length / 2 ? priorities.length * 35 : noisy * 8;
+  return sum(priorities) + valuable * 25 - noisePenalty;
+};
+
+/** [path, diagnostics] pairs, the file most worth fixing first. */
+const rankFiles = (diagnostics) => [...groupByFile(diagnostics)].sort((a, b) => (
+  fileScore(b[1]) - fileScore(a[1]) || b[1].length - a[1].length || a[0].localeCompare(b[0])
+));
+
+const selectBatch = (files, { minIssues, maxIssues, maxFiles }) => {
+  const batch = (selected, reason, flags = {}) => ({ selected, oversized: false, belowTarget: false, reason, ...flags });
+  if (files.length === 0) return batch([], "No diagnostics found.");
+
+  const fitting = files.find(([, diagnostics]) => diagnostics.length >= minIssues && diagnostics.length <= maxIssues);
+  if (fitting) return batch([fitting], "A prioritized file already fits the target window.");
+  const oversized = files.find(([, diagnostics]) => diagnostics.length > maxIssues);
+  if (oversized) {
+    return batch([oversized], "A prioritized file exceeds the target window and was selected as a single complete-file batch.", { oversized: true });
   }
-  return args;
-}
 
-function asPositiveInt(value, fallback, name) {
-  if (value === undefined) return fallback;
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    throw new Error(`Invalid --${name}: expected a positive integer.`);
+  const selected = [];
+  let total = 0;
+  for (const file of files) {
+    if (selected.length === maxFiles || total >= minIssues) break;
+    if (total + file[1].length > maxIssues) continue;
+    selected.push(file);
+    total += file[1].length;
   }
-  return parsed;
-}
+  return total >= minIssues
+    ? batch(selected, "Added complete files until the batch reached the target window.")
+    : batch(selected, "No combination reached the minimum without exceeding the maximum; selected the best smaller complete-file batch.", { belowTarget: true });
+};
 
-function runReactDoctor() {
-  const output = execFileSync(
-    "npx",
-    [
-      "react-doctor@latest",
-      "--project",
-      PROJECT_NAME,
-      "--json",
-      "--offline",
-      "--fail-on",
-      "none",
-    ],
-    { cwd: process.cwd(), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  return JSON.parse(output);
-}
-
-function allDiagnostics(report) {
-  return report.diagnostics ?? report.projects?.flatMap((project) => project.diagnostics ?? []) ?? [];
-}
-
-function groupByFile(diagnostics) {
-  const byFile = new Map();
-  for (const diagnostic of diagnostics) {
-    const list = byFile.get(diagnostic.filePath) ?? [];
-    list.push(diagnostic);
-    byFile.set(diagnostic.filePath, list);
-  }
-  return byFile;
-}
-
-function rulePriority(rule) {
-  return PRIORITY_RULES.get(rule) ?? 50;
-}
-
-function filePriority(diagnostics) {
-  const usefulScore = diagnostics.reduce((sum, diagnostic) => sum + rulePriority(diagnostic.rule), 0);
-  const noisyCount = diagnostics.filter((diagnostic) => rulePriority(diagnostic.rule) <= 35).length;
-  const highSignalCount = diagnostics.filter((diagnostic) => rulePriority(diagnostic.rule) >= 66).length;
-  const noisyRatio = diagnostics.length === 0 ? 0 : noisyCount / diagnostics.length;
-  const noisyPenalty = noisyRatio > 0.5 ? diagnostics.length * 35 : noisyCount * 8;
-  return usefulScore + highSignalCount * 25 - noisyPenalty;
-}
-
-function sortedFileEntries(diagnostics) {
-  return [...groupByFile(diagnostics).entries()].sort((a, b) => {
-    const scoreDiff = filePriority(b[1]) - filePriority(a[1]);
-    if (scoreDiff !== 0) return scoreDiff;
-    const countDiff = b[1].length - a[1].length;
-    if (countDiff !== 0) return countDiff;
-    return a[0].localeCompare(b[0]);
-  });
-}
-
-function summarizeRules(diagnostics) {
-  const counts = new Map();
-  for (const diagnostic of diagnostics) {
-    const key = `${diagnostic.category} / ${diagnostic.rule}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-}
-
-function summarizeCategories(diagnostics) {
-  const counts = new Map();
-  for (const diagnostic of diagnostics) {
-    counts.set(diagnostic.category, (counts.get(diagnostic.category) ?? 0) + 1);
-  }
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-}
-
-function createRunId() {
-  return new Date().toISOString().replace(/:/g, "-").replace(/\.\d{3}Z$/, "Z");
-}
-
-function titleCase(value) {
-  return value
-    .replace(/[-_]+/g, " ")
-    .replace(/\b\w/g, (char) => char.toUpperCase())
-    .trim();
-}
-
-function fileNameWithoutExtension(filePath) {
-  const fileName = filePath.split("/").at(-1) ?? filePath;
-  return fileName.replace(/\.[^.]+$/, "");
-}
-
-function slugify(value) {
-  return value
+/** Names for the batch's branch and pull request, from its files. */
+const nameBatch = (runId, filePaths) => {
+  const stems = filePaths.map((filePath) => basename(filePath, extname(filePath)));
+  const timestamp = runId.replace(/[-Z]/g, "").replace("T", "-");
+  const slug = stems.slice(0, 3).join("-")
     .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
-}
-
-function createBatchMetadata(runId, selectedFiles) {
-  const [datePart, timePart = ""] = runId.replace(/Z$/, "").split("T");
-  const timestamp = `${datePart.replace(/-/g, "")}-${timePart.replace(/-/g, "")}`;
-  const stems = selectedFiles.map((file) => fileNameWithoutExtension(file.filePath));
-  const readableArea = stems.length === 1 ? stems[0] : `${stems.slice(0, 2).join(" and ")}${stems.length > 2 ? ` plus ${stems.length - 2}` : ""}`;
-  const areaSlug = slugify(stems.slice(0, 3).join("-")) || "batch";
-  const batchName = `rd-${timestamp}-${areaSlug}`;
-
+  const batchName = `rd-${timestamp}-${slug || "batch"}`;
+  const area = stems.slice(0, 2).join(" and ") + (stems.length > 2 ? ` plus ${stems.length - 2}` : "");
+  const title = area.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()).trim();
   return {
     batchName,
     branchName: `react-doctor/${batchName}`,
-    prTitle: `Reduce React Doctor diagnostics in ${titleCase(readableArea)}`,
+    prTitle: `Reduce React Doctor diagnostics in ${title}`,
   };
-}
+};
 
-function selectBatch(entries, minIssues, maxIssues, maxFiles) {
-  if (entries.length === 0) return { selected: [], oversized: false, belowTarget: false, reason: "No diagnostics found." };
+const describe = (diagnostic) => (
+  `line ${diagnostic.line ?? "?"}:${diagnostic.column ?? "?"}  ${diagnostic.severity}  ${ruleLabel(diagnostic)}`
+);
 
-  const firstFitting = entries.find(([, diagnostics]) => diagnostics.length >= minIssues && diagnostics.length <= maxIssues);
-  if (firstFitting) {
-    return {
-      selected: [firstFitting],
-      oversized: false,
-      belowTarget: false,
-      reason: "A prioritized file already fits the target window.",
-    };
-  }
-
-  const oversized = entries.find(([, diagnostics]) => diagnostics.length > maxIssues);
-  if (oversized) {
-    return {
-      selected: [oversized],
-      oversized: true,
-      belowTarget: false,
-      reason: "A prioritized file exceeds the target window and was selected as a single complete-file batch.",
-    };
-  }
-
-  const selected = [];
-  let total = 0;
-  for (const entry of entries) {
-    if (selected.length >= maxFiles) break;
-    const count = entry[1].length;
-    if (total + count > maxIssues) {
-      if (total >= minIssues) break;
-      continue;
-    }
-    selected.push(entry);
-    total += count;
-    if (total >= minIssues) break;
-  }
-
-  if (selected.length > 0) {
-    return {
-      selected,
-      oversized: false,
-      belowTarget: total < minIssues,
-      reason: total >= minIssues
-        ? "Added complete files until the batch reached the target window."
-        : "No combination reached the minimum without exceeding the maximum; selected the best smaller complete-file batch.",
-    };
-  }
-
-  return {
-    selected: [entries[0]],
-    oversized: false,
-    belowTarget: entries[0][1].length < minIssues,
-    reason: "Selected the best available complete file below the target window.",
-  };
-}
-
-function writeRun(runId, payload) {
-  const dir = join(RUNS_DIR, runId);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "baseline.json"), `${JSON.stringify(payload.report, null, 2)}\n`);
-  writeFileSync(join(dir, "batch.json"), `${JSON.stringify(payload.batch, null, 2)}\n`);
-  return dir;
-}
-
-function readRun(runId) {
-  const dir = join(RUNS_DIR, runId);
-  const baselinePath = join(dir, "baseline.json");
-  const batchPath = join(dir, "batch.json");
-  if (!existsSync(baselinePath) || !existsSync(batchPath)) {
-    throw new Error(`Unknown run: ${runId}`);
-  }
-  return {
-    baseline: JSON.parse(readFileSync(baselinePath, "utf8")),
-    batch: JSON.parse(readFileSync(batchPath, "utf8")),
-  };
-}
-
-function printReportHeader(report) {
+const printReportSummary = (report) => {
   const summary = report.summary ?? {};
   console.log(`Repository score: ${summary.score ?? "unknown"} / 100 ${summary.scoreLabel ?? ""}`.trim());
-  console.log(`Total diagnostics: ${summary.totalDiagnosticCount ?? allDiagnostics(report).length} issues across ${summary.affectedFileCount ?? "unknown"} files`);
+  console.log(`Total diagnostics: ${summary.totalDiagnosticCount ?? diagnosticsOf(report).length} issues across ${summary.affectedFileCount ?? "unknown"} files`);
   console.log(`Severity: ${summary.errorCount ?? 0} errors, ${summary.warningCount ?? 0} warnings`);
-}
+};
 
-function printDiagnostics(diagnostics, limit = diagnostics.length) {
-  for (const diagnostic of diagnostics.slice(0, limit)) {
-    console.log(`line ${diagnostic.line ?? "?"}:${diagnostic.column ?? "?"}  ${diagnostic.severity}  ${diagnostic.category} / ${diagnostic.rule}`);
-    console.log(`  ${diagnostic.message}`);
-    if (diagnostic.help && diagnostic.help !== diagnostic.message) console.log(`  Help: ${diagnostic.help}`);
-  }
-}
+const printBatchNames = ({ runId, batchName, branchName, prTitle }) => {
+  console.log(`Run ID: ${runId}\nBatch name: ${batchName}\nBranch name: ${branchName}\nPR title: ${prTitle}`);
+};
 
-function commandNextBatch(args) {
-  const minIssues = asPositiveInt(args["min-issues"], 75, "min-issues");
-  const maxIssues = asPositiveInt(args["max-issues"], 120, "max-issues");
-  const maxFiles = asPositiveInt(args["max-files"], 4, "max-files");
+const nextBatch = ({ minIssues, maxIssues, maxFiles }) => {
   if (minIssues > maxIssues) throw new Error("--min-issues cannot be greater than --max-issues.");
-
   const report = runReactDoctor();
-  const diagnostics = allDiagnostics(report);
-  const entries = sortedFileEntries(diagnostics);
-  const selection = selectBatch(entries, minIssues, maxIssues, maxFiles);
-  const runId = createRunId();
-  const selectedFiles = selection.selected.map(([filePath, fileDiagnostics]) => ({
-    filePath,
-    diagnosticCount: fileDiagnostics.length,
-    rules: summarizeRules(fileDiagnostics),
+  const { selected, ...selection } = selectBatch(rankFiles(diagnosticsOf(report)), { minIssues, maxIssues, maxFiles });
+  const runId = new Date().toISOString().replace(/:/g, "-").replace(/\.\d+Z$/, "Z");
+  const selectedFiles = selected.map(([filePath, diagnostics]) => ({
+    filePath, diagnosticCount: diagnostics.length, rules: countRules(diagnostics),
   }));
-  const metadata = createBatchMetadata(runId, selectedFiles);
-  const batch = { runId, ...metadata, minIssues, maxIssues, maxFiles, selectedFiles, oversized: selection.oversized, belowTarget: selection.belowTarget, reason: selection.reason };
-  const runDir = writeRun(runId, { report, batch });
+  const batch = {
+    runId,
+    ...nameBatch(runId, selectedFiles.map(({ filePath }) => filePath)),
+    minIssues, maxIssues, maxFiles, selectedFiles, ...selection,
+  };
 
-  console.log("React Doctor Next Batch");
-  console.log("");
-  console.log(`Run ID: ${runId}`);
-  console.log(`Batch name: ${batch.batchName}`);
-  console.log(`Branch name: ${batch.branchName}`);
-  console.log(`PR title: ${batch.prTitle}`);
-  console.log(`Baseline: ${join(runDir, "baseline.json")}`);
-  console.log(`Batch metadata: ${join(runDir, "batch.json")}`);
-  console.log("");
-  printReportHeader(report);
-  console.log("");
-  console.log(`Batch window: ${minIssues}-${maxIssues} diagnostics`);
-  console.log(`Selection mode: complete files only`);
-  console.log(`Batch total: ${selectedFiles.reduce((sum, file) => sum + file.diagnosticCount, 0)} diagnostics`);
-  console.log(`Oversized: ${selection.oversized ? "yes" : "no"}`);
-  console.log(`Below target: ${selection.belowTarget ? "yes" : "no"}`);
-  console.log(`Selection reason: ${selection.reason}`);
-  console.log("");
-  console.log("Selected files:");
-  selection.selected.forEach(([filePath, fileDiagnostics], index) => {
+  const runDir = join(RUNS_DIR, runId);
+  const baselinePath = join(runDir, "baseline.json");
+  const batchPath = join(runDir, "batch.json");
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(baselinePath, `${JSON.stringify(report, null, 2)}\n`);
+  writeFileSync(batchPath, `${JSON.stringify(batch, null, 2)}\n`);
+
+  console.log("React Doctor Next Batch\n");
+  printBatchNames(batch);
+  console.log(`Baseline: ${baselinePath}\nBatch metadata: ${batchPath}\n`);
+  printReportSummary(report);
+  console.log(`
+Batch window: ${minIssues}-${maxIssues} diagnostics
+Selection mode: complete files only
+Batch total: ${sum(selectedFiles.map((file) => file.diagnosticCount))} diagnostics
+Oversized: ${batch.oversized ? "yes" : "no"}
+Below target: ${batch.belowTarget ? "yes" : "no"}
+Selection reason: ${batch.reason}
+
+Selected files:`);
+  selected.forEach(([filePath, diagnostics], index) => {
     console.log(`${index + 1}. ${filePath}`);
-    console.log(`   Diagnostics: ${fileDiagnostics.length}`);
-    console.log("   Categories: " + summarizeCategories(fileDiagnostics).map(([category, count]) => `${category} ${count}`).join(", "));
+    console.log(`   Diagnostics: ${diagnostics.length}`);
+    console.log(`   Categories: ${categoryLine(diagnostics)}`);
     console.log("   Rules:");
-    for (const [rule, count] of summarizeRules(fileDiagnostics).slice(0, 10)) {
-      console.log(`   ${String(count).padStart(3)}  ${rule}`);
-    }
+    for (const [rule, count] of countRules(diagnostics).slice(0, 10)) console.log(`   ${String(count).padStart(3)}  ${rule}`);
     console.log("   Diagnostics:");
-    for (const diagnostic of fileDiagnostics) {
-      console.log(`   line ${diagnostic.line ?? "?"}:${diagnostic.column ?? "?"}  ${diagnostic.severity}  ${diagnostic.category} / ${diagnostic.rule}`);
-      console.log(`     ${diagnostic.message}`);
-    }
+    for (const diagnostic of diagnostics) console.log(`   ${describe(diagnostic)}\n     ${diagnostic.message}`);
     console.log("");
   });
-}
+};
 
-function commandTop(args) {
-  const limit = asPositiveInt(args.limit, 10, "limit");
-  const report = runReactDoctor();
-  const entries = sortedFileEntries(allDiagnostics(report)).slice(0, limit);
-  console.log(`Top ${limit} files by prioritized React Doctor diagnostics`);
-  console.log("");
-  for (const [filePath, diagnostics] of entries) {
-    console.log(`${String(diagnostics.length).padStart(4)}  ${filePath}`);
-    console.log(`      ${summarizeCategories(diagnostics).map(([category, count]) => `${category} ${count}`).join(", ")}`);
+const checkBatch = (runId) => {
+  if (!runId) throw new Error("Missing --run <run-id>.");
+  const [baselinePath, batchPath] = ["baseline.json", "batch.json"].map((file) => join(RUNS_DIR, runId, file));
+  if (!existsSync(baselinePath) || !existsSync(batchPath)) throw new Error(`Unknown run: ${runId}`);
+  const batch = JSON.parse(readFileSync(batchPath, "utf8"));
+  const baselineDiagnostics = diagnosticsOf(JSON.parse(readFileSync(baselinePath, "utf8")));
+  const current = runReactDoctor();
+  const currentDiagnostics = diagnosticsOf(current);
+  const baselineByFile = groupByFile(baselineDiagnostics);
+  const currentByFile = groupByFile(currentDiagnostics);
+  const files = batch.selectedFiles.map(({ filePath }) => ({
+    filePath,
+    before: baselineByFile.get(filePath)?.length ?? 0,
+    after: currentByFile.get(filePath)?.length ?? 0,
+  }));
+
+  console.log("React Doctor Batch Check\n");
+  printBatchNames(batch);
+  console.log("\nSelected files:");
+  for (const { filePath, before, after } of files) {
+    console.log(`${filePath}\n  Before: ${before}\n  After:  ${after}\n  Delta:  ${after - before}`);
   }
-}
 
-function commandFile(args) {
-  const filePath = args._[1];
+  const before = sum(files.map((file) => file.before));
+  const after = sum(files.map((file) => file.after));
+  const outsideDelta = (currentDiagnostics.length - after) - (baselineDiagnostics.length - before);
+  console.log(`
+Batch result:
+Fixed diagnostics in selected files: ${Math.max(0, before - after)}
+Remaining diagnostics in selected files: ${after}
+Diagnostics outside selected files delta: ${outsideDelta}
+
+Current repository summary:`);
+  printReportSummary(current);
+};
+
+const showFile = (filePath) => {
   if (!filePath) throw new Error("Missing file path. Usage: bun run doctor -- file <path>");
-  const report = runReactDoctor();
-  const diagnostics = groupByFile(allDiagnostics(report)).get(filePath) ?? [];
-  console.log(filePath);
-  console.log(`${diagnostics.length} issues`);
-  console.log("");
+  const diagnostics = groupByFile(diagnosticsOf(runReactDoctor())).get(filePath) ?? [];
+  console.log(`${filePath}\n${diagnostics.length} issues\n`);
   if (diagnostics.length === 0) return;
   console.log("Rules:");
-  for (const [rule, count] of summarizeRules(diagnostics)) {
-    console.log(`${String(count).padStart(4)}  ${rule}`);
+  for (const [rule, count] of countRules(diagnostics)) console.log(`${String(count).padStart(4)}  ${rule}`);
+  console.log("\nIssues:");
+  for (const diagnostic of diagnostics) {
+    console.log(`${describe(diagnostic)}\n  ${diagnostic.message}`);
+    if (diagnostic.help && diagnostic.help !== diagnostic.message) console.log(`  Help: ${diagnostic.help}`);
   }
-  console.log("");
-  console.log("Issues:");
-  printDiagnostics(diagnostics);
-}
+};
 
-function commandCheckBatch(args) {
-  const runId = args.run;
-  if (!runId || runId === true) throw new Error("Missing --run <run-id>.");
-  const { baseline, batch } = readRun(runId);
-  const current = runReactDoctor();
-  const beforeByFile = groupByFile(allDiagnostics(baseline));
-  const afterByFile = groupByFile(allDiagnostics(current));
-  const selected = batch.selectedFiles ?? [];
-  let beforeTotal = 0;
-  let afterTotal = 0;
-
-  console.log("React Doctor Batch Check");
-  console.log("");
-  console.log(`Run ID: ${runId}`);
-  if (batch.batchName) console.log(`Batch name: ${batch.batchName}`);
-  if (batch.branchName) console.log(`Branch name: ${batch.branchName}`);
-  if (batch.prTitle) console.log(`PR title: ${batch.prTitle}`);
-  console.log("");
-  console.log("Selected files:");
-  for (const file of selected) {
-    const before = beforeByFile.get(file.filePath)?.length ?? 0;
-    const after = afterByFile.get(file.filePath)?.length ?? 0;
-    beforeTotal += before;
-    afterTotal += after;
-    console.log(file.filePath);
-    console.log(`  Before: ${before}`);
-    console.log(`  After:  ${after}`);
-    console.log(`  Delta:  ${after - before}`);
+const showTop = (limit) => {
+  console.log(`Top ${limit} files by prioritized React Doctor diagnostics\n`);
+  for (const [filePath, diagnostics] of rankFiles(diagnosticsOf(runReactDoctor())).slice(0, limit)) {
+    console.log(`${String(diagnostics.length).padStart(4)}  ${filePath}\n      ${categoryLine(diagnostics)}`);
   }
+};
 
-  const selectedPaths = new Set(selected.map((file) => file.filePath));
-  const beforeOutside = allDiagnostics(baseline).filter((diagnostic) => !selectedPaths.has(diagnostic.filePath)).length;
-  const afterOutside = allDiagnostics(current).filter((diagnostic) => !selectedPaths.has(diagnostic.filePath)).length;
+try {
+  const { positionals: [command, filePath], values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      "min-issues": { type: "string", default: "75" },
+      "max-issues": { type: "string", default: "120" },
+      "max-files": { type: "string", default: "4" },
+      limit: { type: "string", default: "10" },
+      run: { type: "string" },
+      help: { type: "boolean" },
+    },
+  });
+  const positiveInt = (name) => {
+    const value = Number(values[name]);
+    if (!Number.isInteger(value) || value <= 0) throw new Error(`Invalid --${name}: expected a positive integer.`);
+    return value;
+  };
 
-  console.log("");
-  console.log("Batch result:");
-  console.log(`Fixed diagnostics in selected files: ${Math.max(0, beforeTotal - afterTotal)}`);
-  console.log(`Remaining diagnostics in selected files: ${afterTotal}`);
-  console.log(`Diagnostics outside selected files delta: ${afterOutside - beforeOutside}`);
-  console.log("");
-  console.log("Current repository summary:");
-  printReportHeader(current);
-}
-
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const command = args._[0];
-  if (!command || command === "help" || args.help) usage(0);
-
-  switch (command) {
-    case "next-batch":
-      commandNextBatch(args);
-      break;
-    case "top":
-      commandTop(args);
-      break;
-    case "file":
-      commandFile(args);
-      break;
-    case "check-batch":
-      commandCheckBatch(args);
-      break;
-    default:
-      throw new Error(`Unknown command: ${command}`);
+  if (!command || command === "help" || values.help) {
+    console.log(USAGE);
+  } else if (command === "next-batch") {
+    nextBatch({ minIssues: positiveInt("min-issues"), maxIssues: positiveInt("max-issues"), maxFiles: positiveInt("max-files") });
+  } else if (command === "check-batch") {
+    checkBatch(values.run);
+  } else if (command === "file") {
+    showFile(filePath);
+  } else if (command === "top") {
+    showTop(positiveInt("limit"));
+  } else {
+    throw new Error(`Unknown command: ${command}`);
   }
-}
-
-main().catch((error) => {
+} catch (error) {
   console.error(error.message);
   process.exit(1);
-});
+}

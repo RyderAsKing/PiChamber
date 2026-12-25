@@ -1,5 +1,5 @@
 import type { GitDiffSource } from '@/lib/api/types';
-import { isStagedOnlyStatusFile, isStagedStatusFile, isWorkingStatusFile, type GitStatusFile } from '../git/gitStatusPredicates';
+import { isConflictedStatusFile, isStagedOnlyStatusFile, isStagedStatusFile, isWorkingStatusFile, type GitStatusFile } from '../git/gitStatusPredicates';
 import type { DiffScope } from './diffTypes';
 
 export interface FileDiffSelection {
@@ -35,6 +35,7 @@ export function getFileDiffSelection(
  */
 export function getFileStageLabel(scope: DiffScope, file: GitStatusFile): string | null {
   if (scope !== 'all') return null;
+  if (isConflictedStatusFile(file)) return 'Conflict';
   if (isStagedOnlyStatusFile(file)) return 'Staged';
   if (isPartlyStaged(scope, file)) return 'Partly staged';
   return 'Not staged';

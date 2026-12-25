@@ -4,13 +4,13 @@ import { Icon } from '@/components/icon/Icon';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { ProjectSettingsSubsection } from '@/components/sections/projects/ProjectSettingsSubsection';
 import {
   SETTINGS_FIELDS_STACK_CLASS,
   SETTINGS_HELPER_CLASS,
   SETTINGS_ICON_BUTTON_CLASS,
   SETTINGS_SELECT_SIZE,
   SettingsChipGroup,
+  SettingsSection,
   SettingsStackedField,
 } from '@/components/sections/shared/SettingsSection';
 import { reportSettingsSaveState } from '@/lib/persistence';
@@ -169,33 +169,17 @@ export const ProjectSandboxSectionView: React.FC<ProjectSandboxSectionViewProps>
     if (commit) void save(next);
   };
 
-  if (loadFailed && !state) {
-    return (
-      <ProjectSettingsSubsection title="Sandbox" settingsItem="projects.sandbox">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className={SETTINGS_HELPER_CLASS}>The sandbox setting could not be loaded.</p>
-          <Button variant="outline" size="xs" onClick={onReload}>Try again</Button>
-        </div>
-      </ProjectSettingsSubsection>
-    );
-  }
-
-  if (!state && missing) {
-    return (
-      <ProjectSettingsSubsection title="Sandbox" settingsItem="projects.sandbox">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className={SETTINGS_HELPER_CLASS}>The sandbox setting is unavailable for this project.</p>
-          <Button variant="outline" size="xs" onClick={onReload}>Try again</Button>
-        </div>
-      </ProjectSettingsSubsection>
-    );
-  }
-
   if (!state) {
+    const problem = loadFailed ? 'The sandbox setting could not be loaded.'
+      : missing ? 'The sandbox setting is unavailable for this project.'
+        : null;
     return (
-      <ProjectSettingsSubsection title="Sandbox" settingsItem="projects.sandbox">
-        <p className={SETTINGS_HELPER_CLASS}>Loading…</p>
-      </ProjectSettingsSubsection>
+      <SettingsSection title="Sandbox" settingsItem="projects.sandbox">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className={SETTINGS_HELPER_CLASS}>{problem ?? 'Loading…'}</p>
+          {problem ? <Button variant="outline" size="xs" onClick={onReload}>Try again</Button> : null}
+        </div>
+      </SettingsSection>
     );
   }
 
@@ -207,7 +191,7 @@ export const ProjectSandboxSectionView: React.FC<ProjectSandboxSectionViewProps>
   const sharedHosts = sandboxed ? defaults?.allowHosts ?? [] : [];
 
   return (
-    <ProjectSettingsSubsection
+    <SettingsSection
       title="Sandbox"
       settingsItem="projects.sandbox"
       info="Runs every session in this project inside nono, so agents reach only this project's folders, its worktrees, the extra folders below and allowed hosts. Default follows Sandbox projects by default in Settings, Projects. Idle sessions switch right away; a session in the middle of a turn switches when the turn ends. Turning the sandbox off resets this project's trust, so Pi asks again before it loads the project's extensions. The setting stays on this server machine."
@@ -349,6 +333,6 @@ export const ProjectSandboxSectionView: React.FC<ProjectSandboxSectionViewProps>
           </>
         ) : null}
       </div>
-    </ProjectSettingsSubsection>
+    </SettingsSection>
   );
 };

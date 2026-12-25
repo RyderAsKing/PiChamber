@@ -3,6 +3,11 @@
 // Lookup only reads well-known files inside the project directory; it never
 // follows a path out of that directory.
 
+import fsPromises from 'node:fs/promises';
+import path from 'node:path';
+
+import { isPathInside } from '../path-inside.js';
+
 const ICON_MIME_BY_EXTENSION = new Map([
   ['.svg', 'image/svg+xml'],
   ['.ico', 'image/x-icon'],
@@ -91,7 +96,7 @@ export const findDeclaredIconHref = (source) => {
 };
 
 /** Maps a declared href to project-relative candidates, or [] for remote/inline icons. */
-const hrefCandidates = (href, declaringFile, path) => {
+const hrefCandidates = (href, declaringFile) => {
   const clean = href.split(/[?#]/, 1)[0].trim();
   if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith('//')) return [];
   if (clean.startsWith('/')) {
@@ -109,22 +114,17 @@ const sortPackageNames = (names) => {
   return [...names].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 };
 
-export const createProjectIconResolver = ({ fsPromises, path, now = () => Date.now() }) => {
+export const createProjectIconResolver = ({ now = () => Date.now() } = {}) => {
   const cache = new Map();
   const inFlight = new Map();
-
-  const isWithin = (candidate, root) => {
-    const relative = path.relative(root, candidate);
-    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
-  };
 
   /** Resolves a project-relative path to a real file inside `root`, or null. */
   const existingFile = async (root, relativePath, maxBytes) => {
     const absolute = path.resolve(root, ...relativePath.split('/'));
-    if (!isWithin(absolute, root)) return null;
+    if (!isPathInside(root, absolute)) return null;
     try {
       const real = await fsPromises.realpath(absolute);
-      if (!isWithin(real, root)) return null;
+      if (!isPathInside(root, real)) return null;
       const stats = await fsPromises.stat(real);
       if (!stats.isFile() || stats.size === 0 || stats.size > maxBytes) return null;
       return real;
@@ -157,7 +157,7 @@ export const createProjectIconResolver = ({ fsPromises, path, now = () => Date.n
     }
     const href = findDeclaredIconHref(source);
     if (!href) return null;
-    for (const candidate of hrefCandidates(href, declaringFile, path)) {
+    for (const candidate of hrefCandidates(href, declaringFile)) {
       const icon = await iconFile(root, candidate);
       if (icon) return icon;
     }

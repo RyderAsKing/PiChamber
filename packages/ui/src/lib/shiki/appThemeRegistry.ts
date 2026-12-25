@@ -3,6 +3,7 @@ import { registerCustomTheme } from '@pierre/diffs';
 import type { Theme } from '@/types/theme';
 import type { VSCodeTextMateTheme, VSCodeTokenColorRule } from './vscodeTextMateTheme';
 import { buildTextMateThemeFromAppTheme } from './textMateThemeFromAppTheme';
+import { RecentMap } from '@/lib/recentMap';
 
 export type ShikiThemeRegistrationResolvedLike = VSCodeTextMateTheme & {
   settings: VSCodeTokenColorRule[];
@@ -35,8 +36,7 @@ function withStableStringId<T extends object>(value: T, id: string): T {
   return value;
 }
 
-const MAX_RESOLVED_THEME_CACHE_ENTRIES = 40;
-const resolvedThemeCache = new Map<string, ShikiThemeRegistrationResolvedLike>();
+const resolvedThemes = new RecentMap<ShikiThemeRegistrationResolvedLike>(40);
 const registeredPierreThemeSignatures = new Map<string, string>();
 
 export const getThemeContentSignature = (theme: Theme): string => JSON.stringify(theme);
@@ -66,29 +66,9 @@ const toResolvedTheme = (raw: VSCodeTextMateTheme, id: string): ShikiThemeRegist
   );
 };
 
-const buildTextMateTheme = (theme: Theme): VSCodeTextMateTheme => {
-  return buildTextMateThemeFromAppTheme(theme);
-};
-
-export const getResolvedShikiTheme = (theme: Theme): ShikiThemeRegistrationResolvedLike => {
-  const signature = getThemeContentSignature(theme);
-  const cached = resolvedThemeCache.get(signature);
-  if (cached) {
-    resolvedThemeCache.delete(signature);
-    resolvedThemeCache.set(signature, cached);
-    return cached;
-  }
-
-  const raw = buildTextMateTheme(theme);
-  const resolved = toResolvedTheme(raw, theme.metadata.id);
-  resolvedThemeCache.set(signature, resolved);
-  while (resolvedThemeCache.size > MAX_RESOLVED_THEME_CACHE_ENTRIES) {
-    const oldest = resolvedThemeCache.keys().next().value;
-    if (oldest === undefined) break;
-    resolvedThemeCache.delete(oldest);
-  }
-  return resolved;
-};
+export const getResolvedShikiTheme = (theme: Theme): ShikiThemeRegistrationResolvedLike => (
+  resolvedThemes.getOrMake(getThemeContentSignature(theme), () => toResolvedTheme(buildTextMateThemeFromAppTheme(theme), theme.metadata.id))
+);
 
 export const ensurePierreThemeRegistered = (theme: Theme): void => {
   const id = theme.metadata.id;

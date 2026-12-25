@@ -1,566 +1,189 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { ENGINE_UNSUPPORTED_OPERATION } from './session-engines.js';
+import { createPendingInputIndex } from './pending-input.js';
 import { createSessionEngineRouter } from './session-engine-router.js';
+import { ENGINE_UNSUPPORTED_OPERATION, createSessionEngineRegistry } from './session-engines.js';
 
-const protocolVersion = 1;
+// session-daemon-engines.test.js covers what a client sees of an engine. These
+// are the rules that need an engine to misbehave, or two to disagree.
 
-const makeRouter = (overrides = {}) => {
-  const frames = [];
-  const details = [];
+const ATTACHMENT = '/tmp/pi-clipboard-7f7ec702-256a-4783-855c-df34e3ecedab.pdf';
+const redact = (value) => JSON.parse(JSON.stringify(value).replaceAll(ATTACHMENT, '[attachment]'));
+const createError = (code, message) => Object.assign(new Error(message), { code });
+const pendingOf = (count, kind = 'input') => ({ count, kind, since: 50 });
+
+/** A router over real engines. Each engine is given by what differs from an empty one. */
+const createRouter = async (engines = [], options = {}) => {
   const published = [];
-  return {
-    frames,
-    details,
-    published,
-    router: createSessionEngineRouter({
-      getRegistry: () => undefined,
-      resolveDirectory: async (dir) => dir,
-      sessionInput: async (payload) => ({ accepted: true, messageId: 'm1' }),
-      redact: (value) => value,
-      createError: (code, message) => Object.assign(new Error(message), { code }),
-      logEngineError: () => {},
-      writeFrame: (socket, frame) => { frames.push(frame); },
-      writeDetail: (socket, requestId, detail) => { details.push({ requestId, detail }); },
-      publish: (event, payload, sessionId, directory) => { published.push({ event, payload, sessionId, directory }); },
-      getStreamEpoch: () => 'epoch',
-      allocateSequence: (() => { let next = 100; return () => ++next; })(),
-      protocolVersion,
-      ...overrides,
+  const publishAs = {};
+  let sequence = 0;
+  const publish = (event, payload, sessionId, directory) => published.push({ event, payload, sessionId, directory });
+  const router = createSessionEngineRouter({
+    getRegistry: () => registry,
+    resolveDirectory: async (directory) => directory,
+    sessionInput: (payload, _delivery, execute) => execute(payload),
+    redact,
+    createError,
+    publish,
+    getStreamEpoch: () => 'epoch',
+    allocateSequence: () => sequence += 1,
+    getSequence: () => sequence,
+    pendingInput: createPendingInputIndex({ publish, now: () => 50 }),
+    ...options,
+  });
+  const registry = await createSessionEngineRegistry({
+    redact,
+    host: { publish: router.publish },
+    factories: engines.map(({ owns = [], ...engine }) => (host) => {
+      publishAs[engine.id] = host.publish;
+      return {
+        ownsSession: (sessionId) => owns.includes(sessionId),
+        ownsProvider: (providerId) => providerId === `${engine.id}-provider`,
+        listSessions: async () => [],
+        handlers: {},
+        snapshot: () => undefined,
+        dispose: async () => {},
+        ...engine,
+      };
     }),
+  });
+  return {
+    router, published, publishAs,
+    dispatch: (command, payload) => router.dispatch({ command, payload }),
+    create: (payload) => router.create({ cwd: '/work', ...payload }),
   };
 };
+const row = (id, extra) => ({ session: { id, directory: '/work', createdAt: 10, updatedAt: 20 }, updatedAt: 20, ...extra });
 
-const makeEngine = (id, overrides = {}) => ({
-  id,
-  ownsSession: () => false,
-  ownsProvider: () => false,
-  listSessions: async () => [],
-  handlers: {},
-  snapshot: () => undefined,
-  dispose: async () => {},
-  ...overrides,
+it('refuses to work without a redactor', () => {
+  expect(() => createSessionEngineRouter({ getRegistry: () => undefined })).toThrow(TypeError);
 });
 
-const makeRegistry = (enginesArray) => {
-  const byId = new Map(enginesArray.map((engine) => [engine.id, engine]));
-  return {
-    size: enginesArray.length,
-    get: (id) => byId.get(id),
-    ownerOfSession: (sessionId, directory) => enginesArray.find((engine) => {
-      try {
-        return engine.ownsSession(sessionId, directory);
-      } catch {
-        return false;
-      }
-    }),
-    ownerOfProvider: (providerId) => enginesArray.find((engine) => {
-      try {
-        return engine.ownsProvider(providerId);
-      } catch {
-        return false;
-      }
-    }),
-    listSessions: async () => ({ items: [], failed: [] }),
-    listProviders: async () => ({ providers: [], failed: [] }),
-    describeEngines: () => enginesArray.map((engine) => ({
-      id: engine.id,
-      label: engine.label ?? engine.id,
-      commands: Object.keys(engine.handlers ?? {}).sort(),
-    })),
-  };
-};
-
-describe('session engine router', () => {
-  it('refuses to build without a redactor', () => {
-    expect(() => createSessionEngineRouter({ getRegistry: () => undefined })).toThrow(TypeError);
-  });
-
-  it('returns false on every path when no registry exists', async () => {
-    const { router } = makeRouter();
+it('leaves everything to Pi before the engines are loaded, and with none', async () => {
+  for (const options of [{ getRegistry: () => undefined }, {}]) {
+    const { router, dispatch, create } = await createRouter([], options);
     expect(router.hasEngines()).toBe(false);
-    expect(await router.dispatch({}, { command: 'sessions.open', payload: { sessionId: 's1' } })).toBe(false);
-    expect(await router.create({}, { command: 'sessions.create', payload: { cwd: '/work' } })).toBe(false);
+    expect(await dispatch('sessions.open', { sessionId: 's1' })).toBeUndefined();
+    expect(await create({})).toBeUndefined();
+    await expect(create({ engine: 'nope' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(router.snapshotEvent('s1')).toBeUndefined();
     expect(router.describe()).toEqual({ engines: [] });
-    const merged = await router.mergeSessionList([{ session: { id: 'pi-1' } }], '/work');
-    expect(merged).toEqual({ sessions: [{ session: { id: 'pi-1' } }] });
-  });
-
-  it('dispatches owned session commands and rejects drafts without touching Pi', async () => {
-    const engine = makeEngine('fake', {
-      ownsSession: (id) => id === 'engine-1',
-      handlers: { 'sessions.open': async () => ({ session: { id: 'engine-1' }, messages: [] }) },
-    });
-    const { router, details } = makeRouter({ getRegistry: () => makeRegistry([engine]) });
-    const handled = await router.dispatch({}, {
-      command: 'sessions.open',
-      requestId: 'r1',
-      payload: { sessionId: 'engine-1' },
-    });
-    expect(handled).toBe(true);
-    expect(details[0].detail.session.engine).toBe('fake');
-    await expect(router.dispatch({}, {
-      command: 'extensions.draft',
-      payload: { sessionId: 'engine-1' },
-    })).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
-  });
-
-  it('resolves a delete through the session store and every other command strictly', async () => {
-    const seen = [];
-    const engine = makeEngine('fake', {
-      ownsSession: (id) => id === 'engine-1',
-      handlers: {
-        'sessions.delete': async (payload) => { seen.push(['delete', payload.directory]); return {}; },
-        'sessions.rename': async (payload) => { seen.push(['rename', payload.directory]); return {}; },
-      },
-    });
-    const { router } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      resolveDirectory: async () => { throw Object.assign(new Error('missing'), { code: 'INVALID_ARGUMENT' }); },
-      resolveSessionStoreDirectory: async (dir) => `store:${dir}`,
-    });
-    await router.dispatch({}, { command: 'sessions.delete', requestId: 'r1', payload: { sessionId: 'engine-1', directory: '/gone' } });
-    expect(seen).toEqual([['delete', 'store:/gone']]);
-    await expect(router.dispatch({}, {
-      command: 'sessions.rename', requestId: 'r2', payload: { sessionId: 'engine-1', directory: '/gone', title: 'x' },
-    })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-  });
-
-  it('throws unsupported automatically when the handler is missing', async () => {
-    const engine = makeEngine('fake', {
-      ownsSession: () => true,
-      handlers: {},
-    });
-    const { router } = makeRouter({ getRegistry: () => makeRegistry([engine]) });
-    await expect(router.dispatch({}, {
-      command: 'sessions.tree',
-      requestId: 'r1',
-      payload: { sessionId: 's1' },
-    })).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
-  });
-
-  it('redacts engine detail results and event payloads', async () => {
-    const path = '/tmp/pi-clipboard-7f7ec702-256a-4783-855c-df34e3ecedab.pdf';
-    const redact = (value) => {
-      if (typeof value === 'string') return value.split(path).join('[attachment]');
-      if (Array.isArray(value)) return value.map(redact);
-      if (value && typeof value === 'object') {
-        return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redact(entry)]));
-      }
-      return value;
-    };
-    const engine = makeEngine('fake', {
-      ownsSession: () => true,
-      handlers: {
-        'sessions.open': async () => ({
-          session: { id: 's1', title: `Opened ${path}` },
-          messages: [],
-        }),
-      },
-    });
-    const { router, details, published } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      redact,
-    });
-    await router.dispatch({}, { command: 'sessions.open', requestId: 'r1', payload: { sessionId: 's1' } });
-    expect(JSON.stringify(details[0].detail)).not.toContain('pi-clipboard-');
-    router.publish('session.updated', { title: `t ${path}` }, 's1', '/work');
-    expect(JSON.stringify(published[0].payload)).not.toContain('pi-clipboard-');
-  });
-
-  it('stamps create targets and rejects explicit engines without a create handler', async () => {
-    const withCreate = makeEngine('with-create', {
-      handlers: { 'sessions.create': async (payload) => ({ session: { id: 'new-1', directory: payload.cwd } }) },
-    });
-    const withoutCreate = makeEngine('no-create', { handlers: {} });
-    const registry = makeRegistry([withCreate, withoutCreate]);
-    const { router, details } = makeRouter({
-      getRegistry: () => registry,
-      resolveDirectory: async (dir) => dir,
-    });
-    const handled = await router.create({}, {
-      command: 'sessions.create',
-      requestId: 'r1',
-      payload: { cwd: '/work', engine: 'with-create' },
-    });
-    expect(handled).toBe(true);
-    expect(details[0].detail.session.engine).toBe('with-create');
-    await expect(router.create({}, {
-      command: 'sessions.create',
-      requestId: 'r2',
-      payload: { cwd: '/work', engine: 'no-create' },
-    })).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
-  });
-
-  it('refuses draft creates and draft adoptions on an engine without creating anything', async () => {
-    let created = 0;
-    const engine = makeEngine('with-create', {
-      ownsProvider: (id) => id === 'owned',
-      handlers: { 'sessions.create': async () => { created += 1; return { session: { id: 'new-1' } }; } },
-    });
-    const { router } = makeRouter({ getRegistry: () => makeRegistry([engine]), resolveDirectory: async (dir) => dir });
-    for (const payload of [
-      { cwd: '/work', draft: true, model: { providerId: 'owned', modelId: 'm' } },
-      { cwd: '/work', draft: true, engine: 'with-create' },
-      { cwd: '/work', draftSessionId: 'draft-1', model: { providerId: 'owned', modelId: 'm' } },
-    ]) {
-      await expect(router.create({}, { command: 'sessions.create', requestId: 'r', payload }))
-        .rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
-    }
-    // A Pi model keeps the Pi-native draft path.
-    expect(await router.create({}, { command: 'sessions.create', requestId: 'r', payload: { cwd: '/work', draft: true } })).toBe(false);
-    expect(created).toBe(0);
-  });
-
-  it('skips provider routing for engines without a create handler and falls back to Pi', async () => {
-    const engine = makeEngine('no-create', {
-      ownsProvider: (id) => id === 'owned',
-      handlers: {},
-    });
-    const { router } = makeRouter({ getRegistry: () => makeRegistry([engine]) });
-    expect(await router.create({}, {
-      command: 'sessions.create',
-      requestId: 'r1',
-      payload: { cwd: '/work', model: { providerId: 'owned' } },
-    })).toBe(false);
-  });
-
-  it('rejects unknown explicit engines even with zero engines', async () => {
-    const { router } = makeRouter({ getRegistry: () => makeRegistry([]) });
-    await expect(router.create({}, {
-      command: 'sessions.create',
-      requestId: 'r1',
-      payload: { cwd: '/work', engine: 'nope' },
-    })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-  });
-
-  it('merges session lists after Pi rows and marks collisions as incomplete', async () => {
-    const registry = makeRegistry([]);
-    registry.size = 1;
-    registry.listSessions = async () => ({
-      items: [
-        { session: { id: 'engine-1', engine: 'fake' } },
-        { session: { id: 'pi-1', engine: 'fake' } },
-      ],
-      failed: ['broken'],
-    });
-    const { router } = makeRouter({ getRegistry: () => registry });
-    const merged = await router.mergeSessionList([{ session: { id: 'pi-1' } }], '/work');
-    expect(merged.sessions.map((item) => item.session.id)).toEqual(['pi-1', 'engine-1']);
-    expect(merged.incompleteEngines.sort()).toEqual(['broken', 'fake']);
-  });
-
-  it('merges providers after Pi rows and strips attribution', async () => {
-    const registry = makeRegistry([]);
-    registry.size = 1;
-    registry.listProviders = async () => ({
-      providers: [{ id: 'engine-prov', label: 'E', authenticated: true, models: [], engine: 'fake' }],
-      failed: [],
-    });
-    const { router } = makeRouter({ getRegistry: () => registry });
-    const merged = await router.mergeProviders({ providers: [{ id: 'pi-prov' }] });
-    expect(merged.providers).toEqual([
-      { id: 'pi-prov' },
-      { id: 'engine-prov', label: 'E', authenticated: true, models: [] },
-    ]);
-  });
-
-  it('builds snapshot payloads with redacted fields and daemon-owned framing', async () => {
-    const path = '/tmp/pi-clipboard-7f7ec702-256a-4783-855c-df34e3ecedab.pdf';
-    const redact = (value) => {
-      if (typeof value === 'string') return value.split(path).join('[attachment]');
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redact(entry)]));
-      }
-      return value;
-    };
-    const engine = makeEngine('fake', {
-      ownsSession: () => true,
-      snapshot: () => ({ directory: '/work', note: `n ${path}` }),
-    });
-    const allocateSequence = vi.fn(() => 101);
-    const { router } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      redact,
-      allocateSequence,
-    });
-    const snapshot = router.snapshotEvent('s1', {});
-    expect(snapshot.sequence).toBe(101);
-    expect(snapshot.payload.sessionId).toBe('s1');
-    expect(snapshot.payload.directory).toBe('/work');
-    expect(JSON.stringify(snapshot.payload)).not.toContain('pi-clipboard-');
-    expect(allocateSequence).toHaveBeenCalledTimes(1);
-  });
-
-  it('requires an absolute directory for engine event publication', () => {
-    const publish = vi.fn();
-    const allocateSequence = vi.fn(() => 101);
-    const { router } = makeRouter({ publish, allocateSequence });
-    expect(() => router.publish('session.updated', { title: 't' }, 's1')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(() => router.publish('session.updated', { title: 't' }, 's1', '')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(() => router.publish('session.updated', { title: 't' }, 's1', 'relative/path')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(publish).not.toHaveBeenCalled();
-    expect(allocateSequence).not.toHaveBeenCalled();
-  });
-
-  it('passes an absolute directory through to publish', () => {
-    const { router, published } = makeRouter();
-    router.publish('session.updated', { title: 't' }, 's1', '/work/dir');
-    expect(published).toEqual([
-      { event: 'session.updated', payload: { title: 't' }, sessionId: 's1', directory: '/work/dir' },
-    ]);
-  });
-
-  it('returns undefined without consuming a sequence when the snapshot lacks an absolute directory', () => {
-    const engine = makeEngine('fake', {
-      ownsSession: () => true,
-      snapshot: () => ({ note: 'no directory here' }),
-    });
-    const allocateSequence = vi.fn(() => 101);
-    const { router } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      allocateSequence,
-    });
-    expect(router.snapshotEvent('s1', {})).toBeUndefined();
-    expect(allocateSequence).not.toHaveBeenCalled();
-  });
-
-  it('returns undefined without consuming a sequence for relative snapshot directories', () => {
-    const engine = makeEngine('fake', {
-      ownsSession: () => true,
-      snapshot: () => ({ directory: 'relative/path' }),
-    });
-    const allocateSequence = vi.fn(() => 101);
-    const { router } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      allocateSequence,
-    });
-    expect(router.snapshotEvent('s1', {})).toBeUndefined();
-    expect(allocateSequence).not.toHaveBeenCalled();
-  });
+    const sessions = [{ session: { id: 'pi-1' } }];
+    expect(await router.mergeSessionList(sessions, '/work')).toEqual({ sessions });
+    expect(await router.mergeProviders({ providers: [{ id: 'pi' }] })).toEqual({ providers: [{ id: 'pi' }] });
+  }
 });
 
-describe('session engine router pending input', () => {
-  const makeIndex = () => {
-    const applied = [];
-    const forgotten = [];
-    const summaries = new Map();
-    return {
-      applied,
-      forgotten,
-      pendingInput: {
-        applyEngineSummary: (sessionId, directory, summary) => {
-          applied.push({ sessionId, directory, summary });
-          summaries.set(sessionId, summary);
-        },
-        summaryFor: (sessionId) => summaries.get(sessionId) ?? null,
-        forgetSession: (sessionId) => {
-          forgotten.push(sessionId);
-          summaries.delete(sessionId);
-        },
-      },
-    };
+it('deletes a session of a folder that is gone, but runs nothing else there', async () => {
+  const ran = [];
+  const handler = (name) => async ({ directory }) => {
+    ran.push([name, directory]);
+    return { note: ATTACHMENT };
   };
-
-  it('folds engine session.input into the index instead of publishing it directly', () => {
-    const { pendingInput, applied } = makeIndex();
-    const engine = makeEngine('fake', { ownsSession: (id) => id === 's1' });
-    const { router, published } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      pendingInput,
-      getSequence: () => 42,
-    });
-    router.publish('session.input', { pending: { count: 2, kind: 'exotic', since: 77, extra: true } }, 's1', '/work', 'fake');
-    expect(applied).toEqual([{ sessionId: 's1', directory: '/work', summary: { count: 2, kind: 'input', since: 77 } }]);
-    expect(published).toEqual([]);
+  const { dispatch } = await createRouter([{ id: 'fake', owns: ['s1'], handlers: { 'sessions.delete': handler('delete'), 'sessions.rename': handler('rename') } }], {
+    resolveDirectory: async () => { throw createError('INVALID_ARGUMENT', 'missing'); },
+    resolveSessionStoreDirectory: async (directory) => `store:${directory}`,
   });
-
-  it("applies the owner's summary and rejects a non-owner's summary", () => {
-    const { pendingInput, applied } = makeIndex();
-    const owner = makeEngine('owner', { ownsSession: (id) => id === 's1' });
-    const other = makeEngine('other', { ownsSession: () => false });
-    const { router, published } = makeRouter({
-      getRegistry: () => makeRegistry([owner, other]),
-      pendingInput,
-    });
-    router.publish('session.input', { pending: { count: 1, kind: 'input', since: 50 } }, 's1', '/work', 'owner');
-    expect(applied).toHaveLength(1);
-    expect(() => router.publish('session.input', { pending: { count: 1, kind: 'input', since: 50 } }, 's1', '/work', 'other'))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    expect(applied).toHaveLength(1);
-    expect(published).toEqual([]);
-  });
-
-  it('rejects engine session.input for sessions no engine owns', () => {
-    const { pendingInput, applied } = makeIndex();
-    const engine = makeEngine('fake', { ownsSession: () => false });
-    const { router, published } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      pendingInput,
-    });
-    expect(() => router.publish('session.input', { pending: { count: 1, kind: 'input', since: 50 } }, 'pi-session', '/work', 'fake'))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    expect(() => router.publish('session.input', { pending: { count: 1, kind: 'input', since: 50 } }, 'pi-session', '/work'))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    expect(applied).toEqual([]);
-    expect(published).toEqual([]);
-  });
-
-  it('treats a throwing ownership check as not owned', () => {
-    const { pendingInput, applied } = makeIndex();
-    const engine = makeEngine('fake', {
-      ownsSession: () => { throw new Error('index exploded'); },
-    });
-    const { router } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      pendingInput,
-    });
-    expect(() => router.publish('session.input', { pending: { count: 1, kind: 'input', since: 50 } }, 's1', '/work', 'fake'))
-      .toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-    expect(applied).toEqual([]);
-  });
-
-  it('rejects malformed engine session.input without publishing anything', () => {
-    const { pendingInput, applied } = makeIndex();
-    const { router, published } = makeRouter({ pendingInput });
-    expect(() => router.publish('session.input', { pending: { count: 'many' } }, 's1', '/work')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(() => router.publish('session.input', {}, 's1', '/work')).toThrow(
-      expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
-    );
-    expect(applied).toEqual([]);
-    expect(published).toEqual([]);
-  });
-
-  it('forgets index state before publishing engine session.deleted', () => {
-    const { pendingInput, forgotten } = makeIndex();
-    const { router, published } = makeRouter({ pendingInput });
-    router.publish('session.deleted', {}, 's1', '/work');
-    expect(forgotten).toEqual(['s1']);
-    expect(published).toEqual([{ event: 'session.deleted', payload: {}, sessionId: 's1', directory: '/work' }]);
-  });
-
-  it('stamps engine list rows from the engine value or the index fallback', async () => {
-    const { pendingInput } = makeIndex();
-    pendingInput.summaryFor = (sessionId) => (sessionId === 'fallback-1' ? { count: 1, kind: 'approval', since: 9 } : null);
-    const registry = makeRegistry([]);
-    registry.size = 1;
-    registry.listSessions = async () => ({
-      items: [
-        { session: { id: 'engine-1', engine: 'fake' }, inputState: { pending: { count: 3, kind: 'approval', since: 50 } } },
-        { session: { id: 'fallback-1', engine: 'fake' } },
-        { session: { id: 'broken-1', engine: 'fake' }, inputState: { pending: { count: 'many' } } },
-      ],
-      failed: [],
-    });
-    const { router } = makeRouter({ getRegistry: () => registry, pendingInput, getSequence: () => 7 });
-    const merged = await router.mergeSessionList([], '/work');
-    expect(merged.sessions).toEqual([
-      {
-        session: { id: 'engine-1', engine: 'fake' },
-        inputState: { pending: { count: 3, kind: 'approval', since: 50 }, sequence: 7 },
-      },
-      {
-        session: { id: 'fallback-1', engine: 'fake' },
-        inputState: { pending: { count: 1, kind: 'approval', since: 9 }, sequence: 7 },
-      },
-      {
-        session: { id: 'broken-1', engine: 'fake' },
-        inputState: { pending: null, sequence: 7 },
-      },
-    ]);
-  });
-
-  it('stamps engine snapshots with daemon-owned inputState after safe fields', async () => {
-    const { pendingInput } = makeIndex();
-    const engine = makeEngine('fake', {
-      ownsSession: () => true,
-      snapshot: () => ({ directory: '/work', inputState: { pending: { count: 'many' } }, injected: true }),
-    });
-    const { router } = makeRouter({
-      getRegistry: () => makeRegistry([engine]),
-      pendingInput,
-      getSequence: () => 7,
-    });
-    const snapshot = router.snapshotEvent('s1', {});
-    expect(snapshot.payload.inputState).toEqual({ pending: null });
-    expect(snapshot.payload.injected).toBe(true);
-
-    const valued = makeEngine('valued', {
-      ownsSession: () => true,
-      snapshot: () => ({ directory: '/work', inputState: { pending: { count: 2, kind: 'approval', since: 11 } } }),
-    });
-    const { router: valuedRouter } = makeRouter({
-      getRegistry: () => makeRegistry([valued]),
-      pendingInput,
-      getSequence: () => 7,
-    });
-    expect(valuedRouter.snapshotEvent('s1', {}).payload.inputState).toEqual({
-      pending: { count: 2, kind: 'approval', since: 11 },
-    });
-  });
-
-  it('stamps engine details with the index summary unless the engine supplied a valid one', async () => {
-    const { pendingInput } = makeIndex();
-    pendingInput.summaryFor = () => ({ count: 1, kind: 'input', since: 5 });
-    const engine = makeEngine('fake', {
-      ownsSession: (id) => id === 'engine-1',
-      handlers: {
-        'sessions.open': async () => ({ session: { id: 'engine-1' }, messages: [] }),
-        'sessions.messages': async () => ({
-          session: { id: 'engine-1' },
-          messages: [],
-          inputState: { pending: { count: 2, kind: 'approval', since: 9 } },
-        }),
-      },
-    });
-    const { router, details } = makeRouter({ getRegistry: () => makeRegistry([engine]), pendingInput });
-    await router.dispatch({}, { command: 'sessions.open', requestId: 'r1', payload: { sessionId: 'engine-1' } });
-    expect(details[0].detail.inputState).toEqual({ pending: { count: 1, kind: 'input', since: 5 } });
-    await router.dispatch({}, { command: 'sessions.messages', requestId: 'r2', payload: { sessionId: 'engine-1' } });
-    expect(details[1].detail.inputState).toEqual({ pending: { count: 2, kind: 'approval', since: 9 } });
-  });
+  expect(await dispatch('sessions.delete', { sessionId: 's1', directory: '/gone' })).toEqual({ note: '[attachment]' });
+  await expect(dispatch('sessions.rename', { sessionId: 's1', directory: '/gone', title: 'x' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  expect(ran).toEqual([['delete', 'store:/gone']]);
 });
 
-describe('session engine router extension notifications', () => {
-  it('publishes engine notifications live through redaction', () => {
-    const seen = [];
-    const { router, published } = makeRouter({
-      redact: (value) => {
-        seen.push(value);
-        return value;
-      },
-    });
-    router.publish('extension.notify', {
-      message: 'hello', level: 'warning', sessionId: 'sneaky', directory: '/nope',
-    }, 's1', '/work');
-    expect(published).toHaveLength(1);
-    expect(published[0]).toEqual({
-      event: 'extension.notify',
-      payload: {
-        id: expect.stringMatching(/^notice-s1-[0-9a-f-]{36}$/),
-        message: 'hello',
-        level: 'warning',
-        createdAt: expect.any(Number),
-      },
-      sessionId: 's1',
-      directory: '/work',
-    });
-    // The payload travels through the redactor; sessionId/directory never cross.
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toEqual({
-      id: expect.stringMatching(/^notice-s1-[0-9a-f-]{36}$/),
-      message: 'hello',
-      level: 'warning',
-      createdAt: expect.any(Number),
-    });
+// A draft is a hidden Pi session; an engine would create a visible one.
+it('refuses drafts on an engine without creating anything', async () => {
+  let created = 0;
+  const { create } = await createRouter([{ id: 'fake', handlers: { 'sessions.create': async () => { created += 1; } } }]);
+  const model = { providerId: 'fake-provider', modelId: 'm' };
+  for (const payload of [{ draft: true, model }, { draft: true, engine: 'fake' }, { draftSessionId: 'draft-1', model }]) {
+    await expect(create(payload)).rejects.toMatchObject({ code: ENGINE_UNSUPPORTED_OPERATION });
+  }
+  expect(await create({ draft: true })).toBeUndefined();
+  expect(created).toBe(0);
+});
+
+it.each([
+  ['no session details', 'sessions.open', undefined],
+  ['a send without a message id', 'sessions.steer', { accepted: true }],
+])('reports %s from an engine as a malformed response', async (_name, command, result) => {
+  const { dispatch } = await createRouter([{ id: 'fake', owns: ['s1'], handlers: { [command]: async () => result } }]);
+  await expect(dispatch(command, { sessionId: 's1' })).rejects.toMatchObject({ code: 'MALFORMED_DAEMON_RESPONSE' });
+});
+
+it('keeps Pi\'s session and provider when an engine lists the same id, and names that engine', async () => {
+  const provider = (id) => ({ id, label: id, authenticated: true, models: [] });
+  const { router } = await createRouter([{
+    id: 'fake',
+    listSessions: async () => [row('engine-1'), row('pi-1')],
+    listProviders: async () => ({ providers: [provider('engine'), provider('pi')] }),
+  }]);
+  const pi = { session: { id: 'pi-1' } };
+  const { sessions, incompleteEngines } = await router.mergeSessionList([pi], '/work');
+  expect(sessions).toMatchObject([pi, { session: { id: 'engine-1', engine: 'fake' } }]);
+  expect(sessions[0]).toBe(pi);
+  expect(incompleteEngines).toEqual(['fake']);
+  expect(await router.mergeProviders({ providers: [{ id: 'pi' }] })).toEqual({ providers: [{ id: 'pi' }, provider('engine')], incompleteEngines: ['fake'] });
+});
+
+it.each([
+  ['without a folder', () => ({ note: 'x' })],
+  ['with a relative folder', () => ({ directory: 'relative/path' })],
+  ['that is a promise', async () => ({ directory: '/work' })],
+  ['that failed', () => { throw new Error('boom'); }],
+])('sends no snapshot %s, and uses no sequence number', async (_name, snapshot) => {
+  const sequences = [];
+  const { router } = await createRouter([{ id: 'fake', owns: ['s1'], snapshot }], { allocateSequence: () => sequences.push(1) });
+  expect(router.snapshotEvent('s1')).toBeUndefined();
+  expect(sequences).toEqual([]);
+});
+
+it('publishes a notice cut to size, and ignores one without a message', async () => {
+  const { published, publishAs } = await createRouter([{ id: 'fake' }]);
+  publishAs.fake('extension.notify', { level: 'error' }, 's1', '/work');
+  publishAs.fake('extension.notify', { id: 'own', message: `${ATTACHMENT}${'x'.repeat(3_000)}`, level: 'warning', createdAt: 5, extra: true }, 's1', '/work');
+  expect(published).toEqual([{
+    event: 'extension.notify', sessionId: 's1', directory: '/work',
+    payload: { id: 'own', level: 'warning', createdAt: 5, message: `[attachment]${'x'.repeat(2_000 - ATTACHMENT.length)}` },
+  }]);
+});
+
+describe('waiting for the user', () => {
+  it('is accepted only from the engine that owns the session', async () => {
+    const { router, published, publishAs } = await createRouter([
+      { id: 'owner', owns: ['s1'] },
+      { id: 'other' },
+      { id: 'broken', ownsSession: () => { throw new Error('index exploded'); } },
+    ]);
+    const input = { pending: pendingOf(1) };
+    for (const [engine, sessionId] of [['other', 's1'], ['owner', 'pi-session'], ['broken', 's2']]) {
+      expect(() => publishAs[engine]('session.input', input, sessionId, '/work'), engine).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    }
+    expect(() => router.publish('session.input', input, 's1', '/work')).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+    expect(published).toEqual([]);
+    publishAs.owner('session.input', input, 's1', '/work');
+    expect(published).toMatchObject([{ event: 'session.input', sessionId: 's1', directory: '/work', payload: input }]);
+  });
+
+  it('shows what the engine says now, else its last event, and never a malformed count', async () => {
+    const said = {
+      valid: { inputState: { pending: pendingOf(2, 'approval') } },
+      malformed: { inputState: { pending: { count: 'many' } } },
+      silent: {},
+    };
+    const ids = Object.keys(said);
+    const { router, dispatch, publishAs } = await createRouter([{
+      id: 'fake',
+      owns: ids,
+      listSessions: async () => ids.map((id) => row(id, said[id])),
+      snapshot: (id) => ({ directory: '/work', ...said[id] }),
+      handlers: { 'sessions.open': async ({ sessionId }) => ({ session: { id: sessionId }, messages: [], ...said[sessionId] }) },
+    }]);
+    const views = async () => {
+      const answers = await Promise.all(ids.map((sessionId) => dispatch('sessions.open', { sessionId })));
+      const { sessions } = await router.mergeSessionList([], '/work');
+      return [sessions, ids.map((id) => router.snapshotEvent(id).payload), answers].map((list) => list.map((item) => item.inputState.pending));
+    };
+    for (const view of await views()) expect(view).toEqual([pendingOf(2, 'approval'), null, null]);
+    for (const id of ids) publishAs.fake('session.input', { pending: pendingOf(1) }, id, '/work');
+    for (const view of await views()) expect(view).toEqual([pendingOf(2, 'approval'), pendingOf(1), pendingOf(1)]);
   });
 });

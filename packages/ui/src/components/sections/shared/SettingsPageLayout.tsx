@@ -60,6 +60,9 @@ export const SettingsPageLayout: React.FC<SettingsPageLayoutProps> = ({
       <div
         className={cn(
           'mx-auto max-w-[840px] space-y-0 px-6 py-5 @3xl:px-10 @3xl:py-7',
+          // The window's close button lies over the page, so where the page
+          // fills the pane, everything in it stays left of that button.
+          '@max-[54rem]:in-data-[settings-window]:pr-13!',
           // The first visible section never needs the top divider, no matter
           // which platform-conditional sections above it rendered null.
           '[&>section:first-of-type]:border-t-0 [&>section:first-of-type]:pt-0',

@@ -1,350 +1,292 @@
-import type {
-  PiMessageStartPayload,
-} from '../protocol';
-import type {
-  PiReducerMessage,
-  PiReducerMessagePart,
-  PiReducerMutationKind,
-  PiReducerPartMap,
-  PiReducerSessionState,
-  PiReducerState,
+import type { PiMessageStartPayload } from '../protocol';
+import {
+  createReducerPartMap,
+  type PiReducerMessage,
+  type PiReducerMessagePart,
+  type PiReducerSessionState,
+  type PiReducerState,
 } from './reducerTypes';
-import { createReducerPartMap } from './reducerTypes';
 import type { PiSessionId } from '../types';
 
-export const emptySessionParts = (): PiReducerPartMap => createReducerPartMap();
+/** The fields that have a value, for a merge where a missing one must not hide an earlier one. */
+export const definedFields = <T extends object>(fields: T): T => (
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as T
+);
 
-/** Upper bound for bounded extension feeds; oldest entries drop first. */
-export const MAX_EXTENSION_FEED_ITEMS = 10;
+const findLast = <T>(list: readonly T[], matches: (entry: T) => boolean): T | undefined => {
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (matches(list[index])) return list[index];
+  }
+  return undefined;
+};
 
-/** Upper bound for the live extension notice feed. Notices render as chat
- *  rows, so they keep a deeper window than the other status feeds. */
-export const MAX_EXTENSION_NOTICE_ITEMS = 50;
+/** The newest reply, for a turn whose live message is not known by id. */
+export const lastReplyOf = (session: PiReducerSessionState): PiReducerMessage | undefined => (
+  findLast(uniqueSessionMessages(session), (message) => message.role === 'assistant')
+);
 
 let extensionFeedCounter = 0;
 export const nextExtensionFeedId = (): string => `ext-${Date.now().toString(36)}-${(extensionFeedCounter += 1)}`;
 
-export const appendBoundedFeed = <T>(feed: T[], item: T, bound: number = MAX_EXTENSION_FEED_ITEMS): T[] => {
-  const next = [...feed, item];
-  return next.length > bound ? next.slice(next.length - bound) : next;
-};
-
+/** Note what an event changed, so readers can skip the history. */
 export const markMutation = (
   session: PiReducerSessionState,
-  messageId: string | undefined,
-  kind: PiReducerMutationKind,
+  messageId: string,
+  kind: 'part' | 'structure',
 ): void => {
-  if (!messageId) return;
   session.lastMutatedMessageId = session.messages.get(messageId)?.id ?? messageId;
   session.lastMutationKind = kind;
 };
 
-export const forkPartsForWrite = (session: PiReducerSessionState): void => {
-  session.parts = session.parts.fork();
+/** A session nothing is known about yet. */
+export const createReducerSession = (sessionId: PiSessionId, directory: string): PiReducerSessionState => ({
+  sessionId,
+  directory,
+  lastSequence: -1,
+  lifecycle: 'idle',
+  messages: new Map(),
+  partOrder: new Map(),
+  parts: createReducerPartMap(),
+  toolsByCallId: new Map(),
+  streamingMessages: new Set(),
+  queue: { steering: 0, followUp: 0 },
+  extensionStatuses: new Map(),
+  extensionControls: new Map(),
+  extensionPanels: new Map(),
+  extensionWidgets: new Map(),
+  extensionDialogs: [],
+  extensionNotices: [],
+  extensionErrors: [],
+});
+
+/** The state with one session replaced, for a change no event brought. */
+export const withSession = (state: PiReducerState, session: PiReducerSessionState): PiReducerState => ({
+  bySession: new Map(state.bySession).set(session.sessionId, session),
+  lastSequence: state.lastSequence,
+});
+
+/** Change messages, each under every id it is known by. */
+export const replaceMessages = (
+  session: PiReducerSessionState,
+  replace: (message: PiReducerMessage) => PiReducerMessage,
+): void => {
+  const replaced = new Map<PiReducerMessage, PiReducerMessage>();
+  const messages = new Map<string, PiReducerMessage>();
+  for (const [id, message] of session.messages) {
+    if (!replaced.has(message)) replaced.set(message, replace(message));
+    messages.set(id, replaced.get(message)!);
+  }
+  session.messages = messages;
 };
 
-export const getOrCreateSession = (
-  state: PiReducerState,
-  sessionId: PiSessionId,
-  directory: string,
-): PiReducerSessionState => {
-  const existing = state.bySession.get(sessionId);
-  if (existing) return existing;
-  const fresh: PiReducerSessionState = {
-    sessionId,
-    directory,
-    lastSequence: -1,
-    lifecycle: 'idle',
-    messages: new Map(),
-    partOrder: new Map(),
-    parts: emptySessionParts(),
-    toolsByCallId: new Map(),
-    streamingMessages: new Set(),
-    queue: { steering: 0, followUp: 0 },
-    extensionStatuses: new Map(),
-    extensionControls: new Map(),
-    extensionPanels: new Map(),
-    extensionWidgets: new Map(),
-    extensionDialogs: [],
-    extensionNotices: [],
-    extensionErrors: [],
-  };
-  state.bySession.set(sessionId, fresh);
-  return fresh;
+/** The turn is over: no reply is live any more. */
+export const settleMessages = (session: PiReducerSessionState): void => {
+  session.streamingMessages = new Set();
+  replaceMessages(session, (message) => (message.streaming ? { ...message, streaming: false } : message));
 };
 
-export const isSyntheticUserMessageId = (messageId: string, sessionId: string): boolean => (
-  messageId.startsWith(`user-${sessionId}-`)
-);
+/** Add a row an extension wrote. */
+export const addExtensionRow = (
+  session: PiReducerSessionState,
+  row: Pick<PiReducerMessage, 'id' | 'createdAt' | 'customType' | 'data' | 'details' | 'render'> & { text?: string },
+): void => {
+  if (!row.customType) return;
+  session.messages = new Map(session.messages);
+  session.messages.set(row.id, definedFields<PiReducerMessage>({
+    id: row.id,
+    sessionId: session.sessionId,
+    directory: session.directory,
+    role: 'extension',
+    customType: row.customType,
+    data: row.data,
+    details: row.details,
+    render: row.render,
+    createdAt: row.createdAt,
+    text: row.text ?? '',
+    thinking: '',
+    streaming: false,
+  }));
+  markMutation(session, row.id, 'structure');
+};
 
-export const USER_MESSAGE_RECONCILE_WINDOW_MS = 250;
-
-type OrderedMessagesCache = {
+interface OrderedMessages {
   size: number;
   list: PiReducerMessage[];
-};
+}
 
-export const orderedMessagesByMap = new WeakMap<Map<string, PiReducerMessage>, OrderedMessagesCache>();
+const orderedMessagesByMap = new WeakMap<Map<string, PiReducerMessage>, OrderedMessages>();
 
 // Reducers replace a message under its existing key in a map they already own
 // (for example, hydration marking the in-flight assistant streaming), which
 // leaves the size unchanged. Reuse the ordered list only while every entry is
 // still the map's current value; a stale entry would project a running turn
 // as completed.
-const isCachedListCurrent = (
-  cached: OrderedMessagesCache,
-  messages: Map<string, PiReducerMessage>,
-): boolean => {
-  if (cached.size !== messages.size) return false;
-  for (const message of cached.list) {
-    if (messages.get(message.id) !== message) return false;
-  }
-  return true;
-};
+const isCurrentOrder = ({ size, list }: OrderedMessages, messages: Map<string, PiReducerMessage>): boolean => (
+  size === messages.size && list.every((message) => messages.get(message.id) === message)
+);
 
+/** Every message once, oldest first, also when a live and a stored id name the same one. */
 export const uniqueSessionMessages = (session: PiReducerSessionState): PiReducerMessage[] => {
-  const cached = orderedMessagesByMap.get(session.messages);
-  if (cached && isCachedListCurrent(cached, session.messages)) return cached.list;
+  const { messages } = session;
+  const cached = orderedMessagesByMap.get(messages);
+  if (cached && isCurrentOrder(cached, messages)) return cached.list;
 
   const seen = new Set<string>();
-  const messages: PiReducerMessage[] = [];
-  for (const message of session.messages.values()) {
+  const list: PiReducerMessage[] = [];
+  for (const message of messages.values()) {
     if (seen.has(message.id)) continue;
     seen.add(message.id);
-    messages.push(message);
+    list.push(message);
   }
-  for (let index = 1; index < messages.length; index += 1) {
-    const previous = messages[index - 1];
-    const current = messages[index];
-    if (!previous || !current || current.createdAt >= previous.createdAt) continue;
-    messages.sort((left, right) => left.createdAt - right.createdAt);
-    break;
+  if (list.some((message, index) => index > 0 && message.createdAt < list[index - 1].createdAt)) {
+    list.sort((left, right) => left.createdAt - right.createdAt);
   }
-  orderedMessagesByMap.set(session.messages, { size: session.messages.size, list: messages });
-  return messages;
+  orderedMessagesByMap.set(messages, { size: messages.size, list });
+  return list;
 };
 
-export const findReusablePersistedUser = (
+// ---------------------------------------------------------------------------
+// Live ids
+//
+// Live events name a message before Pi has stored it. Once a read brought the
+// stored one, the live id must lead to that same message instead of adding a
+// second copy.
+// ---------------------------------------------------------------------------
+
+const isLiveUserMessageId = (messageId: string, sessionId: string): boolean => (
+  messageId.startsWith(`user-${sessionId}-`)
+);
+
+/** Stored and live copies of one prompt are created this close together. */
+const SAME_PROMPT_WINDOW_MS = 250;
+
+const findStoredPrompt = (
   session: PiReducerSessionState,
   text: string,
   createdAt: number,
 ): PiReducerMessage | undefined => {
   if (!text) return undefined;
+  const distance = (message: PiReducerMessage) => Math.abs(message.createdAt - createdAt);
   let closest: PiReducerMessage | undefined;
-  let closestDistance = Number.POSITIVE_INFINITY;
   for (const candidate of uniqueSessionMessages(session)) {
-    if (
-      candidate.role !== 'user'
-      || candidate.text !== text
-      || isSyntheticUserMessageId(candidate.id, session.sessionId)
-    ) {
-      continue;
-    }
-    const distance = Math.abs(candidate.createdAt - createdAt);
-    if (distance <= USER_MESSAGE_RECONCILE_WINDOW_MS && distance < closestDistance) {
-      closest = candidate;
-      closestDistance = distance;
-    }
+    if (candidate.role !== 'user' || candidate.text !== text || isLiveUserMessageId(candidate.id, session.sessionId)) continue;
+    if (distance(candidate) > SAME_PROMPT_WINDOW_MS) continue;
+    if (!closest || distance(candidate) < distance(closest)) closest = candidate;
   }
   return closest;
 };
 
+/** Store `message` under `key`, or the stored prompt it is the live copy of. */
 export const aliasSyntheticUserIfPersisted = (
   session: PiReducerSessionState,
   key: string,
   message: PiReducerMessage,
 ): void => {
-  if (
-    message.role === 'user'
-    && isSyntheticUserMessageId(key, session.sessionId)
-  ) {
-    const persisted = findReusablePersistedUser(session, message.text, message.createdAt);
-    if (persisted) {
-      session.messages.set(key, persisted);
-      return;
-    }
-  }
-  session.messages.set(key, message);
+  const stored = message.role === 'user' && isLiveUserMessageId(key, session.sessionId)
+    ? findStoredPrompt(session, message.text, message.createdAt)
+    : undefined;
+  session.messages.set(key, stored ?? message);
 };
 
-export const resolveParentId = (session: PiReducerSessionState, parentId?: string): string | undefined => {
+export const resolveParentId = (session: PiReducerSessionState, parentId?: string | null): string | undefined => {
   if (!parentId) return undefined;
-  const direct = session.messages.get(parentId)?.id;
-  if (direct) return direct;
-  if (isSyntheticUserMessageId(parentId, session.sessionId)) {
-    const messages = uniqueSessionMessages(session);
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const candidate = messages[index];
-      if (candidate?.role === 'user') return candidate.id;
-    }
-  }
-  return parentId;
+  const known = session.messages.get(parentId)?.id;
+  if (known) return known;
+  if (!isLiveUserMessageId(parentId, session.sessionId)) return parentId;
+  return findLast(uniqueSessionMessages(session), (message) => message.role === 'user')?.id ?? parentId;
 };
 
-export const ensureMessage = (
-  session: PiReducerSessionState,
-  payload: PiMessageStartPayload,
-  directory: string,
-): PiReducerMessage => {
-  const existing = session.messages.get(payload.messageId);
-  if (existing) return existing;
-  if (
-    payload.role === 'user'
-    && isSyntheticUserMessageId(payload.messageId, session.sessionId)
-  ) {
-    const persisted = findReusablePersistedUser(session, payload.text ?? '', payload.startedAt);
-    if (persisted) {
-      session.messages.set(payload.messageId, persisted);
-      return persisted;
-    }
-  }
-  const parentId = resolveParentId(session, payload.parentId);
-  const message: PiReducerMessage = {
-    id: payload.messageId,
-    sessionId: session.sessionId,
-    directory,
-    role: payload.role,
-    ...(parentId ? { parentId } : {}),
-    createdAt: payload.startedAt,
-    text: payload.role === 'user' ? payload.text ?? '' : '',
-    thinking: '',
-    streaming: payload.role === 'assistant',
-    ...(payload.model ? { model: payload.model } : {}),
-    ...(payload.thinkingLevel ? { thinkingLevel: payload.thinkingLevel } : {}),
-  };
-  session.messages.set(payload.messageId, message);
-  if (payload.role === 'user' && payload.files?.length) {
-    const order: string[] = [];
-    for (const file of payload.files) {
-      const part: PiReducerMessagePart = {
-        id: file.id,
-        index: file.index,
-        type: 'file',
-        text: '',
-        streaming: false,
-        file: {
-          ...(file.mime ? { mime: file.mime } : {}),
-          ...(file.filename ? { filename: file.filename } : {}),
-          ...(file.url ? { url: file.url } : {}),
-        },
-      };
-      session.parts.set(part.id, part);
-      order.push(part.id);
-    }
-    session.partOrder.set(message.id, order);
-  }
-  return message;
-};
-
-export const ensureTextPart = (
-  session: PiReducerSessionState,
-  message: PiReducerMessage,
-  type: 'text' | 'thinking',
-  partId?: string,
-): PiReducerMessagePart => {
-  const id = partId ?? `${message.id}:${type}`;
-  const existing = session.parts.get(id);
-  if (existing) return existing;
-  const part: PiReducerMessagePart = {
-    id,
-    index: (session.partOrder.get(message.id) ?? []).length,
-    type,
-    text: '',
-    streaming: true,
-  };
-  session.parts.set(id, part);
-  const order = [...(session.partOrder.get(message.id) ?? [])];
-  if (!order.includes(part.id)) order.push(part.id);
-  session.partOrder.set(message.id, order);
-  return part;
-};
-
-export const assembleMessageText = (session: PiReducerSessionState, messageId: string): {
-  text: string;
-  thinking: string;
-} => {
-  const message = session.messages.get(messageId);
-  if (!message) return { text: '', thinking: '' };
-  const order = session.partOrder.get(messageId) ?? [];
-  let text = '';
-  let thinking = '';
-  for (const partId of order) {
-    const part = session.parts.get(partId);
-    if (!part) continue;
-    if (part.type === 'text') text += part.text;
-    else if (part.type === 'thinking') thinking += part.text;
-  }
-  return { text, thinking };
-};
-
-export const finalizeAssembledParts = (
-  session: PiReducerSessionState,
-  messageId: string,
-  type: 'text' | 'thinking',
-  canonical: string,
-): void => {
-  const order = session.partOrder.get(messageId) ?? [];
-  const parts = order
-    .map((partId) => session.parts.get(partId))
-    .filter((part): part is PiReducerMessagePart => part?.type === type);
-  if (parts.length === 0) {
-    if (!canonical) return;
-    const message = session.messages.get(messageId);
-    if (!message) return;
-    const part = ensureTextPart(session, message, type);
-    session.parts.set(part.id, { ...part, text: canonical, streaming: false });
-    return;
-  }
-  const [primary, ...extras] = parts;
-  if (!primary) return;
-  session.parts.set(primary.id, { ...primary, text: canonical, streaming: false });
-  for (const extra of extras) {
-    session.parts.set(extra.id, { ...extra, text: '', streaming: false });
-  }
-};
-
+/**
+ * The reply an event names. An id nobody has seen belongs to the reply still
+ * running, or else to a reply that ends the transcript.
+ */
 export const resolveAssistantMessage = (
   session: PiReducerSessionState,
   messageId: string,
 ): PiReducerMessage | undefined => {
   const direct = session.messages.get(messageId);
-  if (direct && direct.role === 'assistant') return direct;
+  if (direct?.role === 'assistant') return direct;
   const messages = uniqueSessionMessages(session);
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const candidate = messages[index];
-    if (candidate.role === 'assistant' && (candidate.streaming || candidate.durationMs === undefined)) {
-      session.messages.set(messageId, candidate);
-      if (!session.partOrder.has(messageId) && session.partOrder.has(candidate.id)) {
-        session.partOrder.set(messageId, session.partOrder.get(candidate.id)!);
-      }
-      return candidate;
-    }
-  }
-  const trailing = messages[messages.length - 1];
-  if (trailing && trailing.role === 'assistant') {
-    session.messages.set(messageId, trailing);
-    if (!session.partOrder.has(messageId) && session.partOrder.has(trailing.id)) {
-      session.partOrder.set(messageId, session.partOrder.get(trailing.id)!);
-    }
-    return trailing;
-  }
-  return undefined;
+  const last = messages.at(-1);
+  const reply = findLast(messages, (message) => (
+    message.role === 'assistant' && (message.streaming || message.durationMs === undefined)
+  )) ?? (last?.role === 'assistant' ? last : undefined);
+  if (!reply) return undefined;
+  session.messages.set(messageId, reply);
+  const order = session.partOrder.get(reply.id);
+  if (order && !session.partOrder.has(messageId)) session.partOrder.set(messageId, order);
+  return reply;
 };
 
-export const settleStreamingParts = (
+// ---------------------------------------------------------------------------
+// Messages and their parts
+// ---------------------------------------------------------------------------
+
+/** Add the message an event starts, unless it is already there. */
+export const startMessage = (session: PiReducerSessionState, payload: PiMessageStartPayload): void => {
+  const { messageId, role, files } = payload;
+  if (session.messages.has(messageId)) return;
+  const message = definedFields<PiReducerMessage>({
+    id: messageId,
+    sessionId: session.sessionId,
+    directory: session.directory,
+    role,
+    parentId: resolveParentId(session, payload.parentId),
+    createdAt: payload.startedAt,
+    text: role === 'user' ? payload.text ?? '' : '',
+    thinking: '',
+    streaming: role === 'assistant',
+    model: payload.model,
+    thinkingLevel: payload.thinkingLevel,
+  });
+  aliasSyntheticUserIfPersisted(session, messageId, message);
+  if (session.messages.get(messageId) !== message || !files?.length) return;
+  session.partOrder.set(messageId, files.map((file) => file.id));
+  for (const { id, index, mime, filename, url } of files) {
+    session.parts.set(id, { id, index, type: 'file', text: '', streaming: false, file: definedFields({ mime, filename, url }) });
+  }
+};
+
+/** Add a part at the end of a message. */
+export const appendPart = (
   session: PiReducerSessionState,
   messageId: string,
-  match: (part: PiReducerMessagePart) => boolean,
+  part: Omit<PiReducerMessagePart, 'index'>,
 ): void => {
-  const order = new Set(session.partOrder.get(messageId) ?? []);
-  if (order.size === 0) return;
-  for (const [id, part] of session.parts) {
-    if (!part.streaming || !match(part)) continue;
-    if (!order.has(part.id) && !order.has(id)) continue;
-    session.parts.set(id, { ...part, streaming: false });
-  }
+  const order = session.partOrder.get(messageId) ?? [];
+  session.parts.set(part.id, { ...part, index: order.length });
+  if (!order.includes(part.id)) session.partOrder = new Map(session.partOrder).set(messageId, [...order, part.id]);
 };
 
+export const partsOf = (session: PiReducerSessionState, messageId: string): PiReducerMessagePart[] => (
+  (session.partOrder.get(messageId) ?? []).flatMap((partId) => session.parts.get(partId) ?? [])
+);
+
+/** Give a reply its final text or thinking. */
+export const finalizeParts = (
+  session: PiReducerSessionState,
+  messageId: string,
+  type: 'text' | 'thinking',
+  final: string,
+): void => {
+  const parts = partsOf(session, messageId).filter((part) => part.type === type);
+  if (parts.length === 0) {
+    if (final) appendPart(session, messageId, { id: `${messageId}:${type}`, type, text: final, streaming: false });
+    return;
+  }
+  // A reply can alternate thinking and text. When the blocks already add up
+  // to the final text, each keeps its place; only a mismatch is folded into
+  // the first one.
+  const addsUp = parts.map((part) => part.text).join('') === final;
+  parts.forEach((part, index) => {
+    const text = addsUp ? part.text : index === 0 ? final : '';
+    session.parts.set(part.id, { ...part, text, streaming: false });
+  });
+};
+
+/** Thinking is over as soon as an answer or a tool follows it. */
 export const settleThinkingParts = (session: PiReducerSessionState, messageId: string): void => {
-  settleStreamingParts(session, messageId, (part) => part.type === 'thinking');
+  for (const part of partsOf(session, messageId)) {
+    if (part.type === 'thinking' && part.streaming) session.parts.set(part.id, { ...part, streaming: false });
+  }
 };

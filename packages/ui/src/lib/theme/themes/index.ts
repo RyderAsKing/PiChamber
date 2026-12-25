@@ -19,33 +19,20 @@ export const themes: Theme[] = [
   pichamberDarkTheme,
   flexokiLightTheme,
   flexokiDarkTheme,
-  ...presetThemes.filter(
-    (theme) =>
-      theme.metadata.id !== 'pichamber-light' &&
-      theme.metadata.id !== 'pichamber-dark' &&
-      theme.metadata.id !== 'pichamber-light' &&
-      theme.metadata.id !== 'pichamber-dark',
-  ),
+  ...presetThemes,
 ];
 
+/** What the default themes were called before they were renamed. */
+const RENAMED_THEMES: Record<string, string> = {
+  'app-light': DEFAULT_LIGHT_THEME_ID,
+  'app-dark': DEFAULT_DARK_THEME_ID,
+};
+
 export function getThemeById(id: string): Theme | undefined {
-  // Back-compat for renames.
-  const resolvedId =
-    id === 'app-light' || id === 'pichamber-light' ? 'pichamber-light' :
-    id === 'app-dark' || id === 'pichamber-dark' ? 'pichamber-dark' :
-    id;
-
-  return themes.find(theme => theme.metadata.id === resolvedId);
+  const currentId = RENAMED_THEMES[id] ?? id;
+  return themes.find((theme) => theme.metadata.id === currentId);
 }
 
-export function getDefaultTheme(prefersDark: boolean): Theme {
-  const variant: Theme['metadata']['variant'] = prefersDark ? 'dark' : 'light';
-
-  const defaultId = prefersDark ? DEFAULT_DARK_THEME_ID : DEFAULT_LIGHT_THEME_ID;
-  const defaultTheme = getThemeById(defaultId);
-  if (defaultTheme && defaultTheme.metadata.variant === variant) {
-    return defaultTheme;
-  }
-
-  return themes.find((theme) => theme.metadata.variant === variant) ?? themes[0] ?? flexokiLightTheme;
-}
+export const getDefaultTheme = (prefersDark: boolean): Theme => (
+  prefersDark ? pichamberDarkTheme : pichamberLightTheme
+);

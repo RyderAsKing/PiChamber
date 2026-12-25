@@ -1,184 +1,83 @@
 import React from 'react';
 import { cn } from '@/lib/utils';
+import { useNarrowWindow } from '@/lib/device';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { useUIStore } from '@/stores/useUIStore';
+import { ResizeHandle } from './ResizeHandle';
 import { usePanelSlide } from './usePanelSlide';
 
-const SIDEBAR_CONTENT_WIDTH = 280;
-const SIDEBAR_MIN_WIDTH = 280;
-const SIDEBAR_MAX_WIDTH = 500;
+const MIN_WIDTH = 280;
+const MAX_WIDTH = 500;
 
-interface SidebarProps {
-    isOpen: boolean;
-    isMobile: boolean;
-    children: React.ReactNode;
-    className?: string;
-    /** Optional fixed strip above the scrollable sidebar content. */
-    topBar?: React.ReactNode;
-}
+const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, width));
 
-export const Sidebar: React.FC<SidebarProps> = ({ isOpen, isMobile, children, className, topBar }) => {
-    
-    const sidebarWidth = useUIStore((state) => state.sidebarWidth);
-    const setSidebarWidth = useUIStore((state) => state.setSidebarWidth);
-    const [isResizing, setIsResizing] = React.useState(false);
-    const startXRef = React.useRef(0);
-    const startWidthRef = React.useRef(sidebarWidth || SIDEBAR_CONTENT_WIDTH);
-    const resizingWidthRef = React.useRef<number | null>(null);
-    const activeResizePointerIDRef = React.useRef<number | null>(null);
-    const sidebarRef = React.useRef<HTMLElement | null>(null);
+/**
+ * The sessions sidebar: slides in and out, and resizes from its right edge.
+ * In a narrow window it lies over the chat, which would not fit beside it.
+ */
+export const Sidebar: React.FC<{ isOpen: boolean; onClose: () => void; children: React.ReactNode }> = ({ isOpen, onClose, children }) => {
+  const sidebarWidth = useUIStore((state) => state.sidebarWidth);
+  const setSidebarWidth = useUIStore((state) => state.setSidebarWidth);
+  const slide = usePanelSlide(isOpen);
+  const narrow = useNarrowWindow();
+  const sidebarRef = React.useRef<HTMLElement | null>(null);
+  const [isResizing, setIsResizing] = React.useState(false);
 
-    const clampSidebarWidth = React.useCallback((value: number) => {
-        return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, value));
-    }, []);
+  const openWidth = clampWidth(sidebarWidth || MIN_WIDTH);
+  const widthStyle = (width: number) => {
+    const value = narrow ? `min(${width}px, 85vw)` : `${width}px`;
+    return { width: value, minWidth: value, maxWidth: value };
+  };
+  const drawWidth = (width: number) => {
+    const sidebar = sidebarRef.current;
+    if (!sidebar) return;
+    Object.assign(sidebar.style, widthStyle(width));
+    sidebar.style.setProperty('--oc-left-sidebar-width', `${width}px`);
+  };
 
-    const applyLiveWidth = React.useCallback((nextWidth: number) => {
-        const sidebar = sidebarRef.current;
-        if (!sidebar) {
-            return;
-        }
-
-        sidebar.style.width = `${nextWidth}px`;
-        sidebar.style.minWidth = `${nextWidth}px`;
-        sidebar.style.maxWidth = `${nextWidth}px`;
-        sidebar.style.setProperty('--oc-left-sidebar-width', `${nextWidth}px`);
-    }, []);
-
-    React.useEffect(() => {
-        if (isMobile && isResizing) {
-            setIsResizing(false);
-        }
-    }, [isMobile, isResizing]);
-
-    React.useEffect(() => {
-        if (!isResizing) {
-            resizingWidthRef.current = null;
-            activeResizePointerIDRef.current = null;
-        }
-    }, [isResizing]);
-
-    const slide = usePanelSlide(isOpen);
-
-    if (isMobile) {
-        return null;
-    }
-
-    const openWidth = Math.min(
-        SIDEBAR_MAX_WIDTH,
-        Math.max(SIDEBAR_MIN_WIDTH, sidebarWidth || SIDEBAR_CONTENT_WIDTH)
-    );
-    const appliedWidth = slide.layoutVisible ? openWidth : 0;
-
-    const handlePointerDown = (event: React.PointerEvent) => {
-        if (!isOpen) {
-            return;
-        }
-
-        try {
-            event.currentTarget.setPointerCapture(event.pointerId);
-        } catch {
-            // ignore
-        }
-
-        activeResizePointerIDRef.current = event.pointerId;
-        setIsResizing(true);
-        startXRef.current = event.clientX;
-        startWidthRef.current = appliedWidth;
-        resizingWidthRef.current = appliedWidth;
-        applyLiveWidth(appliedWidth);
-        event.preventDefault();
-    };
-
-    const handlePointerMove = (event: React.PointerEvent) => {
-        if (isMobile || !isResizing || activeResizePointerIDRef.current !== event.pointerId) {
-            return;
-        }
-
-        const delta = event.clientX - startXRef.current;
-        const nextWidth = clampSidebarWidth(startWidthRef.current + delta);
-        if (resizingWidthRef.current === nextWidth) {
-            return;
-        }
-
-        resizingWidthRef.current = nextWidth;
-        applyLiveWidth(nextWidth);
-    };
-
-    const handlePointerEnd = (event: React.PointerEvent) => {
-        if (activeResizePointerIDRef.current !== event.pointerId || isMobile) {
-            return;
-        }
-
-        try {
-            event.currentTarget.releasePointerCapture(event.pointerId);
-        } catch {
-            // ignore
-        }
-
-        const finalWidth = clampSidebarWidth(resizingWidthRef.current ?? appliedWidth);
-        activeResizePointerIDRef.current = null;
-        resizingWidthRef.current = null;
-        setIsResizing(false);
-        setSidebarWidth(finalWidth);
-    };
-
-    const currentWidth = isResizing ? (resizingWidthRef.current ?? appliedWidth) : appliedWidth;
-    const layoutWidth = isResizing ? currentWidth : appliedWidth;
-
-    return (
-        <aside
-            ref={sidebarRef}
-            className={cn(
-                'relative flex h-full overflow-hidden motion-reduce:transition-none',
-                'bg-sidebar',
-                className,
-            )}
-            style={{
-                width: `${layoutWidth}px`,
-                minWidth: `${layoutWidth}px`,
-                maxWidth: `${layoutWidth}px`,
-                ['--oc-left-sidebar-width' as string]: `${isResizing ? currentWidth : openWidth}px`,
-                overflowX: 'clip',
-                transform: isResizing || slide.slidIn ? 'translateX(0)' : 'translateX(-100%)',
-                transition: isResizing ? 'none' : slide.transition,
-            }}
-            aria-hidden={!isOpen || layoutWidth === 0}
-        >
-            {isOpen && (
-                <div
-                    className="pointer-events-none absolute inset-0 z-30 shadow-[inset_-2px_0_10px_-2px_rgb(0_0_0_/_0.06)]"
-                    aria-hidden="true"
-                />
-            )}
-            {isOpen && (
-                <div
-                    className={cn(
-                        'absolute right-0 top-0 z-20 h-full w-[3px] cursor-col-resize hover:bg-[var(--interactive-border)]/80 transition-colors',
-                        isResizing && 'bg-[var(--interactive-border)]'
-                    )}
-                    onPointerDown={handlePointerDown}
-                    onPointerMove={handlePointerMove}
-                    onPointerUp={handlePointerEnd}
-                    onPointerCancel={handlePointerEnd}
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label={"Resize left panel"}
-                />
-            )}
+  return (
+    <>
+      {narrow && isOpen ? <button type="button" aria-label="Close sidebar" className="absolute inset-0 z-40 bg-black/25" onClick={onClose} /> : null}
+      <aside
+        ref={sidebarRef}
+        className={cn('flex h-full overflow-hidden bg-sidebar motion-reduce:transition-none', narrow ? 'absolute left-0 top-0 z-50' : 'relative')}
+        style={{
+          ...widthStyle(slide.layoutVisible ? openWidth : 0),
+          ['--oc-left-sidebar-width' as string]: `${openWidth}px`,
+          overflowX: 'clip',
+          transform: isResizing || slide.slidIn ? 'translateX(0)' : 'translateX(-100%)',
+          transition: isResizing ? 'none' : slide.transition,
+        }}
+        aria-hidden={!isOpen || !slide.layoutVisible}
+      >
+        {isOpen && (
+          <>
             <div
-                className={cn(
-                    'relative z-10 flex h-full shrink-0 flex-col',
-                    isResizing && 'pointer-events-none',
-                    !isOpen && 'pointer-events-none select-none',
-                )}
-                style={{ width: 'var(--oc-left-sidebar-width)', overflowX: 'hidden' }}
-                aria-hidden={!isOpen}
-            >
-                {topBar}
-                <div className="min-h-0 flex-1 overflow-y-auto">
-                    <ErrorBoundary>{children}</ErrorBoundary>
-                </div>
-            </div>
-        </aside>
-    );
+              className="pointer-events-none absolute inset-0 z-30 shadow-[inset_-2px_0_10px_-2px_rgb(0_0_0_/_0.06)]"
+              aria-hidden="true"
+            />
+            {narrow ? null : (
+              <ResizeHandle
+                edge="right"
+                label="Resize left panel"
+                width={openWidth}
+                clamp={clampWidth}
+                onDrag={drawWidth}
+                onActive={setIsResizing}
+                onEnd={setSidebarWidth}
+              />
+            )}
+          </>
+        )}
+        <div
+          className={cn('relative z-10 flex h-full max-w-full shrink-0 flex-col', (isResizing || !isOpen) && 'pointer-events-none', !isOpen && 'select-none')}
+          style={{ width: narrow ? '100%' : 'var(--oc-left-sidebar-width)', overflowX: 'hidden' }}
+        >
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <ErrorBoundary>{children}</ErrorBoundary>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
 };

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -21,7 +21,10 @@ const DOCKER_WORKSPACE = '/home/pichamber/workspaces';
 // userMessageRenderingMode, collapsibleUserMessages, stickyUserHeader,
 // promptNavigatorEnabled, wideChatLayoutEnabled,
 // showSplitAssistantMessageActions, directoryShowHidden, gitmojiEnabled,
-// notifyOnSubtasks, notifyOnQuestion, notificationTemplates,
+// notifyOnSubtasks, notifyOnQuestion, notificationTemplates, cornerRadius,
+// summarizeLastMessage, summaryThreshold, summaryLength, maxLastMessageLength,
+// zenModel, gitProviderId, gitModelId, autoCreateWorktree,
+// securityScopedBookmarks,
 // desktopWindowControlsPosition/Style (local). persistChatDraft was local-only
 // UI state and was never part of the server allowlists.
 const PORTABLE_FIELDS = new Set([
@@ -29,12 +32,9 @@ const PORTABLE_FIELDS = new Set([
   'splashBgLight', 'splashFgLight', 'splashBgDark', 'splashFgDark',
   'showDeletionDialog', 'nativeNotificationsEnabled', 'notificationMode',
   'notifyOnCompletion', 'notifyOnError', 'notifyOnInputNeeded',
-  'summarizeLastMessage', 'summaryThreshold', 'summaryLength',
-  'maxLastMessageLength',
   'autoDeleteEnabled', 'autoSaveEnabled', 'autoDeleteAfterDays', 'sessionRetentionAction',
   'defaultModel', 'defaultVariant', 'smallModelUseDefault', 'smallModelOverride',
   'followUpBehavior', 'queueModeEnabled',
-  'zenModel', 'gitProviderId', 'gitModelId',
   'timeFormatPreference',
   'weekStartPreference',
   'sidebarViewMode',
@@ -42,14 +42,14 @@ const PORTABLE_FIELDS = new Set([
   'expandedEditorToolbar',
   'wrapLinesByDefault',
   'fontSize', 'terminalFontSize', 'editorFontSize', 'uiFont', 'monoFont', 'padding',
-  'cornerRadius', 'inputBarOffset', 'shortcutOverrides', 'commandTriggers',
+  'inputBarOffset', 'shortcutOverrides', 'commandTriggers',
   'favoriteModels', 'hiddenModels', 'collapsedModelProviders', 'recentModels',
   'recentAgents', 'recentEfforts', 'diffLayoutPreference', 'showAllAgentResponses', 'gitChangesViewMode',
   'filesViewShowGitignored',
-  'responseStyleEnabled', 'responseStylePreset', 'responseStyleCustomInstructions',
   'draftStarters', 'draftStartersVisible', 'draftStartersScheduleTaskAdded', 'draftWallpaper', 'draftWallpaperMotion',
   'draftWallpaperPicture', 'draftWallpaperInSessions', 'draftWallpaperImageVersion',
-  'autoCreateWorktree', 'globalBehaviorPrompt', 'skillCatalogs',
+  // No longer read; kept because they hold what somebody wrote.
+  'globalBehaviorPrompt', 'skillCatalogs',
 ]);
 
 // These values describe one host or device. Secrets are local too, so they can
@@ -57,7 +57,7 @@ const PORTABLE_FIELDS = new Set([
 // portable file.
 const LOCAL_FIELDS = new Set([
   'lastDirectory', 'homeDirectory', 'projects', 'activeProjectId', 'sandboxDefaults',
-  'securityScopedBookmarks', 'pinnedDirectories', 'defaultProjectsDir', 'openInAppId',
+  'pinnedDirectories', 'defaultProjectsDir', 'openInAppId',
   'terminalShell', 'terminalLoginShells', 'desktopLanAccessEnabled',
   'desktopKeepAwakeEnabled', 'desktopProcessPerformanceRecordingEnabled',
   'desktopMinimizeToTrayEnabled', 'desktopCloseToTrayEnabled', 'desktopMacMenuBarEnabled',
@@ -115,9 +115,9 @@ const selectFields = (value, fields) => Object.fromEntries(
   Object.entries(value).filter(([key]) => fields.has(key)),
 );
 
-const readRecord = async (file, fs) => {
+const readRecord = async (file) => {
   try {
-    const raw = await fs.readFile(file, 'utf8');
+    const raw = await readFile(file, 'utf8');
     if (Buffer.byteLength(raw) > MAX_SETTINGS_BYTES) throw new Error('UI_SETTINGS_INVALID');
     return validateRecord(JSON.parse(raw));
   } catch (error) {
@@ -185,10 +185,10 @@ const carrySandboxSettings = (incoming, current) => {
   });
 };
 
-const writeRecord = async (file, value, fs) => {
+const writeRecord = async (file, value) => {
   const serialized = `${JSON.stringify(value, null, 2)}\n`;
   if (Buffer.byteLength(serialized) > MAX_SETTINGS_BYTES) throw new Error('UI_SETTINGS_INVALID');
-  await writeFileAtomic(file, serialized, { fs });
+  await writeFileAtomic(file, serialized);
 };
 
 const expandHome = (value) => {
@@ -209,8 +209,6 @@ export const createPiUiSettingsStore = ({
   file = join(resolvePiChamberDataDir(), 'settings.json'),
   runtimeFile = join(dirname(file), 'runtime-state.json'),
   initialLocalSettings = {},
-  fs = { chmod, mkdir, readFile, readlink, realpath, rename, rm, writeFile },
-  isDirectory = isDirectoryOnThisHost,
 } = {}) => {
   let mutation = Promise.resolve();
 
@@ -218,7 +216,7 @@ export const createPiUiSettingsStore = ({
   // just pointed at this server can send the path it had open on its previous
   // one (a Windows path to a Linux host). Such a path is neither stored nor
   // returned, so the client falls back to this host's home.
-  const isUsableLastDirectory = async (value) => typeof value === 'string' && value.length > 0 && await isDirectory(value);
+  const isUsableLastDirectory = async (value) => typeof value === 'string' && value.length > 0 && await isDirectoryOnThisHost(value);
   const withUsableLastDirectory = async (settings) => {
     if (!Object.hasOwn(settings, 'lastDirectory') || await isUsableLastDirectory(settings.lastDirectory)) return settings;
     const { lastDirectory: _unusable, ...rest } = settings;
@@ -226,8 +224,8 @@ export const createPiUiSettingsStore = ({
   };
 
   const readLocked = async () => {
-    const portableRoot = await readRecord(file, fs);
-    const runtimeRoot = await readRecord(runtimeFile, fs);
+    const portableRoot = await readRecord(file);
+    const runtimeRoot = await readRecord(runtimeFile);
     const migrated = portableRoot[PORTABLE_SETTINGS_MARKER] === PORTABLE_SETTINGS_VERSION;
     const retention = hasRetentionDecision(portableRoot)
       ? null
@@ -254,15 +252,15 @@ export const createPiUiSettingsStore = ({
       };
       // Local state goes first. A failure cannot strand host state only in a
       // portable file that a later successful write might replace.
-      await writeRecord(runtimeFile, migratedRuntime, fs);
-      await writeRecord(file, migratedPortable, fs);
+      await writeRecord(runtimeFile, migratedRuntime);
+      await writeRecord(file, migratedPortable);
       return { ...selectFields(migratedPortable, PORTABLE_FIELDS), ...selectFields(migratedRuntime, LOCAL_FIELDS) };
     }
 
     if (retention) {
       // Rewrite only the portable file; local state is already in its own file.
       const decidedPortable = { ...portableRoot, ...retention };
-      await writeRecord(file, decidedPortable, fs);
+      await writeRecord(file, decidedPortable);
       return {
         ...selectFields(decidedPortable, PORTABLE_FIELDS),
         ...selectFields(runtimeRoot, LOCAL_FIELDS),
@@ -322,8 +320,8 @@ export const createPiUiSettingsStore = ({
         ...selectFields(current, LOCAL_FIELDS),
         ...localChanges,
       });
-      await writeRecord(runtimeFile, nextRuntime, fs);
-      await writeRecord(file, nextPortable, fs);
+      await writeRecord(runtimeFile, nextRuntime);
+      await writeRecord(file, nextPortable);
       return { ...selectFields(nextPortable, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });
   };
@@ -350,7 +348,7 @@ export const createPiUiSettingsStore = ({
         ...selectFields(current, LOCAL_FIELDS),
         projects: projects.map((project) => (isRecord(project) && project.id === projectId ? { ...project, sandbox } : project)),
       });
-      await writeRecord(runtimeFile, nextRuntime, fs);
+      await writeRecord(runtimeFile, nextRuntime);
       return { ...selectFields(current, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });
   };
@@ -373,7 +371,7 @@ export const createPiUiSettingsStore = ({
       if (stored.invalid && patch.mode === undefined) throw new ProjectSandboxSettingError('MODE');
       const sandboxDefaults = mergeSandboxDefaults(stored.defaults, patch);
       const nextRuntime = await withUsableLastDirectory({ ...selectFields(current, LOCAL_FIELDS), sandboxDefaults });
-      await writeRecord(runtimeFile, nextRuntime, fs);
+      await writeRecord(runtimeFile, nextRuntime);
       return { ...selectFields(current, PORTABLE_FIELDS), ...selectFields(nextRuntime, LOCAL_FIELDS) };
     });
   };

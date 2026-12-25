@@ -16,3 +16,9 @@ export const normalizeDirectoryPathKey = (value: string): string => {
 
   return normalized;
 };
+
+/** Puts the server's home in place of a leading `~`; without a known home the path stays as typed. */
+export const expandTilde = (path: string, home?: string | null): string => {
+  const trimmed = path.trim();
+  return home && /^~(?:$|[\\/])/.test(trimmed) ? `${home}${trimmed.slice(1)}` : trimmed;
+};

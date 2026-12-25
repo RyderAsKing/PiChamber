@@ -1,83 +1,52 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { mount, settle } from '@/test-kit/page';
+import { FakePi } from '@/sync/__tests__/fake-pi';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+
 import { getPiSessionStore } from '@/apps/pi-session-store';
-import { createReducerPartMap, type PiReducerSessionState } from '@/lib/pi/reducers/reducerTypes';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useUIStore } from '@/stores/useUIStore';
 import { ExtensionsSurface } from './ExtensionsSurface';
 
-const createTestSession = (sessionId: string, directory = '/repo'): PiReducerSessionState => ({
-  sessionId,
-  directory,
-  lastSequence: 0,
-  lifecycle: 'idle',
-  messages: new Map(),
-  partOrder: new Map(),
-  parts: createReducerPartMap(),
-  toolsByCallId: new Map(),
-  streamingMessages: new Set(),
-  queue: { steering: 0, followUp: 0 },
-  extensionStatuses: new Map(),
-  extensionWidgets: new Map(),
-  extensionDialogs: [],
-  extensionNotices: [],
-  extensionErrors: [],
+let pi: FakePi;
+let page: Awaited<ReturnType<typeof mount>>;
+const initial = useUIStore.getState();
+const say = (name: string, payload: object) => settle(() => pi.emit(name, 's1', payload as never));
+
+beforeEach(async () => {
+  pi = new FakePi();
+  getPiSessionStore().clear();
+  useUIStore.setState(initial, true);
+  useDirectoryStore.setState({ currentDirectory: '/repo' });
+  pi.add('s1');
+  await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
+  page = await mount(<ExtensionsSurface sessionId="s1" />);
+});
+afterEach(async () => {
+  await page.unmount();
+  pi.dispose();
 });
 
-describe('ExtensionsSurface', () => {
-  const store = getPiSessionStore();
+test('says what would show here while there is nothing; a status is not something', async () => {
+  await say('extension.status', { key: 'token-speed', text: 'TPS: 54.2 tok/s' });
+  expect(page.has('extensions-surface-empty')).toBe(true);
+  expect(page.text()).not.toContain('TPS');
+});
 
-  beforeEach(() => {
-    store.clear();
-  });
+test('a widget shows its lines in their colours and folds', async () => {
+  await say('extension.widget', { key: 'git-status', placement: 'belowEditor', lines: ['\x1b[38;2;255;100;100m3 files changed\x1b[0m', 'Branch: main'] });
+  expect(page.text()).toContain('below editor');
+  expect(page.find('3 files changed').style.color).toBe('rgb(255, 100, 100)');
+  const title = page.select('[aria-expanded=true]')[0]!;
+  await page.click(title);
+  expect([title.getAttribute('aria-expanded'), page.has('Branch: main')]).toEqual(['false', false]);
+});
 
-  test('renders empty state when session has no widgets', () => {
-    const markup = renderToStaticMarkup(<ExtensionsSurface sessionId="sess-empty" />);
-    expect(markup).toContain('Nothing from extensions yet');
-    expect(markup).toContain('data-testid="extensions-surface-empty"');
-  });
-
-  test('renders ctx.ui.setWidget content with preserved truecolor', () => {
-    const session = createTestSession('sess-1', '/repo');
-    session.extensionWidgets.set('git-status-widget', {
-      lines: ['\x1b[38;2;255;100;100m3 files changed\x1b[0m', 'Branch: main'],
-      placement: 'belowEditor',
-    });
-    store.getState().reducer.bySession.set('sess-1', session);
-
-    const markup = renderToStaticMarkup(<ExtensionsSurface sessionId="sess-1" />);
-    expect(markup).toContain('aria-label="Widgets"');
-    expect(markup).toContain('Git Status Widget');
-    expect(markup).toContain('below editor');
-    expect(markup).toContain('3 files changed');
-    expect(markup).toContain('color:rgb(255, 100, 100)');
-    expect(markup).toContain('Branch: main');
-    expect(markup).not.toContain('\x1b');
-  });
-
-  test('lists the session panels with their attention and rail controls', () => {
-    const session = createTestSession('sess-3', '/repo');
-    session.extensionPanels = new Map([
-      ['crew', { id: 'crew', title: 'Crew', badge: '3 agents, 1 failed', attention: 'warning', blocks: [] }],
-      ['deploys', { id: 'deploys', title: 'Deploys', blocks: [] }],
-    ]);
-    store.getState().reducer.bySession.set('sess-3', session);
-    const markup = renderToStaticMarkup(<ExtensionsSurface sessionId="sess-3" />);
-    expect(markup).toContain('aria-label="Panels"');
-    expect(markup).toContain('Crew');
-    expect(markup).toContain('Deploys');
-    expect(markup).toContain('3 agents, 1 failed');
-    expect(markup).toContain('aria-label="Warning"');
-    expect(markup.match(/Hide from rail/g)?.length).toBe(2);
-    expect(markup).not.toContain('aria-label="Widgets"');
-  });
-
-  test('does not render statuses', () => {
-    const session = createTestSession('sess-2', '/repo');
-    session.extensionStatuses.set('token-speed', 'TPS: 54.2 tok/s');
-    store.getState().reducer.bySession.set('sess-2', session);
-
-    const markup = renderToStaticMarkup(<ExtensionsSurface sessionId="sess-2" />);
-    expect(markup).toContain('data-testid="extensions-surface-empty"');
-    expect(markup).not.toContain('TPS:');
-  });
+test('a panel opens, and leaves the rail and comes back', async () => {
+  await say('extension.panel', { id: 'crew', panel: { id: 'crew', title: 'Crew', badge: '3 agents, 1 failed', attention: 'warning', blocks: [] } });
+  expect(page.has('Warning')).toBe(true);
+  expect(page.text()).toContain('3 agents, 1 failed');
+  await page.click('Hide from rail');
+  expect(useUIStore.getState().contextRailHidden).toHaveLength(1);
+  await page.click('Show on rail');
+  expect(useUIStore.getState().contextRailHidden).toHaveLength(0);
 });

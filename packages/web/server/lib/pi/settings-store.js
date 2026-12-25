@@ -64,7 +64,6 @@ const mergeThinkingByModel = (current, incoming) => {
   return next;
 };
 
-const DEFAULT_RETRY_LIMIT = 3;
 const MIN_RETRY_LIMIT = 0;
 const MAX_RETRY_LIMIT = 10;
 
@@ -77,7 +76,7 @@ const normalizeRetryLimit = (value) => {
 // How extensions are told to draw their UI. `terminal` (the default) reports
 // Pi's TUI mode so `ctx.ui.custom()` components render; `dialogs` reports RPC
 // mode so extensions that branch on `ctx.mode` use Pi's standard dialogs.
-export const PI_EXTENSION_UI_MODES = ['terminal', 'dialogs'];
+const PI_EXTENSION_UI_MODES = ['terminal', 'dialogs'];
 
 const normalizeExtensionUi = (value) => {
   if (value === undefined || value === null) return undefined;
@@ -126,9 +125,6 @@ const normalize = (value) => {
  * Pi's settings.json: Pi remains authoritative when no PiChamber override is
  * configured, and credentials never enter this sidecar.
  */
-export const PI_MIN_RETRY_LIMIT = MIN_RETRY_LIMIT;
-export const PI_MAX_RETRY_LIMIT = MAX_RETRY_LIMIT;
-
 export const createPiSettingsStore = ({ file = join(resolvePiChamberDataDir(), 'pi', 'settings.json') } = {}) => {
   let writeChain = Promise.resolve();
 

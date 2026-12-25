@@ -24,24 +24,14 @@ import {
   visualFileName,
   type VisualDetails,
 } from './document';
-import { useNearViewport, usePageDocument } from './frameHooks';
-import { pageHeightKey, rememberPageHeight, rememberedPageHeight } from './frameHeights';
+import { useNearViewport, usePageDocument, usePageHeight, type PageHeightBounds } from './frameHooks';
 
 /**
  * Inline frames grow to fit their whole page, so it reads as part of the
  * reply instead of a box that scrolls. This only stops a page that keeps
  * growing (vh or 100% heights) from running away.
  */
-const INLINE_MAX_HEIGHT = 20_000;
-const MIN_HEIGHT = 80;
-const PLACEHOLDER_HEIGHT = 240;
-
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-
-interface VisualFrameProps {
-  details: VisualDetails;
-  allowNetwork: boolean;
-}
+const INLINE_BOUNDS: PageHeightBounds = { min: 80, max: 20_000 };
 
 /**
  * One sandboxed page. Listens for its own frame's height and link messages
@@ -119,62 +109,35 @@ export function PageFrame({
   );
 }
 
-export type FrameView = 'page' | 'code';
+type FrameView = 'page' | 'code';
 
-function ViewSwitch({ view, onChange }: { view: FrameView; onChange: (view: FrameView) => void }) {
+const copyPage = async (details: VisualDetails) => {
+  const result = await copyTextToClipboard(details.html);
+  if (result.ok) toast.success('Copied HTML');
+  else toast.error('Could not copy the HTML');
+};
+
+const downloadPage = (details: VisualDetails) => {
+  saveOrShareFile({
+    filename: visualFileName(details.title),
+    mimeType: 'text/html;charset=utf-8',
+    data: details.html,
+  }).catch(() => toast.error('Could not save the page'));
+};
+
+function PageMenu({ details, className, title }: { details: VisualDetails; className?: string; title?: string }) {
   return (
-    <div className="flex items-center gap-0.5" role="group" aria-label="View">
-      <Button variant="chip" size="xs" aria-pressed={view === 'page'} onClick={() => onChange('page')}>
-        {'Page'}
-      </Button>
-      <Button variant="chip" size="xs" aria-pressed={view === 'code'} onClick={() => onChange('code')}>
-        {'Code'}
-      </Button>
-    </div>
-  );
-}
-
-function useFrameActions(details: VisualDetails) {
-  const handleCopy = React.useCallback(async () => {
-    const result = await copyTextToClipboard(details.html);
-    if (result.ok) toast.success('Copied HTML');
-    else toast.error('Could not copy the HTML');
-  }, [details.html]);
-
-  const handleDownload = React.useCallback(() => {
-    saveOrShareFile({
-      filename: visualFileName(details.title),
-      mimeType: 'text/html;charset=utf-8',
-      data: details.html,
-    }).catch(() => toast.error('Could not save the page'));
-  }, [details.html, details.title]);
-
-  return { handleCopy, handleDownload };
-}
-
-/** Copy and Download as buttons, folded into one menu in a narrow header. */
-function FrameActions({ details }: { details: VisualDetails }) {
-  const { handleCopy, handleDownload } = useFrameActions(details);
-  return (
-    <div className="flex shrink-0 items-center gap-0.5">
-      <Button variant="ghost" size="xs" className="hidden text-muted-foreground @md:inline-flex" onClick={handleCopy} aria-label="Copy HTML" title="Copy HTML">
-        <Icon name="file-copy" className="size-3.5" />
-      </Button>
-      <Button variant="ghost" size="xs" className="hidden text-muted-foreground @md:inline-flex" onClick={handleDownload} aria-label="Download page" title="Download">
-        <Icon name="download" className="size-3.5" />
-      </Button>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="xs" className="text-muted-foreground @md:hidden" aria-label="More page actions">
-            <Icon name="more-fill" className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-40">
-          <DropdownMenuItem onSelect={() => void handleCopy()}>{'Copy HTML'}</DropdownMenuItem>
-          <DropdownMenuItem onSelect={handleDownload}>{'Download page'}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="xs" className={cn('text-muted-foreground', className)} aria-label="More page actions" title={title}>
+          <Icon name="more-fill" className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-40">
+        <DropdownMenuItem onSelect={() => void copyPage(details)}>{'Copy HTML'}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => downloadPage(details)}>{'Download page'}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -196,21 +159,19 @@ function PageCode({ html, className }: { html: string; className?: string }) {
   );
 }
 
-/** A page in a full-window dialog, with the Page/Code switch and its actions. */
-export function VisualExpandDialog({
-  details,
-  srcDoc,
+/** A full-window dialog with its title, extra actions and Close in one header row. */
+export function ExpandDialog({
+  title,
   open,
   onOpenChange,
-  view,
-  onViewChange,
+  actions,
+  children,
 }: {
-  details: VisualDetails;
-  srcDoc: string;
+  title: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  view: FrameView;
-  onViewChange: (view: FrameView) => void;
+  actions?: React.ReactNode;
+  children: React.ReactNode;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -220,33 +181,98 @@ export function VisualExpandDialog({
       >
         <div className="@container flex h-11 shrink-0 items-center gap-2 border-b border-border/60 pl-4 pr-2">
           <DialogTitle className="min-w-0 flex-1 truncate typography-ui-header font-medium leading-normal">
-            {details.title}
+            {title}
           </DialogTitle>
-          <ViewSwitch view={view} onChange={onViewChange} />
-          <span aria-hidden="true" className="mx-1 h-4 w-px bg-border/60" />
-          <FrameActions details={details} />
+          {actions}
           <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => onOpenChange(false)} aria-label="Close" title="Close">
             <Icon name="close" className="size-3.5" />
           </Button>
         </div>
-        {!open ? null : view === 'code' ? (
-          <PageCode html={details.html} className="min-h-0 flex-1" />
-        ) : (
-          <PageFrame title={details.title} srcDoc={srcDoc} className="min-h-0 flex-1" />
-        )}
+        {children}
       </DialogContent>
     </Dialog>
   );
 }
 
-const FIGURE_CLASS = 'my-3 overflow-hidden rounded-xl border border-border/60 bg-background';
-const HEADER_CLASS = '@container flex h-10 items-center gap-2 border-b border-border/60 pl-3.5 pr-1.5';
+/** Copy and Download fold into one menu in a narrow header. */
+function ExpandedPageActions({ details, view, onViewChange }: {
+  details: VisualDetails;
+  view: FrameView;
+  onViewChange: (view: FrameView) => void;
+}) {
+  const wideOnly = 'hidden text-muted-foreground @md:inline-flex';
+  return (
+    <>
+      <div className="flex items-center gap-0.5" role="group" aria-label="View">
+        <Button variant="chip" size="xs" aria-pressed={view === 'page'} onClick={() => onViewChange('page')}>
+          {'Page'}
+        </Button>
+        <Button variant="chip" size="xs" aria-pressed={view === 'code'} onClick={() => onViewChange('code')}>
+          {'Code'}
+        </Button>
+      </div>
+      <span aria-hidden="true" className="mx-1 h-4 w-px bg-border/60" />
+      <div className="flex shrink-0 items-center gap-0.5">
+        <Button variant="ghost" size="xs" className={wideOnly} onClick={() => void copyPage(details)} aria-label="Copy HTML" title="Copy HTML">
+          <Icon name="file-copy" className="size-3.5" />
+        </Button>
+        <Button variant="ghost" size="xs" className={wideOnly} onClick={() => downloadPage(details)} aria-label="Download page" title="Download">
+          <Icon name="download" className="size-3.5" />
+        </Button>
+        <PageMenu details={details} className="@md:hidden" />
+      </div>
+    </>
+  );
+}
+
+/**
+ * A page as tall as it asks to be within `bounds`, and its full-window view.
+ * The frame mounts once it comes near the viewport.
+ */
+export function FittedPage({ details, allowNetwork, bounds, expanded, onExpandedChange }: {
+  details: VisualDetails;
+  allowNetwork: boolean;
+  bounds: PageHeightBounds;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+}) {
+  const srcDoc = usePageDocument(details.html, allowNetwork);
+  const [view, setView] = React.useState<FrameView>('page');
+  const hostRef = React.useRef<HTMLDivElement | null>(null);
+  const mounted = useNearViewport(hostRef);
+  const { height, fitted, onHeight } = usePageHeight(details, bounds);
+
+  // Every opening starts on the page, whatever was shown last time.
+  React.useEffect(() => {
+    if (expanded) setView('page');
+  }, [expanded]);
+
+  return (
+    <>
+      <div ref={hostRef} style={{ height }} data-visual-page={fitted ? 'fitted' : 'loading'}>
+        {mounted ? <PageFrame title={details.title} srcDoc={srcDoc} style={{ height }} onHeight={onHeight} /> : null}
+      </div>
+      <ExpandDialog
+        title={details.title}
+        open={expanded}
+        onOpenChange={onExpandedChange}
+        actions={<ExpandedPageActions details={details} view={view} onViewChange={setView} />}
+      >
+        {!expanded ? null : view === 'code' ? (
+          <PageCode html={details.html} className="min-h-0 flex-1" />
+        ) : (
+          <PageFrame title={details.title} srcDoc={srcDoc} className="min-h-0 flex-1" />
+        )}
+      </ExpandDialog>
+    </>
+  );
+}
 
 /** A `render_choices` call still being written: its title and how much so far. */
-export function VisualDrawing({ title, size, label = 'Drawing page' }: { title?: string; size: number; label?: string }) {
+export function ChoicesDrawing({ title, size }: { title?: string; size: number }) {
   return (
-    <figure className={FIGURE_CLASS} data-plugin-artifact="visuals" aria-busy="true">
-      <figcaption className={HEADER_CLASS}>
+    <figure className="my-3 overflow-hidden rounded-xl border border-border/60 bg-background" data-plugin-artifact="visuals" aria-busy="true">
+      <figcaption className="flex h-10 items-center gap-2 border-b border-border/60 pl-3.5 pr-1.5">
         <span className="min-w-0 flex-1 truncate typography-ui-label font-medium text-foreground">
           {title?.trim() || 'New page'}
         </span>
@@ -254,7 +280,7 @@ export function VisualDrawing({ title, size, label = 'Drawing page' }: { title?:
       <div className="flex h-40 flex-col items-center justify-center gap-1.5 text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 typography-meta">
           <WorkingMark size="sm" className="size-3.5" />
-          {label}
+          {'Drawing options'}
         </span>
         {size > 0 ? <span className="typography-micro tabular-nums text-subtle-foreground">{writtenSize(size)}</span> : null}
       </div>
@@ -282,86 +308,31 @@ export function PageDrawing({ title, size }: { title?: string; size: number }) {
 }
 
 /**
- * The inline page's buttons: over its top right on hover or focus. Touch
- * screens cannot hover them away, so there they sit in a row under the page
- * and never cover it.
- */
-function InlineActions({ details, onExpand }: { details: VisualDetails; onExpand: () => void }) {
-  const { handleCopy, handleDownload } = useFrameActions(details);
-  return (
-    <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-lg border border-border/60 bg-background p-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/visual:opacity-100 pointer-coarse:static pointer-coarse:ml-auto pointer-coarse:mt-1 pointer-coarse:w-fit pointer-coarse:border-0 pointer-coarse:bg-transparent pointer-coarse:p-0 pointer-coarse:opacity-100">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="xs" className="text-muted-foreground" aria-label="More page actions" title="More">
-            <Icon name="more-fill" className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-40">
-          <DropdownMenuItem onSelect={() => void handleCopy()}>{'Copy HTML'}</DropdownMenuItem>
-          <DropdownMenuItem onSelect={handleDownload}>{'Download page'}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onExpand} aria-label="Expand page" title="Expand">
-        <Icon name="fullscreen" className="size-3.5" />
-      </Button>
-    </div>
-  );
-}
-
-/**
  * A page the agent drew with `render_html`, shown under the turn's activity
  * so it stays in view after the activity collapses. No frame of its own: the
  * page sits in the reply column on the chat background, and its title names
  * the frame, the expanded view, and the download.
  */
-export function VisualFrame({ details, allowNetwork }: VisualFrameProps) {
-  const srcDoc = usePageDocument(details.html, allowNetwork);
-  const fixedHeight = details.height !== undefined ? clamp(details.height, 120, 2000) : null;
-  const [fittedHeight, setFittedHeight] = React.useState<number | null>(null);
+export function VisualFrame({ details, allowNetwork }: { details: VisualDetails; allowNetwork: boolean }) {
   const [expanded, setExpanded] = React.useState(false);
-  const [view, setView] = React.useState<FrameView>('page');
-  const hostRef = React.useRef<HTMLDivElement | null>(null);
-  const mounted = useNearViewport(hostRef);
-
-  const heightKey = React.useMemo(() => pageHeightKey(details.html), [details.html]);
-  const handleHeight = React.useCallback((height: number) => {
-    const fitted = clamp(height, MIN_HEIGHT, INLINE_MAX_HEIGHT);
-    rememberPageHeight(heightKey, fitted);
-    setFittedHeight(fitted);
-  }, [heightKey]);
-
-  const handleExpand = React.useCallback(() => {
-    setView('page');
-    setExpanded(true);
-  }, []);
-
-  // The page's own height wins once it reports one; until then, the height
-  // it had last time it was shown, or the call's height, holds the space.
-  const height = fittedHeight ?? rememberedPageHeight(heightKey) ?? fixedHeight ?? PLACEHOLDER_HEIGHT;
-
   // Pulled out by the page's 8px gutter, so its content lines up with the reply text.
   return (
     <figure className="group/visual relative -mx-2 my-1" data-plugin-artifact="visuals" aria-label={details.title}>
-      <div ref={hostRef} style={{ height }}>
-        {mounted ? (
-          <PageFrame
-            title={details.title}
-            srcDoc={srcDoc}
-            style={{ height }}
-            onHeight={handleHeight}
-          />
-        ) : null}
-      </div>
-      <InlineActions details={details} onExpand={handleExpand} />
-
-      <VisualExpandDialog
+      <FittedPage
         details={details}
-        srcDoc={srcDoc}
-        open={expanded}
-        onOpenChange={setExpanded}
-        view={view}
-        onViewChange={setView}
+        allowNetwork={allowNetwork}
+        bounds={INLINE_BOUNDS}
+        expanded={expanded}
+        onExpandedChange={setExpanded}
       />
+      {/* Over the page's top right on hover or focus. Touch screens cannot
+          hover them away, so there they sit in a row under the page. */}
+      <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-lg border border-border/60 bg-background p-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/visual:opacity-100 pointer-coarse:static pointer-coarse:ml-auto pointer-coarse:mt-1 pointer-coarse:w-fit pointer-coarse:border-0 pointer-coarse:bg-transparent pointer-coarse:p-0 pointer-coarse:opacity-100">
+        <PageMenu details={details} title="More" />
+        <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setExpanded(true)} aria-label="Expand page" title="Expand">
+          <Icon name="fullscreen" className="size-3.5" />
+        </Button>
+      </div>
     </figure>
   );
 }

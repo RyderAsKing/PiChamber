@@ -1,100 +1,83 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-describe('systemd startup activation', () => {
-  it('enables and restarts a system service so updated settings take effect', async () => {
-    const { activateSystemdStartupService } = await import('./cli-startup.js');
-    const calls = [];
+import { afterTest } from '../../server/lib/http.test-kit.js';
+import { capture, useTempDataDir } from '../cli.test-kit.js';
+import { disableStartupService, enableStartupService, getStartupServicePaths, getStartupStatus, isUserStartupServiceActive } from './cli-startup.js';
 
-    activateSystemdStartupService(true, (command, args) => calls.push([command, args]));
+const dataDir = useTempDataDir();
 
-    expect(calls).toEqual([
-      ['systemctl', ['daemon-reload']],
-      ['systemctl', ['enable', 'pichamber.service']],
-      ['systemctl', ['restart', 'pichamber.service']],
-    ]);
+const setPlatform = (platform, uid) => {
+  const [realPlatform, realGetuid] = [process.platform, process.getuid];
+  Object.defineProperty(process, 'platform', { value: platform });
+  process.getuid = () => uid;
+  afterTest(() => {
+    Object.defineProperty(process, 'platform', { value: realPlatform });
+    process.getuid = realGetuid;
   });
+};
 
-  it('enables and restarts a user service so updated settings take effect', async () => {
-    const { activateSystemdStartupService } = await import('./cli-startup.js');
-    const calls = [];
-
-    activateSystemdStartupService(false, (command, args) => calls.push([command, args]));
-
-    expect(calls).toEqual([
-      ['systemctl', ['--user', 'daemon-reload']],
-      ['systemctl', ['--user', 'enable', 'pichamber.service']],
-      ['systemctl', ['--user', 'restart', 'pichamber.service']],
-    ]);
-  });
+test('a root service is a system one', () => {
+  setPlatform('linux', 0);
+  expect(getStartupServicePaths().servicePath).toBe('/etc/systemd/system/pichamber.service');
 });
 
-describe('startup runtime validation', () => {
-  it('rejects enable on unsupported current runtime before persisting', async () => {
-    const { enableStartupService } = await import('./cli-startup.js');
-    const assertCurrentRuntime = () => {
-      throw new Error('Unsupported server runtime: Node.js v20.19.0 is not supported. Install Node.js 22.19.0 or newer, or Bun 1.4.0 or newer.');
-    };
-    expect(() => enableStartupService(
-      { port: 3000, host: '127.0.0.1' },
-      { assertCurrentRuntime },
-    )).toThrow(/Unsupported server runtime/);
-  });
-
-  it('rejects old Bun enable even when emulated Node looks new', async () => {
-    const { assertCurrentRuntimeSupported } = await import('./server-runtime.js');
-    expect(() => assertCurrentRuntimeSupported({
-      isBun: true,
-      nodeVersion: 'v26.3.0',
-      bunVersion: '1.3.14',
-      execPath: '/mock/old-bun',
-    })).toThrow(/Bun 1\.3\.14/);
-  });
-
-  it('keeps status usable on old runtimes (no current validation)', async () => {
-    const { getStartupStatus } = await import('./cli-startup.js');
-    // Status never validates the current runtime so help/status/stop stay
-    // usable when serve/startup enable would fail.
-    expect(() => getStartupStatus()).not.toThrow(/Unsupported server runtime/);
-  });
+test.skipIf(process.platform === 'win32')('a Linux without systemd has no service', () => {
+  setPlatform('linux', 1000);
+  vi.stubEnv('HOME', dataDir());
+  vi.stubEnv('PATH', dataDir());
+  expect(getStartupStatus()).toMatchObject({ enabled: false });
+  expect(isUserStartupServiceActive()).toBe(false);
 });
 
-describe('startup service paths', () => {
-  const originalPlatform = process.platform;
-  const originalGetuid = process.getuid;
-  let tmpHome;
+// `test/data-dir-setup.ts` stops this, or a broken refusal would replace the service of an installed PiChamber.
+test.skipIf(process.platform === 'win32')('no test can install the real service', () => {
+  const uid = process.getuid();
+  setPlatform('linux', uid);
+  expect(() => enableStartupService({ port: 3002 }, { assertCurrentRuntime() {} })).toThrow(/^A test tried to change/);
+});
 
+// A made-up systemctl on PATH records its calls, and HOME is a temp folder.
+describe.skipIf(process.platform === 'win32')('starting with the machine, as a user', () => {
+  let servicePath;
+  let calls;
   beforeEach(() => {
-    tmpHome = mkdtempSync(path.join(os.tmpdir(), 'pichamber-startup-test-'));
-    vi.stubEnv('HOME', tmpHome);
+    const log = path.join(dataDir(), 'calls');
+    const bin = path.join(dataDir(), 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'systemctl'), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+    fs.writeFileSync(log, '');
+    calls = () => fs.readFileSync(log, 'utf8').split('\n').filter((call) => call && !call.includes(' is-'));
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    vi.stubEnv('HOME', dataDir());
+    setPlatform('linux', 1000);
+    ({ servicePath } = getStartupServicePaths());
+    // Never the real user's services.
+    if (servicePath !== path.join(dataDir(), '.config/systemd/user/pichamber.service')) throw new Error(`Unsafe path ${servicePath}`);
   });
 
-  afterEach(() => {
-    rmSync(tmpHome, { recursive: true, force: true });
-    vi.unstubAllEnvs();
-    if (originalGetuid) process.getuid = originalGetuid;
-    else delete process.getuid;
-    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  test('writes the service with the password in a private file, then restarts it so new settings apply; neither outlives it', () => {
+    const uiPassword = 'startup-test-pass-7Q';
+    expect(enableStartupService({ port: 3002, uiPassword }, { assertCurrentRuntime() {} })).toMatchObject({ enabled: true, scope: 'user' });
+    expect(calls()).toEqual(['--user daemon-reload', '--user enable pichamber.service', '--user restart pichamber.service']);
+
+    const service = fs.readFileSync(servicePath, 'utf8');
+    expect(service).toContain('"serve" "--foreground" "--port" "3002"');
+    expect(service).not.toContain(uiPassword);
+    const [, envFile] = /EnvironmentFile=-(.+)/.exec(service);
+    expect(fs.readFileSync(envFile, 'utf8')).toContain(uiPassword);
+    expect(fs.statSync(envFile).mode & 0o777).toBe(0o600);
+    disableStartupService();
+    expect([servicePath, envFile].filter((file) => fs.existsSync(file))).toEqual([]);
   });
 
-  it('uses user service path for non-root', async () => {
-    Object.defineProperty(process, 'platform', { value: 'linux' });
-    process.getuid = () => 1000;
-    const { getStartupServicePaths } = await import('./cli-startup.js?user');
-    const result = getStartupServicePaths();
-    expect(result.servicePath).toContain('.config/systemd/user/pichamber.service');
-  });
-
-  it('uses system service path for root', async () => {
-    Object.defineProperty(process, 'platform', { value: 'linux' });
-    process.getuid = () => 0;
-    // Need to re-import fresh module to pick up new getuid
-    vi.resetModules();
-    const { getStartupServicePaths } = await import('./cli-startup.js?root');
-    const result = getStartupServicePaths();
-    expect(result.servicePath).toBe('/etc/systemd/system/pichamber.service');
+  test.each([
+    ['a runtime that is too old', { port: 3002 }, () => { throw new Error('too old'); }, 'too old'],
+    ['a server open to the network without a password', { port: 3002, host: '0.0.0.0' }, () => {}, /password/i],
+  ])('changes nothing for %s', async (_name, options, assertCurrentRuntime, message) => {
+    const { error } = await capture(() => enableStartupService(options, { assertCurrentRuntime }));
+    expect(error.message).toMatch(message);
+    expect([fs.existsSync(servicePath), calls()]).toEqual([false, []]);
   });
 });

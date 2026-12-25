@@ -211,3 +211,11 @@ describe('useUIStore browser pages', () => {
     }
   });
 });
+
+test('a sidebar closed by a narrow window is saved as open', () => {
+  const saved = () => useUIStore.persist.getOptions().partialize?.(useUIStore.getState()) as { isSidebarOpen: boolean };
+  useUIStore.setState({ isSidebarOpen: false, sidebarWaitsForRoom: true });
+  expect(saved().isSidebarOpen).toBe(true);
+  useUIStore.setState({ sidebarWaitsForRoom: false });
+  expect(saved().isSidebarOpen).toBe(false);
+});

@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import type { Message, Part } from '@/lib/chat/types';
+import type { Message } from '@/lib/chat/types';
 import type { PiReducerMessagePart } from '@/lib/pi/event-reducer';
 
 import {
     getActiveAssistantContext,
-    getAssistantActivityStatus,
     getPiAssistantActivityStatus,
 } from './useAssistantStatus';
 
@@ -24,26 +23,24 @@ const assistantMessage = (id: string, parentID: string): Message => ({
     time: { created: 2 },
 } as Message);
 
-describe('getAssistantActivityStatus', () => {
-    test('maps namespaced Pi tools to stable activity categories', () => {
-        const runningTool = (tool: string): Part => ({
-            id: `tool-${tool}`,
-            type: 'tool',
-            tool,
-            state: { status: 'running' },
-        } as Part);
+describe('getPiAssistantActivityStatus', () => {
+    const status = (...entries: Array<Partial<PiReducerMessagePart> & Pick<PiReducerMessagePart, 'type'>>) => {
+        const parts = new Map(entries.map((part, index) => [`p${index}`, { id: `p${index}`, index, text: '', streaming: true, ...part }]));
+        return getPiAssistantActivityStatus(parts, [...parts.keys()], 'turn-1').statusText;
+    };
 
-        expect(getAssistantActivityStatus([runningTool('functions.read')], 'turn-1').statusText).toBe('reading files');
-        expect(getAssistantActivityStatus([runningTool('bash')], 'turn-1').statusText).toBe('executing commands');
-        expect(getAssistantActivityStatus([runningTool('apply_patch')], 'turn-1').statusText).toBe('editing files');
+    test.each([
+        ['functions.read', 'reading files'],
+        ['bash', 'executing commands'],
+        ['edit', 'editing files'],
+        ['release_board', 'using release board'],
+    ])('a running %s call reads "%s"', (name, expected) => {
+        expect(status({ type: 'tool', tool: { toolCallId: 'c1', name, state: 'running' } })).toBe(expected);
     });
 
-    test('reports thinking and final-response composition from live parts', () => {
-        const reasoning = { id: 'reasoning-1', type: 'reasoning', text: 'Checking' } as Part;
-        const text = { id: 'text-1', type: 'text', text: 'Answer' } as Part;
-
-        expect(getAssistantActivityStatus([reasoning], 'turn-1').statusText).toBe('thinking');
-        expect(getAssistantActivityStatus([text], 'turn-1').statusText).toBe('writing response');
+    test('thinking and writing are named', () => {
+        expect(status({ type: 'thinking', text: 'Checking' })).toBe('thinking');
+        expect(status({ type: 'text', text: 'Answer' })).toBe('writing response');
     });
 
     test('prefers the authoritative running Pi tool over settled thinking', () => {
@@ -58,8 +55,6 @@ describe('getAssistantActivityStatus', () => {
         ]);
 
         expect(getPiAssistantActivityStatus(parts, ['thinking', 'tool'], 'turn-1')).toEqual({
-            activePartType: 'tool',
-            activeToolName: 'read',
             statusText: 'reading files',
             isGenericStatus: false,
         });

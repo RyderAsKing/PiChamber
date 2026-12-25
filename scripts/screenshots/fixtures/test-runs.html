@@ -1,0 +1,21 @@
+<style>
+.wrap{display:grid;gap:14px}
+.head{display:flex;justify-content:space-between;align-items:baseline}
+.head h1{font-size:15px;font-weight:600;margin:0}
+.head span{color:var(--pc-muted);font-size:12px}
+.chart{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;align-items:end;height:150px;padding-bottom:4px;border-bottom:1px solid var(--pc-border)}
+.bar{display:grid;gap:6px;justify-items:center;align-self:stretch;align-content:end}
+.bar i{display:block;width:100%;max-width:44px;border-radius:6px 6px 2px 2px;background:var(--pc-c1)}
+.bar b{font-size:11px;font-weight:500;color:var(--pc-muted);font-variant-numeric:tabular-nums}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;text-align:center;font-size:11px;color:var(--pc-muted)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat{border:1px solid var(--pc-border);border-radius:var(--pc-radius);padding:12px}
+.stat div{font-size:11px;color:var(--pc-muted)}
+.stat strong{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+</style>
+<div class="wrap">
+<div class="head"><h1>Pass rate by day</h1><span>Nov 3 to Nov 9</span></div>
+<div class="chart"><div class="bar"><b>82%</b><i style="height:43.2px"></i></div><div class="bar"><b>85%</b><i style="height:54px"></i></div><div class="bar"><b>84%</b><i style="height:50.4px"></i></div><div class="bar"><b>89%</b><i style="height:68.4px"></i></div><div class="bar"><b>91%</b><i style="height:75.60000000000001px"></i></div><div class="bar"><b>94%</b><i style="height:86.4px"></i></div><div class="bar"><b>96%</b><i style="height:93.60000000000001px"></i></div></div>
+<div class="days"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
+<div class="stats"><div class="stat"><div>Runs</div><strong>148</strong></div><div class="stat"><div>Failures</div><strong style="color:var(--pc-bad)">11</strong></div><div class="stat"><div>Slowest suite</div><strong>4.2 s</strong></div></div>
+</div>

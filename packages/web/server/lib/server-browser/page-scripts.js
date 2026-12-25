@@ -135,7 +135,11 @@ export const CURSOR_FUNCTION = `function (x, y) {
   return 'default';
 }`;
 
-const callExpression = (functionDeclaration, args) => `(${functionDeclaration})(${args.map((value) => JSON.stringify(value)).join(', ')})`;
+/** Every frame in a `Page.getFrameTree` tree, each with its parent's id. */
+export const framesIn = ({ frame, childFrames = [] }, parentId) => [
+  { id: frame.id, parentId },
+  ...childFrames.flatMap((child) => framesIn(child, frame.id)),
+];
 
 /**
  * The isolated world of one page target: its main frame and the frames in
@@ -170,23 +174,13 @@ export const createPageWorld = (send) => {
     }
   };
 
-  const frameIds = async () => {
-    const { frameTree } = await send('Page.getFrameTree');
-    const ids = [];
-    const walk = (node) => {
-      ids.push(node.frame.id);
-      for (const child of node.childFrames || []) walk(child);
-    };
-    walk(frameTree);
-    return ids;
-  };
-
   return {
     async install(frameId) {
       mainFrameId = frameId;
       await send('Runtime.addBinding', { name: TITLE_BINDING, executionContextName: WORLD_NAME });
-      await send('Page.addScriptToEvaluateOnNewDocument', { source: COPY_RECORDER, worldName: WORLD_NAME, runImmediately: true });
-      await send('Page.addScriptToEvaluateOnNewDocument', { source: TITLE_WATCHER, worldName: WORLD_NAME, runImmediately: true });
+      for (const source of [COPY_RECORDER, TITLE_WATCHER]) {
+        await send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: WORLD_NAME, runImmediately: true });
+      }
     },
 
     /** A frame navigated: its world is new. */
@@ -195,15 +189,13 @@ export const createPageWorld = (send) => {
     },
 
     /** Runs `functionDeclaration(...args)` in the main frame. */
-    call(functionDeclaration, args = []) {
-      return evaluate(mainFrameId, callExpression(functionDeclaration, args));
-    },
+    call: (functionDeclaration, args) => evaluate(mainFrameId, `(${functionDeclaration})(...${JSON.stringify(args)})`),
 
     /** The text the last copy or cut recorded, in whichever frame it ran. */
     async takeCopy() {
-      const ids = await frameIds().catch(() => [mainFrameId]);
-      const texts = await Promise.all(ids.map((frameId) => evaluate(frameId, 'globalThis.takeCopy ? globalThis.takeCopy() : ""').catch(() => '')));
-      return texts.find((text) => typeof text === 'string' && text) || '';
+      const frames = await send('Page.getFrameTree').then(({ frameTree }) => framesIn(frameTree), () => [{ id: mainFrameId }]);
+      const texts = await Promise.all(frames.map(({ id }) => evaluate(id, 'globalThis.takeCopy ? globalThis.takeCopy() : ""').catch(() => '')));
+      return texts.find(Boolean) ?? '';
     },
   };
 };

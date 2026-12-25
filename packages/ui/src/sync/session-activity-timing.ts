@@ -1,53 +1,29 @@
 import { useCallback } from 'react';
 import { create } from 'zustand';
 import { toClientTimestamp } from '@/lib/pi/server-clock';
-import { getSafeStorage } from '@/stores/utils/safeStorage';
+import { getSafeStorage, onPageEnd } from '@/stores/utils/safeStorage';
 
-// Per-session turn timing behind the sidebar activity readout.
+// Per-session turn timing behind the sidebar activity readout, driven by the
+// session store's lifecycle events, so a row never counts a turn the catalog
+// calls idle.
 //
-// Pi's lifecycle status remains a bare `busy | retry | idle` union, so a status
-// update alone cannot establish a turn boundary. PiChamber session details and
-// lifecycle snapshots may additionally carry `runStartedAt`; this module
-// adopts that origin when available and otherwise measures the turn on the
-// client. It is driven from `PiSessionStore` lifecycle event handling, so a
-// row can never count a turn that the catalog calls idle.
+// A busy event marks no boundary: the daemon sends one at every step of its
+// loop, so it means "still running", not "just started". The daemon's
+// `runStartedAt` is adopted when an event or detail carries it; otherwise the
+// turn is measured here. Ends are marked: idle and error events come once.
 //
-// Two maps with deliberately different lifetimes:
+// `startedAt` holds the sessions seen active now and is saved, so a reload
+// resumes the count. `settledMs` is how long the last turn took; rows show it
+// while the session is unread, which does not survive a reload either.
 //
-// - `startedAt` — sessions observed active right now. Persisted, so reloading
-//   the page resumes the same count instead of restarting it at zero.
-// - `settledMs` — how long the turn that just finished took. In memory only:
-//   rows show it while the session is unread, and unread state itself does not
-//   survive a reload, so persisting it would outlive its only consumer.
-//
-// A persisted start is a lookup table, never a claim of activity. The daemon
-// may provide `runStartedAt` on an active detail or lifecycle/snapshot event;
-// first attach and reconnect adopt that authoritative origin. The lifecycle
-// status itself still has no boundary: the server calls `SessionStatus.set`
-// with `busy` at every step of the agent loop and publishes an event each time,
-// so a busy event without `runStartedAt` means "still running", not "just
-// started". Reading it as a turn boundary resets every counter on reload.
-//
-// Turn *ends* are marked: `session.idle` and `session.error` events fire once,
-// live, and retire the persisted record.
-//
-// When the daemon cannot provide that origin, a turn may end and another may
-// begin entirely while the tab is gone. Two bounds stand in for the evidence
-// the client cannot have:
-//
-// - a liveness stamp beside the start, refreshed while the session is observed
-//   active and stamped precisely as the page hides, compared against this page's
-//   navigation start — how long the app was actually absent;
-// - an adoption window after load, after which unclaimed records are discarded,
-//   which backstops a runtime whose event stream is down, where no live event
-//   would ever retire the record.
-//
-// Nothing else may drop a persisted start. Settles come only from live
-// `idle`/`error` events, which fire once; absence of a busy event is not
-// evidence of a settled turn. Only the two bounds above expire a record.
+// A saved start is a lookup, never a claim of activity. A turn may end and
+// another begin while the page is gone, so two bounds, and nothing else,
+// expire a saved start that no live end retired:
+// - a stamp of when the session was last seen active, refreshed as the page
+//   hides, tells how long the app was away;
+// - a window after load, after which records nothing claimed are dropped.
 
 type SessionActivityPhase = 'active' | 'settled';
-
 
 type SessionActivityTimingState = {
   startedAt: ReadonlyMap<string, number>;
@@ -85,9 +61,6 @@ const RESTORE_ADOPTION_WINDOW_MS = 90_000;
 // page did not write to looks exactly like "no turn was running".
 const STORAGE_KEY = 'oc.session-activity.v1';
 
-const EMPTY_ACTIVE: ReadonlySet<string> = new Set();
-const EMPTY_RESTORED: ReadonlyMap<string, PersistedStart> = new Map();
-
 export const useSessionActivityTimingStore = create<SessionActivityTimingState>(() => ({
   startedAt: new Map(),
   settledMs: new Map(),
@@ -97,21 +70,10 @@ export const useSessionActivityTimingStore = create<SessionActivityTimingState>(
 const liveSeen = new Map<string, number>();
 let lastPersistAt = 0;
 
-// ---------------------------------------------------------------------------
-// Persistence
-// ---------------------------------------------------------------------------
-
 let restoredStarts: Map<string, PersistedStart> | null = null;
 
 /** Epoch ms of this page's navigation start; the reference for "how long gone". */
-const readPageLoadAt = (): number => {
-  if (typeof performance !== 'undefined' && Number.isFinite(performance.timeOrigin)) {
-    return performance.timeOrigin;
-  }
-  return Date.now();
-};
-
-let pageLoadAt = readPageLoadAt();
+let pageLoadAt = performance.timeOrigin;
 
 const isResumable = (entry: PersistedStart, now: number): boolean => (
   entry.start <= now
@@ -121,60 +83,24 @@ const isResumable = (entry: PersistedStart, now: number): boolean => (
   && pageLoadAt - entry.seen <= MAX_AWAY_MS
 );
 
-const parseEntry = (value: unknown): PersistedStart | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { start, seen } = value as { start?: unknown; seen?: unknown };
-  if (typeof start !== 'number' || !Number.isFinite(start)) return null;
-  if (typeof seen !== 'number' || !Number.isFinite(seen)) return null;
-  return { start, seen };
-};
-
-const readRestoredStarts = (): Map<string, PersistedStart> => {
-  const restored = new Map<string, PersistedStart>();
-  let raw: string | null = null;
+/** The saved starts. A malformed value is a failed read: live status re-seeds every counter from now. */
+const getRestoredStarts = (): Map<string, PersistedStart> => {
+  if (restoredStarts) return restoredStarts;
+  restoredStarts = new Map();
+  let saved: Record<string, PersistedStart | null> | null = null;
   try {
-    raw = getSafeStorage().getItem(STORAGE_KEY);
+    saved = JSON.parse(getSafeStorage().getItem(STORAGE_KEY) ?? 'null');
   } catch {
-    return restored;
+    // Malformed.
   }
-  if (!raw) return restored;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    // Malformed payload is a failed read, not authoritative "no turns were
-    // running": live status re-seeds every counter from now either way.
-    return restored;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return restored;
-
   const now = Date.now();
-  for (const [sessionId, value] of Object.entries(parsed as Record<string, unknown>)) {
-    const entry = parseEntry(value);
+  for (const [sessionId, entry] of Object.entries(saved ?? {})) {
+    if (typeof entry?.start !== 'number' || typeof entry.seen !== 'number') continue;
     // Rejects stale turns, quiet stamps, and clock-skewed futures rather than
     // rendering a counter that reads days long or negative.
-    if (entry && isResumable(entry, now)) restored.set(sessionId, entry);
+    if (isResumable(entry, now)) restoredStarts.set(sessionId, { start: entry.start, seen: entry.seen });
   }
-  return restored;
-};
-
-const getRestoredStarts = (): Map<string, PersistedStart> => {
-  restoredStarts ??= readRestoredStarts();
   return restoredStarts;
-};
-
-/**
- * Restored records still eligible to be adopted. Past the adoption window they
- * are dropped for good, so a turn that starts later counts from zero instead of
- * inheriting the start of whatever ran before the reload.
- */
-const getAdoptableStarts = (now: number): ReadonlyMap<string, PersistedStart> => {
-  if (now - pageLoadAt > RESTORE_ADOPTION_WINDOW_MS) {
-    restoredStarts?.clear();
-    return EMPTY_RESTORED;
-  }
-  return getRestoredStarts();
 };
 
 // Live starts merged over restored-but-unconfirmed ones, so a reload landing
@@ -191,16 +117,8 @@ const persistStarts = (startedAt: ReadonlyMap<string, number>, now: number): voi
   }
 
   lastPersistAt = now;
-  try {
-    const storage = getSafeStorage();
-    if (Object.keys(payload).length === 0) {
-      storage.removeItem(STORAGE_KEY);
-      return;
-    }
-    storage.setItem(STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // Storage is unavailable or full; counters simply restart after a reload.
-  }
+  if (Object.keys(payload).length === 0) getSafeStorage().removeItem(STORAGE_KEY);
+  else getSafeStorage().setItem(STORAGE_KEY, JSON.stringify(payload));
 };
 
 // The most accurate liveness stamp available: the page is going away and every
@@ -214,114 +132,38 @@ const stampLiveness = (): void => {
   persistStarts(startedAt, now);
 };
 
-let lifecycleHooked = false;
+onPageEnd(stampLiveness);
 
-const ensureLivenessStampOnHide = (): void => {
-  if (lifecycleHooked || typeof window === 'undefined') return;
-  lifecycleHooked = true;
-  try {
-    // `pagehide` covers unload and bfcache entry; `visibilitychange`/`freeze`
-    // cover backgrounding and are the reliable ones in WKWebView. No
-    // `beforeunload` — it would cost bfcache for a stamp the others already
-    // wrote.
-    window.addEventListener('pagehide', stampLiveness, { capture: true });
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') stampLiveness();
-      });
-      document.addEventListener('freeze', stampLiveness);
-    }
-  } catch {
-    // Restricted environments can reject listeners; the periodic stamp refresh
-    // still bounds how quiet a running turn's record can get.
-  }
+/** Sets or clears (undefined) one session's entry, keeping the map when nothing changes. */
+const withEntry = (
+  map: ReadonlyMap<string, number>,
+  sessionId: string,
+  value: number | undefined,
+): ReadonlyMap<string, number> => {
+  if (map.get(sessionId) === value) return map;
+  const next = new Map(map);
+  if (value === undefined) next.delete(sessionId);
+  else next.set(sessionId, value);
+  return next;
 };
 
-// ---------------------------------------------------------------------------
-// Transitions
-// ---------------------------------------------------------------------------
-
-const trimSettled = (settled: Map<string, number>): void => {
-  while (settled.size > SETTLED_LIMIT) {
-    const oldest = settled.keys().next();
-    if (oldest.done) return;
-    settled.delete(oldest.value);
-  }
-};
-
-/**
- * A live `idle`/`error` event names its session outright: it is a one-shot,
- * unambiguous end of turn.
- */
-const applyTransitions = (
-  activeSessionIds: ReadonlySet<string>,
-  settleSessionId: string | null,
+/** Moves one session to a running start, a settled duration, or neither, and saves changed starts. */
+const setTiming = (
+  sessionId: string,
+  { startedAt, settledMs }: { startedAt?: number; settledMs?: number },
+  now: number,
 ): void => {
-  const now = Date.now();
-  const restored = getAdoptableStarts(now);
+  if (startedAt === undefined) liveSeen.delete(sessionId);
+  else liveSeen.set(sessionId, now);
+
   const state = useSessionActivityTimingStore.getState();
-
-  const next: { started: Map<string, number> | null; settled: Map<string, number> | null } = {
-    started: null,
-    settled: null,
-  };
-  let sawActive = false;
-  let restoredChanged = false;
-
-  const draftStarted = (): Map<string, number> => (next.started ??= new Map(state.startedAt));
-  const draftSettled = (): Map<string, number> => (next.settled ??= new Map(state.settledMs));
-
-  for (const sessionId of activeSessionIds) {
-    sawActive = true;
-    liveSeen.set(sessionId, now);
-    if ((next.started ?? state.startedAt).has(sessionId)) continue;
-    // Busy carries no turn boundary: the server re-publishes
-    // `session.status: busy` on every step of the agent loop, so a busy event
-    // means "still running", not "just started". The active path therefore
-    // prefers a persisted start when one survives; only the bounds below
-    // expire it.
-    draftStarted().set(sessionId, restored.get(sessionId)?.start ?? now);
-    if ((next.settled ?? state.settledMs).has(sessionId)) draftSettled().delete(sessionId);
+  const nextStarted = withEntry(state.startedAt, sessionId, startedAt);
+  let nextSettled = withEntry(state.settledMs, sessionId, settledMs);
+  if (nextSettled.size > SETTLED_LIMIT) nextSettled = new Map([...nextSettled].slice(-SETTLED_LIMIT));
+  if (nextStarted !== state.startedAt || nextSettled !== state.settledMs) {
+    useSessionActivityTimingStore.setState({ startedAt: nextStarted, settledMs: nextSettled });
   }
-
-  const settleTurn = (sessionId: string, start: number): void => {
-    draftStarted().delete(sessionId);
-    liveSeen.delete(sessionId);
-    draftSettled().set(sessionId, Math.max(0, now - start));
-  };
-
-  if (settleSessionId !== null) {
-    // An idle/error event is a live, unambiguous end of turn, so it also retires
-    // the persisted record.
-    if (getRestoredStarts().delete(settleSessionId)) restoredChanged = true;
-    const start = state.startedAt.get(settleSessionId);
-    // Only a turn watched from its start yields a duration.
-    if (start !== undefined) settleTurn(settleSessionId, start);
-  }
-
-  if (next.settled) trimSettled(next.settled);
-
-  if (next.started || next.settled) {
-    useSessionActivityTimingStore.setState({
-      startedAt: next.started ?? state.startedAt,
-      settledMs: next.settled ?? state.settledMs,
-    });
-  }
-
-  if (next.started) {
-    if (next.started.size > 0) ensureLivenessStampOnHide();
-    persistStarts(next.started, now);
-    return;
-  }
-  if (restoredChanged) {
-    persistStarts(state.startedAt, now);
-    return;
-  }
-  // Nothing structural changed, but a long-running turn still needs its stamp
-  // refreshed so a reload can tell it apart from one that ended unobserved.
-  if (sawActive && state.startedAt.size > 0 && now - lastPersistAt >= LIVENESS_PERSIST_INTERVAL_MS) {
-    persistStarts(state.startedAt, now);
-  }
+  if (nextStarted !== state.startedAt) persistStarts(nextStarted, now);
 };
 
 /**
@@ -333,11 +175,33 @@ export const observeSessionActivityTiming = (
   sessionId: string,
   phase: SessionActivityPhase,
 ): void => {
-  if (phase === 'active') {
-    applyTransitions(new Set([sessionId]), null);
+  const now = Date.now();
+  // Past the adoption window the restored records are dropped for good, so a
+  // turn that starts later counts from zero instead of inheriting the start of
+  // whatever ran before the reload.
+  if (now - pageLoadAt > RESTORE_ADOPTION_WINDOW_MS) restoredStarts = new Map();
+  const { startedAt } = useSessionActivityTimingStore.getState();
+  const start = startedAt.get(sessionId);
+
+  if (phase === 'settled') {
+    const wasRestored = getRestoredStarts().delete(sessionId);
+    // Only a turn watched from its start yields a duration.
+    if (start !== undefined) {
+      setTiming(sessionId, { settledMs: Math.max(0, now - start) }, now);
+    } else if (wasRestored) {
+      persistStarts(startedAt, now);
+    }
     return;
   }
-  applyTransitions(EMPTY_ACTIVE, sessionId);
+
+  if (start === undefined) {
+    setTiming(sessionId, { startedAt: getRestoredStarts().get(sessionId)?.start ?? now }, now);
+    return;
+  }
+  liveSeen.set(sessionId, now);
+  // Nothing structural changed, but a long-running turn still needs its stamp
+  // refreshed so a reload can tell it apart from one that ended unobserved.
+  if (now - lastPersistAt >= LIVENESS_PERSIST_INTERVAL_MS) persistStarts(startedAt, now);
 };
 
 /**
@@ -351,54 +215,23 @@ export const adoptServerRunTiming = (
   runStartedAt: number,
   serverNow?: number,
 ): void => {
-  if (!Number.isFinite(runStartedAt)) return;
   const now = Date.now();
   const clientStartedAt = toClientTimestamp(runStartedAt, serverNow, now);
   if (clientStartedAt === undefined) return;
   // Adopt only if the adjusted start is recent enough to be a live turn.
   if (now - clientStartedAt > MAX_TURN_AGE_MS || clientStartedAt > now + 60_000) return;
-  const state = useSessionActivityTimingStore.getState();
-  const existing = state.startedAt.get(sessionId);
+  const existing = useSessionActivityTimingStore.getState().startedAt.get(sessionId);
   // Busy/retry events can repeat within one run. Never let a later timestamp
   // move an active counter forward before a live settle boundary.
   if (existing !== undefined && clientStartedAt >= existing) return;
-  const nextStarted = new Map(state.startedAt);
-  nextStarted.set(sessionId, clientStartedAt);
-  const nextSettled = new Map(state.settledMs);
-  nextSettled.delete(sessionId);
-  liveSeen.set(sessionId, now);
-  useSessionActivityTimingStore.setState({ startedAt: nextStarted, settledMs: nextSettled });
-  ensureLivenessStampOnHide();
-  persistStarts(nextStarted, now);
+  setTiming(sessionId, { startedAt: clientStartedAt }, now);
 };
 
 export const removeSessionActivityTiming = (sessionId: string): void => {
-  const restoredChanged = getRestoredStarts().delete(sessionId);
-  const state = useSessionActivityTimingStore.getState();
-  const hadStart = state.startedAt.has(sessionId);
-  const hadSettled = state.settledMs.has(sessionId);
-  liveSeen.delete(sessionId);
-
-  if (!hadStart && !hadSettled) {
-    if (restoredChanged) persistStarts(state.startedAt, Date.now());
-    return;
-  }
-
-  let startedAt = state.startedAt;
-  if (hadStart) {
-    const draft = new Map(state.startedAt);
-    draft.delete(sessionId);
-    startedAt = draft;
-  }
-  let settledMs = state.settledMs;
-  if (hadSettled) {
-    const draft = new Map(state.settledMs);
-    draft.delete(sessionId);
-    settledMs = draft;
-  }
-
-  useSessionActivityTimingStore.setState({ startedAt, settledMs });
-  if (hadStart || restoredChanged) persistStarts(startedAt, Date.now());
+  const wasRestored = getRestoredStarts().delete(sessionId);
+  const now = Date.now();
+  setTiming(sessionId, {}, now);
+  if (wasRestored) persistStarts(useSessionActivityTimingStore.getState().startedAt, now);
 };
 
 /**
@@ -415,10 +248,6 @@ export const resetSessionActivityTiming = (options: { pageLoadAt?: number } = {}
   pageLoadAt = options.pageLoadAt ?? Date.now();
   useSessionActivityTimingStore.setState({ startedAt: new Map(), settledMs: new Map() });
 };
-
-// ---------------------------------------------------------------------------
-// Leaf subscriptions
-// ---------------------------------------------------------------------------
 
 export const useSessionActivityStartedAt = (sessionId: string): number | undefined => (
   useSessionActivityTimingStore(useCallback((state) => state.startedAt.get(sessionId), [sessionId]))

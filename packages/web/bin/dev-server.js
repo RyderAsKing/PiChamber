@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isModuleCliExecution } from './cli-entry.js';
-import { resolveServerExecutable } from './lib/server-runtime.js';
+import { resolveServerExecutable } from '../server/lib/server/runtime-requirements.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,7 +12,7 @@ const DEV_SERVER_PATH = path.join(__dirname, '..', 'server', 'index.js');
 
 // Conventional shell exit codes for signal termination (128 + signal number).
 // Matches scripts/dev-web-*.mjs precedent (SIGINT 130, SIGTERM 143, SIGHUP 129).
-export const SIGNAL_EXIT_CODES = {
+const SIGNAL_EXIT_CODES = {
   SIGHUP: 129,
   SIGINT: 130,
   SIGQUIT: 131,
@@ -30,11 +30,11 @@ function getLifecycleSignals(processRef) {
   return [...BASE_LIFECYCLE_SIGNALS, ...USR_LIFECYCLE_SIGNALS];
 }
 
-export function resolveSignalExitCode(signal) {
+function resolveSignalExitCode(signal) {
   return SIGNAL_EXIT_CODES[signal] ?? 1;
 }
 
-export function forwardSignalToChild(child, signal) {
+function forwardSignalToChild(child, signal) {
   if (!child || typeof child.kill !== 'function') return false;
   if (child.exitCode !== null && child.exitCode !== undefined) return false;
   if (child.signalCode !== null && child.signalCode !== undefined) return false;
@@ -46,32 +46,14 @@ export function forwardSignalToChild(child, signal) {
   }
 }
 
-function buildDevServerCommand(resolved, serverPath = DEV_SERVER_PATH, serverArgs = []) {
-  return { executable: resolved.executable, args: [serverPath, ...serverArgs] };
-}
-
-function resolveDevServerCommand({
-  resolveFn = resolveServerExecutable,
-  serverPath = DEV_SERVER_PATH,
-  serverArgs = [],
-} = {}) {
-  const resolved = resolveFn();
-  return {
-    runtime: resolved.runtime,
-    executable: resolved.executable,
-    args: [serverPath, ...serverArgs],
-  };
-}
-
-function startDevServerChild({
+export function startDevServerChild({
   spawnFn = spawn,
   resolveFn = resolveServerExecutable,
-  serverPath = DEV_SERVER_PATH,
   serverArgs = [],
   env = process.env,
 } = {}) {
-  const command = resolveDevServerCommand({ resolveFn, serverPath, serverArgs });
-  const child = spawnFn(command.executable, command.args, { stdio: 'inherit', env });
+  const command = resolveFn();
+  const child = spawnFn(command.executable, [DEV_SERVER_PATH, ...serverArgs], { stdio: 'inherit', env });
   return { command, child };
 }
 
@@ -147,11 +129,6 @@ export function attachDevServerLifecycle({
       // Unsupported signal on this platform (e.g. SIGUSR2 on Windows).
     }
   }
-
-  return {
-    getPendingSignalCode: () => pendingSignalCode,
-    isSettled: () => settled,
-  };
 }
 
 async function main({
@@ -181,5 +158,3 @@ const isDevServerExecution = isModuleCliExecution(process.argv[1], import.meta.u
 if (isDevServerExecution) {
   await main();
 }
-
-export { DEV_SERVER_PATH, buildDevServerCommand, resolveDevServerCommand, startDevServerChild };

@@ -11,7 +11,6 @@ interface NumberInputProps
   min?: number
   max?: number
   step?: number
-  containerClassName?: string
   fallbackValue?: number
   onClear?: () => void
   emptyLabel?: string
@@ -47,8 +46,8 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       max = Infinity,
       step = 1,
       className,
-      containerClassName,
       onBlur,
+      onKeyDown,
       disabled,
       fallbackValue,
       onClear,
@@ -57,7 +56,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
     },
     ref
   ) => {
-    
     const [draft, setDraft] = React.useState(() => (value == null ? '' : String(value)))
     const { isMobile } = useDeviceInfo()
     const ignoreNextClickRef = React.useRef(false)
@@ -98,10 +96,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       }
     }, [])
 
-    React.useEffect(() => {
-      setDraft(value == null ? '' : String(value))
-    }, [value])
-
     const baseValue = React.useMemo(() => {
       if (value !== undefined) return value
       if (fallbackValue !== undefined) return fallbackValue
@@ -133,59 +127,37 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       [max, min, onValueChange, step]
     )
 
-    const handleChange = React.useCallback(
-      (event: React.ChangeEvent<HTMLInputElement>) => {
-        const nextDraft = event.target.value
-        setDraft(nextDraft)
+    const shownValue = value == null ? '' : String(value)
+    React.useEffect(() => {
+      setDraft(shownValue)
+    }, [shownValue])
 
-        if (nextDraft.trim() === '') {
-          onClear?.()
-          return
-        }
+    // A half-typed number is not a choice: the 3 of 30 must not become the
+    // setting, and the 1 of 14 must not be raised to a minimum of 9. What was
+    // typed counts once the field is left, or on Enter.
+    const finishTyping = React.useCallback(() => {
+      const typed = draft.trim()
+      if (typed === shownValue) return
+      if (typed === '' && onClear) {
+        onClear()
+        return
+      }
+      const parsed = typed === '' ? NaN : Number(typed)
+      if (!Number.isFinite(parsed)) {
+        setDraft(shownValue)
+        return
+      }
+      const next = normalizeToStep(clamp(parsed, min, max), step)
+      setDraft(String(next))
+      if (next !== value) commitValue(next)
+    }, [commitValue, draft, max, min, onClear, shownValue, step, value])
 
-        const parsed = Number(nextDraft)
-        if (!Number.isFinite(parsed)) {
-          return
-        }
-
-        commitValue(parsed)
-      },
-      [commitValue, onClear]
-    )
-
-    const handleBlur = React.useCallback(
-      (event: React.FocusEvent<HTMLInputElement>) => {
-        if (draft.trim() === '') {
-          if (!onClear) {
-            setDraft(value == null ? '' : String(value))
-          }
-          onBlur?.(event)
-          return
-        }
-
-        const parsed = Number(draft)
-        if (!Number.isFinite(parsed)) {
-          setDraft(value == null ? '' : String(value))
-        } else {
-          const clamped = clamp(parsed, min, max)
-          const normalized = normalizeToStep(clamped, step)
-          if (normalized !== value) {
-            // Route through commitValue so committedValueRef stays in sync with
-            // the typed value. Without this, a typed-then-stepper sequence
-            // would read a stale ref and drift. See number-input.test.tsx.
-            commitValue(parsed)
-          } else {
-            // No effective change, but keep the ref aligned with the prop in
-            // case it diverged via the baseValue useEffect.
-            committedValueRef.current = normalized
-          }
-          setDraft(String(normalized))
-        }
-
-        onBlur?.(event)
-      },
-      [commitValue, draft, max, min, onBlur, onClear, step, value]
-    )
+    // Closing the page with the field still focused leaves it too.
+    const finishTypingRef = React.useRef(finishTyping)
+    React.useEffect(() => {
+      finishTypingRef.current = finishTyping
+    }, [finishTyping])
+    React.useEffect(() => () => finishTypingRef.current(), [])
 
     const incrementDisabled = Boolean(disabled || baseValue >= max)
     const decrementDisabled = Boolean(disabled || baseValue <= min)
@@ -230,7 +202,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
             "flex h-8 shrink-0 items-stretch overflow-x-hidden overflow-y-hidden rounded-lg border border-border bg-transparent select-none overscroll-contain",
             "[-webkit-user-select:none] [-webkit-touch-callout:none]",
             "disabled:pointer-events-none disabled:opacity-50",
-            containerClassName
           )}
         >
           <button
@@ -285,7 +256,6 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
           "flex h-8 shrink-0 items-stretch overflow-x-hidden overflow-y-hidden rounded-md border border-border bg-transparent",
           "disabled:pointer-events-none disabled:opacity-50",
           "transition-[background-color,border-color,box-shadow] duration-150 ease-in-out",
-          containerClassName
         )}
       >
         <button
@@ -308,8 +278,15 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
           type="text"
           inputMode={props.inputMode ?? 'numeric'}
           value={draft}
-          onChange={handleChange}
-          onBlur={handleBlur}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={(event) => {
+            finishTyping()
+            onBlur?.(event)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') finishTyping()
+            onKeyDown?.(event)
+          }}
           disabled={disabled}
           spellCheck={false}
           autoComplete="off"
