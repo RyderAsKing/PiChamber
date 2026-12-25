@@ -61,6 +61,7 @@ import { createTunnelAuth } from './lib/server/tunnel-auth.js';
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
 import { resolveUiAuthStartupCredentials } from './lib/ui-auth/startup-credentials.js';
 import { assertCurrentRuntimeSupported as defaultAssertCurrentRuntimeSupported } from './lib/server/runtime-requirements.js';
+import { createHttpServerCloser } from './lib/server/http-server-close.js';
 import { resolveStaticCacheControl } from './lib/static-cache-control.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -136,10 +137,6 @@ const listen = (server, port, host) => new Promise((resolve, reject) => {
   server.listen(port, host);
 });
 
-const close = (server) => new Promise((resolve, reject) => {
-  server.close((error) => error ? reject(error) : resolve());
-});
-
 export async function gracefulShutdown({ exitProcess = false } = {}) {
   const controller = activeController;
   if (!controller) return;
@@ -189,6 +186,7 @@ export async function startWebUiServer(options = {}) {
   })();
   const app = express();
   const server = http.createServer(app);
+  const closeHttpServer = createHttpServerCloser(server);
   // The port the server is listening on, or null before it binds.
   const boundPort = () => {
     const address = server.address();
@@ -554,7 +552,7 @@ export async function startWebUiServer(options = {}) {
         workspaceRuntime.shutdown(),
         piSessionDaemonRuntime ? piSessionDaemonRuntime.stop() : Promise.resolve(),
         tailscaleService.shutdown(),
-        close(server),
+        closeHttpServer(),
       ]);
       uiAuthController.dispose?.();
       if (exitProcess) process.exit(0);
