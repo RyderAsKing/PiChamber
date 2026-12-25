@@ -275,7 +275,7 @@ describe('ui auth client credential seam', () => {
     beforeRestart.dispose();
 
     const afterRestart = createUiAuth({ password: 'secret', clientAuthController });
-    for (const path of ['/api/terminal/ws', '/api/stt/ws']) {
+    for (const path of ['/api/terminal/ws', '/api/stt/ws', '/api/lsp/ws']) {
       const websocketReq = {
         method: 'GET',
         path,
@@ -395,7 +395,7 @@ describe('ui auth live revocation', () => {
 
       // Revoke, then try to open with the token minted moments earlier.
       await remoteClientAuthRuntime.revokeClient(created.client.id);
-      for (const path of ['/api/terminal/ws', '/api/stt/ws', '/api/server-browser/ws']) {
+      for (const path of ['/api/terminal/ws', '/api/stt/ws', '/api/server-browser/ws', '/api/lsp/ws']) {
         const openReq = {
           method: 'GET',
           path,

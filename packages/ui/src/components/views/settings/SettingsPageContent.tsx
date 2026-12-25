@@ -13,6 +13,7 @@ import type { PiChamberSection } from '@/components/sections/pichamber/types';
 import { PiChamberPage } from '@/components/sections/pichamber/PiChamberPage';
 import { AboutSettings } from '@/components/sections/pichamber/AboutSettings';
 import { DictationSettings } from '@/components/sections/pichamber/DictationSettings';
+import { LanguageServersSettings } from '@/components/sections/pichamber/LanguageServersSettings';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import { SETTINGS_SECTION_TITLE_CLASS } from '@/components/sections/shared/SettingsSection';
 import {
@@ -88,6 +89,8 @@ export function SettingsPageContent({
       return <PromptTemplatesPage />;
     case 'dictation':
       return <DictationSettings />;
+    case 'language-servers':
+      return <LanguageServersSettings />;
     case 'git':
       return (
         <SettingsPageLayout title={isMobile ? undefined : "Git"}>

@@ -16,6 +16,7 @@ export type SettingsPageSlug =
   | 'appearance'
   | 'chat'
   | 'dictation'
+  | 'language-servers'
   | 'shortcuts'
   | 'sessions'
   | 'snippets'
@@ -157,6 +158,14 @@ export const SETTINGS_PAGE_METADATA: readonly SettingsPageMeta[] = [
     keywords: ['voice', 'speech', 'microphone', 'transcription', 'stt', 'whisper', 'parakeet'],
   },
   {
+    slug: 'language-servers',
+    title: 'Language servers',
+    group: 'general',
+    kind: 'single',
+    description: 'Code intelligence from language servers in the file editor.',
+    keywords: ['lsp', 'language server', 'code intelligence', 'completion', 'diagnostics', 'hover', 'definition'],
+  },
+  {
     slug: 'shortcuts',
     title: 'Shortcuts',
     group: 'general',
@@ -251,6 +260,8 @@ export function getSettingsNavIcon(slug: SettingsPageSlug): IconName | null {
       return 'chat-1';
     case 'dictation':
       return 'voiceprint';
+    case 'language-servers':
+      return 'file-code';
     case 'snippets':
       return 'sticky-note';
     case 'prompt-templates':

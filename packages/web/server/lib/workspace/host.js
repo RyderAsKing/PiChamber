@@ -7,6 +7,7 @@ import { createProxyMiddleware, responseInterceptor } from 'http-proxy-middlewar
 import { registerFsRoutes } from '../fs/routes.js';
 import { registerGitRoutes } from '../git/routes.js';
 import { registerGitHubRoutes } from '../github/index.js';
+import { createLspRuntime } from '../lsp/runtime.js';
 import { createPreviewProxyRuntime } from '../preview/proxy-runtime.js';
 import { createServerBrowserRuntime } from '../server-browser/runtime.js';
 import { createRequestSecurityRuntime } from '../security/request-security.js';
@@ -14,7 +15,7 @@ import { mergePathValues } from '../server/path-utils.js';
 import { createTerminalRuntime } from '../terminal/runtime.js';
 import { createSttRuntime } from '../stt/runtime.js';
 import { parseSpeechModelsUrl } from '../stt/local/model-catalog.js';
-import { getExecutableSearchDirectories } from '../tunnels/executable-search.js';
+import { findExecutableOnPath, getExecutableSearchDirectories } from '../tunnels/executable-search.js';
 
 export const normalizeDirectoryPath = (value) => {
   if (typeof value !== 'string') return '';
@@ -39,6 +40,16 @@ const isExecutable = (filePath) => {
   } catch {
     return fs.existsSync(filePath);
   }
+};
+
+// Language-server executables come from the catalog's plain command names.
+// Resolve them with the same augmented PATH the terminal/FS runtimes use, and
+// accept an explicit absolute path without searching.
+const resolveLspExecutable = (command) => {
+  const trimmed = typeof command === 'string' ? command.trim() : '';
+  if (!trimmed) return null;
+  if (path.isAbsolute(trimmed)) return isExecutable(trimmed) ? trimmed : null;
+  return findExecutableOnPath(trimmed, { env: { ...process.env, PATH: buildAugmentedPath() } });
 };
 
 const resolveProjectDirectory = async (req) => {
@@ -108,6 +119,19 @@ export const registerWorkspaceIntegrations = ({
     modelsUrl: process.env.PICHAMBER_SPEECH_MODELS_URL || undefined,
     configFile: path.join(dataDir, 'stt', 'config.json'),
   });
+  const lspRuntime = createLspRuntime({
+    app,
+    server,
+    express,
+    uiAuthController,
+    liveRevocation,
+    isRequestOriginAllowed: security.isRequestOriginAllowed,
+    isCrossSiteRequest: security.isCrossSiteRequest,
+    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    dataDir,
+    buildAugmentedPath,
+    resolveExecutable: resolveLspExecutable,
+  });
   createPreviewProxyRuntime({
     crypto,
     URL,
@@ -134,7 +158,7 @@ export const registerWorkspaceIntegrations = ({
   });
   return {
     shutdown: async () => {
-      await Promise.allSettled([terminalRuntime.shutdown(), sttRuntime.shutdown(), serverBrowserRuntime.shutdown()]);
+      await Promise.allSettled([terminalRuntime.shutdown(), sttRuntime.shutdown(), lspRuntime.shutdown(), serverBrowserRuntime.shutdown()]);
     },
   };
 };

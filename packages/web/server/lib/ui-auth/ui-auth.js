@@ -375,6 +375,7 @@ const URL_AUTH_WEBSOCKET_PATHS = new Set([
   '/api/terminal/ws',
   '/api/stt/ws',
   '/api/server-browser/ws',
+  '/api/lsp/ws',
 ]);
 
 const isUrlAuthWebSocketPath = (pathname) => URL_AUTH_WEBSOCKET_PATHS.has(pathname);

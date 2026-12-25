@@ -63,6 +63,7 @@ import { useFileStatReconciliation } from './files/useFileStatReconciliation';
 import { shouldInvalidateLoadedRevision, type FileRevisionScope } from './files/fileRevisionCache';
 import { FileSaveConflictDialog } from './files/FileSaveConflictDialog';
 import { useFileViewerModes } from './files/useFileViewerModes';
+import { useLspEditorExtension } from '@/lib/lsp/useLspEditorExtension';
 import { useFilesTree, shouldEnableFilesTree } from './files/useFilesTree';
 import { useFilesViewSearch } from './files/useFilesViewSearch';
 import { FileTabsRow } from './files/FileTabsRow';
@@ -1155,6 +1156,19 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
     || (isHtml && htmlViewMode === 'edit')
     || (isJson && jsonViewMode === 'text')
     || (!isMarkdown && !isHtml && !isJson && textViewMode === 'edit');
+  // Attach the language server only while this file is actually loaded into the
+  // editor, so the plugin always opens against the current document.
+  const lspEditorExtension = useLspEditorExtension({
+    directory: root || null,
+    filePath: selectedFile?.path ?? null,
+    active: Boolean(
+      isEditingFile
+      && canEdit
+      && !selectedFileIsOutsideWorkspace
+      && selectedFile?.path
+      && loadedFilePath === selectedFile.path,
+    ),
+  });
   const staticLanguageExtension = React.useMemo(
     () => (selectedFilePath ? languageByExtension(selectedFilePath) : null),
     [selectedFilePath],
@@ -1284,8 +1298,11 @@ export const FilesView: React.FC<FilesViewProps> = ({ mode = 'full', chrome = 'd
         });
       }));
     }
+    if (lspEditorExtension) {
+      extensions.push(lspEditorExtension);
+    }
     return extensions;
-  }, [currentTheme, selectedFile?.path, staticLanguageExtension, dynamicLanguageExtension, wrapLines, isMobile, nudgeEditorSelectionAboveKeyboard, editorFontSize]);
+  }, [currentTheme, selectedFile?.path, staticLanguageExtension, dynamicLanguageExtension, wrapLines, isMobile, nudgeEditorSelectionAboveKeyboard, editorFontSize, lspEditorExtension]);
 
   const pierreTheme = React.useMemo(
     () => ({ light: lightTheme.metadata.id, dark: darkTheme.metadata.id }),
