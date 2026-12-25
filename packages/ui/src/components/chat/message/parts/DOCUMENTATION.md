@@ -36,6 +36,14 @@ the turn ends there, that text is its answer: the projection names it in
 waiting for the connection. The projection cannot decide this, because every
 message of a working turn is complete while a tool runs.
 
+The rail is open while the turn works, also while Pi writes: nothing marks text
+as the answer before the turn ends, so closing on it would close and open the
+rail with every line said between tools. It closes once, when the turn ends on
+its answer (`components/turnActivityDisclosure.ts`), unless the person opened or
+closed it. A turn that ended on a tool or an error leaves it open. The chat keeps
+the reader's place while it closes and refuses when they are still reading above
+the answer (`closeAbove` in `hooks/useChatAutoFollow.ts`).
+
 ## Tools
 
 `lib/chat/tools.ts` is the one place that knows Pi's tools: their titles, icons,

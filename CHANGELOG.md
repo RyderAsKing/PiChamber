@@ -6,6 +6,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **The activity list stays open until Pi is done.** Each time Pi wrote a line between two tools, the list of its steps closed and opened again. It now stays open while Pi works and closes once, when the answer is complete. If you scrolled up to read, the text stays where it is, and a list you opened or closed yourself stays that way.
 - **Views open with their content instead of a blank step.** Settings, the Git, Files, and Diff panels, and formatted chat replies load in the background shortly after launch. Settings and the Git panel now show their content about 3 times sooner, and the first session you open appears formatted in one step instead of raw text that reflows.
 - **Switching sessions is smoother.** A status change in one session no longer re-renders the whole sidebar, a startup with many folders renders the interface about half as often, and the tool output viewer loads only when you open one.
 - **The desktop app starts faster.** The server loads the Pi SDK and other large libraries when they are first needed, so it is up in about a quarter of the time. The app keeps compiled interface code between launches, and its window opens in your theme's background color instead of dark brown.

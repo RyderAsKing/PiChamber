@@ -45,6 +45,10 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
   let lastTop = 0;
   let lastWidth = 0;
 
+  const findMessage = (messageId: string) => chat?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
+  /** Where a message starts in the chat, wherever the chat is scrolled to. */
+  const placeOf = (message: Element) => message.getBoundingClientRect().top + (chat?.scrollTop ?? 0);
+
   /** The empty space under the last message counts as the end. */
   const isNearEnd = (element: HTMLElement) =>
     distanceFromEnd(element) <= (isMobile ? 40 : Math.max(48, element.clientHeight * 0.1));
@@ -128,6 +132,40 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
       if (reason === 'animation') animatedUntil = Date.now() + ANIMATION_MS;
       keepUp();
       update();
+    },
+    /**
+     * Something above a message is about to close by itself. A reader at the
+     * end stays there, and one further up keeps the message where they see it.
+     * False when it is out of their view: they may be reading what would close.
+     */
+    closeAbove: (messageId: string): boolean => {
+      if (isFollowing) {
+        holdEnd();
+        return true;
+      }
+      const scroller = chat;
+      const message = findMessage(messageId);
+      if (!scroller || !message) return false;
+      const view = scroller.getBoundingClientRect();
+      const { top, bottom } = message.getBoundingClientRect();
+      if (bottom <= view.top || top >= view.bottom) return false;
+      const until = Date.now() + ANIMATION_MS;
+      let place = placeOf(message);
+      // What a whole-pixel scroll position could not take, for the next frame.
+      let owed = 0;
+      const keepPlace = () => {
+        const now = findMessage(messageId);
+        if (!now || chat !== scroller || isFollowing) return;
+        const from = scroller.scrollTop;
+        const next = placeOf(now);
+        owed += next - place;
+        place = next;
+        if (owed !== 0) scroller.scrollTop = from + owed;
+        owed -= scroller.scrollTop - from;
+        if (Date.now() < until) requestAnimationFrame(keepPlace);
+      };
+      requestAnimationFrame(keepPlace);
+      return true;
     },
     attach: (element: HTMLElement) => {
       chat = element;
@@ -229,6 +267,7 @@ export const useChatAutoFollow = ({
     container,
     ...view,
     contentChanged: chat.contentChanged,
+    closeAbove: chat.closeAbove,
     goToEnd: chat.follow,
     release: chat.release,
   };

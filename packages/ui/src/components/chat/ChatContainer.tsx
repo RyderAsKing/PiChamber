@@ -252,6 +252,7 @@ const SessionPane: React.FC<{ sessionId: string; isActive: boolean }> = ({ sessi
         isMobile={isMobile}
         isFollowingWork={isPinned && isBusy}
         onContentChange={follow.contentChanged}
+        onCloseAbove={follow.closeAbove}
         turnIds={turnIds}
         activeTurnId={activeTurnId}
         onSelectTurn={goToPrompt}

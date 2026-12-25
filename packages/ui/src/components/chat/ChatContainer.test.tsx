@@ -253,7 +253,7 @@ describe('while Pi works', () => {
     await reply('a7');
   });
 
-  test('the activity is open until the answer starts, and again when more work follows', async () => {
+  test('the activity stays open through what Pi says between tools, and closes when the turn ends', async () => {
     await run('ls', 'a7');
     expect(isOpen()).toBe('true');
     expect(page.text()).toMatch(/^More.*Shell commandls/);
@@ -261,12 +261,45 @@ describe('while Pi works', () => {
     await run('ls', 'a7', 'end', { state: 'completed', output: 'ok', endedAt: Date.now() });
     await reply('a8');
     await write('a8', 'Almost');
-    expect(isOpen()).toBe('false');
-    await page.click(activity());
-    expect(isOpen()).toBe('true');
-    await write('a8', ' there');
     expect(isOpen()).toBe('true');
     await run('pwd', 'a8');
+    expect(isOpen()).toBe('true');
+    await run('pwd', 'a8', 'end', { state: 'completed', output: 'ok', endedAt: Date.now() });
+    await reply('a9');
+    await write('a9', 'Done');
+    expect(isOpen()).toBe('true');
+    await event('assistant.message.end', { messageId: 'a9' });
+    await event('session.lifecycle', { state: 'idle' });
+    expect(isOpen()).toBe('false');
+    expect(said().at(-1)).toContain('Done');
+  });
+
+  test.each([
+    ['an answer that arrives whole with the end of the turn', { text: 'Done' }, 'false'],
+    ['a reply that failed halfway, which stays in view', { text: 'Half', error: { code: 'overloaded', message: 'Too busy' } }, 'true'],
+  ])('after %s the activity is open: %p, %p', async (_what, end, open) => {
+    await run('ls', 'a7');
+    await run('ls', 'a7', 'end', { state: 'completed', endedAt: Date.now() });
+    await settle(() => {
+      pi.emit('assistant.message.start', 's1', { messageId: 'a8', role: 'assistant', parentId: 'u7', startedAt: Date.now() });
+      pi.emit('assistant.message.end', 's1', { messageId: 'a8', ...end });
+      pi.emit('session.lifecycle', 's1', { state: 'idle' });
+    });
+    expect(isOpen()).toBe(open);
+    expect(page.text()).toContain(end.text);
+  });
+
+  test('the activity stays as the person left it, also when the turn ends', async () => {
+    await run('ls', 'a7');
+    await page.click(activity());
+    expect(isOpen()).toBe('false');
+    await write('a7', 'Next');
+    await run('pwd', 'a7');
+    expect(isOpen()).toBe('false');
+    await page.click(activity());
+    await reply('a8');
+    await write('a8', 'Done');
+    await event('session.lifecycle', { state: 'idle' });
     expect(isOpen()).toBe('true');
   });
 

@@ -1,4 +1,4 @@
-import { act, mountHook, setGlobal } from '@/test-kit/page';
+import { act, mountHook, setGlobal, settle } from '@/test-kit/page';
 import { pass } from '@/test-kit/clock';
 import { describe, expect, test } from 'bun:test';
 
@@ -31,6 +31,8 @@ const openSession = async (options: Partial<Props> = {}) => {
   }, { messageCount: 2, isWorking: false, isMobile: false, ...options } as Props);
   const chat = {
     hook,
+    scroller,
+    top: () => box.top,
     fromEnd: () => end() - box.top,
     scrollTo: (top: number) => act(async () => { scroller.scrollTop = top; scroller.dispatchEvent(new Event('scroll')); }),
     /** The rows or the view change size and the browser says so; the position stays. */
@@ -105,6 +107,56 @@ describe('a reader who scrolled up stays there', () => {
     await chat.scrollTo(1700);
     expect(chat.fromEnd()).toBe(0);
     expect(chat.hook.current).toMatchObject({ isPinned: true });
+  });
+});
+
+describe('when a turn ends and its activity closes above the answer', () => {
+  /** An answer 700 px into the chat, under 300 px of activity. */
+  const withAnswer = async (scrolledTo?: number) => {
+    const chat = await openSession({ isWorking: true });
+    await settled();
+    let place = 700;
+    const box = (top: number, height: number) => ({ top, bottom: top + height }) as DOMRect;
+    const answer = document.createElement('div');
+    answer.dataset.messageId = 'a1';
+    answer.getBoundingClientRect = () => box(place - chat.top(), 1200);
+    chat.scroller.append(answer);
+    chat.scroller.getBoundingClientRect = () => box(0, 600);
+    if (scrolledTo !== undefined) await chat.scrollTo(scrolledTo);
+    const close = async () => {
+      const mayClose = chat.hook.current.closeAbove('a1');
+      if (!mayClose) return false;
+      for (const step of [120.4, 119.8, 59.8]) {
+        place -= step;
+        await chat.resize({ height: 2000 - (700 - place) });
+        // Real time: the place is kept on every frame.
+        await settle(20);
+      }
+      return true;
+    };
+    return { chat, close, seenAt: () => answer.getBoundingClientRect().top };
+  };
+
+  test('a reader at the end stays there', async () => {
+    const { chat, close } = await withAnswer();
+    expect(await close()).toBe(true);
+    expect(chat.fromEnd()).toBe(0);
+  });
+
+  test('a reader in the answer keeps seeing it at the same place', async () => {
+    const { chat, close, seenAt } = await withAnswer(900);
+    const before = seenAt();
+    expect(await close()).toBe(true);
+    expect(Math.abs(seenAt() - before)).toBeLessThan(1);
+    // Scrolling on is still theirs.
+    await chat.scrollTo(700);
+    await settled();
+    expect(chat.top()).toBe(700);
+  });
+
+  test('a reader still in the activity keeps it', async () => {
+    const { close } = await withAnswer(50);
+    expect(await close()).toBe(false);
   });
 });
 

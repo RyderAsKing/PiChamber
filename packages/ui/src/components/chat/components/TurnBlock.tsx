@@ -46,7 +46,9 @@ export const TurnBlock = React.memo(({ turn: projectedTurn, session }: {
     const { isExpanded, toggle } = useTurnActivityDisclosure({
         hasActivity,
         isWorking,
-        hasAnswer: answerMessageId !== undefined,
+        mayContinue,
+        // Asked before the reply is settled: a turn that ended on a tool shows it.
+        endsOnMessageId: findAnswerMessageId(projectedTurn),
         holdsReply: turn.foldedReplyPartId !== undefined,
     });
 

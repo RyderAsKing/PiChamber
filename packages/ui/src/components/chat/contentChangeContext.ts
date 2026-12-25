@@ -5,3 +5,8 @@ import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 export const ContentChangeContext = React.createContext<(reason?: ContentChangeReason) => void>(() => {});
 
 export const useContentChange = () => React.useContext(ContentChangeContext);
+
+/** Asks the chat whether something above a message may close by itself, and to keep the reader's place while it does. */
+export const CloseAboveContext = React.createContext<(messageId: string) => boolean>(() => true);
+
+export const useCloseAbove = () => React.useContext(CloseAboveContext);
