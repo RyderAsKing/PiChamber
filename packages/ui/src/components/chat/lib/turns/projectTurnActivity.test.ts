@@ -134,4 +134,107 @@ describe('projectTurnActivity text progress', () => {
 
         expect(result.activityParts.map((activity) => activity.id)).toEqual(['intro', 'tool-1']);
     });
+
+    test('classifies streaming text followed by a tool in the same message as progress', () => {
+        const input: Parameters<typeof projectTurnActivity>[0] = {
+            turnId: 'turn-1',
+            assistantMessages: [
+                assistant('assistant-1', [
+                    { id: 'progress', type: 'text', text: 'Checking the test harness now.' } as Part,
+                    {
+                        id: 'tool-1',
+                        type: 'tool',
+                        tool: 'bash',
+                        state: { status: 'running' },
+                    } as Part,
+                ]),
+            ],
+            summarySourceMessageId: 'assistant-1',
+            summarySourcePartId: 'progress',
+            showTextJustificationActivity: true,
+        };
+
+        const collapsed = projectTurnActivity(input);
+        expect(collapsed.activityParts.map((activity) => [activity.id, activity.kind])).toEqual([
+            ['progress', 'justification'],
+            ['tool-1', 'tool'],
+        ]);
+        expect(collapsed.revealedPartIds.size).toBe(0);
+
+        const revealed = projectTurnActivity({ ...input, revealAllJustification: true });
+        expect([...revealed.revealedPartIds]).toEqual(['progress']);
+    });
+
+    test('classifies earlier stopped text followed by a later tool round as progress', () => {
+        const result = projectTurnActivity({
+            turnId: 'turn-1',
+            assistantMessages: [
+                assistant('assistant-1', [
+                    { id: 'progress', type: 'text', text: 'Running the next command.' } as Part,
+                    {
+                        id: 'tool-1',
+                        type: 'tool',
+                        tool: 'read',
+                        state: { status: 'completed' },
+                    } as Part,
+                ], 'stop'),
+                assistant('assistant-2', [
+                    {
+                        id: 'tool-2',
+                        type: 'tool',
+                        tool: 'bash',
+                        state: { status: 'running' },
+                    } as Part,
+                ]),
+            ],
+            summarySourceMessageId: 'assistant-1',
+            summarySourcePartId: 'progress',
+            showTextJustificationActivity: true,
+        });
+
+        expect(result.activityParts.map((activity) => [activity.id, activity.kind])).toEqual([
+            ['progress', 'justification'],
+            ['tool-1', 'tool'],
+            ['tool-2', 'tool'],
+        ]);
+    });
+
+    test('classifies text before later reasoning as progress while keeping trailing text after reasoning', () => {
+        const beforeReasoning = projectTurnActivity({
+            turnId: 'turn-1',
+            assistantMessages: [
+                assistant('assistant-1', [
+                    { id: 'progress', type: 'text', text: 'Checking another angle.' } as Part,
+                ], 'stop'),
+                assistant('assistant-2', [
+                    { id: 'think-1', type: 'reasoning', text: 'Inspecting the trace...' } as Part,
+                ]),
+            ],
+            summarySourceMessageId: 'assistant-1',
+            summarySourcePartId: 'progress',
+            showTextJustificationActivity: true,
+        });
+
+        expect(beforeReasoning.activityParts.map((activity) => [activity.id, activity.kind])).toEqual([
+            ['progress', 'justification'],
+            ['think-1', 'reasoning'],
+        ]);
+
+        const afterReasoning = projectTurnActivity({
+            turnId: 'turn-1',
+            assistantMessages: [
+                assistant('assistant-1', [
+                    { id: 'think-1', type: 'reasoning', text: 'Inspecting the trace...' } as Part,
+                    { id: 'answer', type: 'text', text: 'Here is the fix.' } as Part,
+                ]),
+            ],
+            summarySourceMessageId: 'assistant-1',
+            summarySourcePartId: 'answer',
+            showTextJustificationActivity: true,
+        });
+
+        expect(afterReasoning.activityParts.map((activity) => [activity.id, activity.kind])).toEqual([
+            ['think-1', 'reasoning'],
+        ]);
+    });
 });

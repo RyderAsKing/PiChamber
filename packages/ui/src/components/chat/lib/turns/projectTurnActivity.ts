@@ -76,6 +76,8 @@ interface ProjectActivityResult {
     activitySegments: TurnActivityGroup[];
     /** Justification part ids the response block also shows; empty when off. */
     revealedPartIds: ReadonlySet<string>;
+    /** The summary text, when it is in the rail only because activity follows it. */
+    foldedReplyPartId?: string;
     hasTools: boolean;
     hasReasoning: boolean;
 }
@@ -87,16 +89,23 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
     const revealedPartIds = new Set<string>();
     let hasTools = false;
     let hasReasoning = false;
+    let foldedReplyPartId: string | undefined;
+    let lastNonTextActivityMessageIndex = -1;
+    let lastNonTextActivityPartIndex = -1;
 
-    input.assistantMessages.forEach((message) => {
-        message.parts.forEach((part) => {
+    input.assistantMessages.forEach((message, messageIndex) => {
+        message.parts.forEach((part, partIndex) => {
             if (part.type === 'tool') {
                 hasTools = true;
+                lastNonTextActivityMessageIndex = messageIndex;
+                lastNonTextActivityPartIndex = partIndex;
                 return;
             }
 
             if (part.type === 'reasoning' && getPartText(part)) {
                 hasReasoning = true;
+                lastNonTextActivityMessageIndex = messageIndex;
+                lastNonTextActivityPartIndex = partIndex;
             }
         });
     });
@@ -144,11 +153,18 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
                 currentAfterToolPartId = toolPartId;
             }
 
-            const isConfirmedSummaryText = part.type === 'text'
+            const isBeforeLastNonTextActivity = lastNonTextActivityMessageIndex >= 0
+                && (
+                    messageIndex < lastNonTextActivityMessageIndex
+                    || (messageIndex === lastNonTextActivityMessageIndex
+                        && partIndex < lastNonTextActivityPartIndex)
+                );
+            const isSummaryText = part.type === 'text'
                 && typeof text === 'string'
                 && (finish === 'stop' || typeof finish !== 'string')
                 && input.summarySourceMessageId === message.info.id
                 && input.summarySourcePartId === partId;
+            const isConfirmedSummaryText = isSummaryText && !isBeforeLastNonTextActivity;
             const isBeforeSummaryText = summarySourceMessageIndex >= 0
                 && (
                     messageIndex < summarySourceMessageIndex
@@ -193,6 +209,9 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
                 kind,
             };
             activityParts.push(activity);
+            if (kind === 'justification' && isSummaryText && !messageIsCompactionSummary) {
+                foldedReplyPartId = activity.id;
+            }
             if (
                 kind === 'justification'
                 && input.revealAllJustification === true
@@ -261,6 +280,7 @@ export const projectTurnActivity = (input: ProjectActivityInput): ProjectActivit
         activityParts,
         activitySegments,
         revealedPartIds: revealedPartIds.size > 0 ? revealedPartIds : NO_REVEALED_PART_IDS,
+        foldedReplyPartId,
         hasTools,
         hasReasoning,
     };

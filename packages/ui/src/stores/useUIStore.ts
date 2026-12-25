@@ -206,6 +206,12 @@ interface UIStore {
   diffWrapLinesOverride: boolean | null;
   /** Persisted default for line wrapping in the file viewer and diffs. */
   wrapLinesByDefault: boolean;
+  /**
+   * Folder Add folder starts in (`~/code`, `C:\source`), or null for home. A
+   * path on the server, so its UI settings own it: this holds what they last
+   * said and is not persisted on the device.
+   */
+  defaultProjectsDir: string | null;
   gitChangesViewMode: 'flat' | 'tree';
   isTimelineDialogOpen: boolean;
   isPromptNavigatorPanelOpen: boolean;
@@ -372,6 +378,7 @@ interface UIStore {
   setDiffFileLayout: (filePath: string, mode: 'inline' | 'side-by-side') => void;
   setDiffWrapLines: (wrap: boolean) => void;
   setWrapLinesByDefault: (value: boolean) => void;
+  setDefaultProjectsDir: (value: string | null) => void;
   setGitChangesViewMode: (mode: 'flat' | 'tree') => void;
   setTimelineDialogOpen: (open: boolean) => void;
   setPromptNavigatorPanelOpen: (open: boolean) => void;
@@ -497,6 +504,7 @@ export const useUIStore = create<UIStore>()(
         diffFileLayout: {},
         diffWrapLinesOverride: null,
         wrapLinesByDefault: true,
+        defaultProjectsDir: null,
         gitChangesViewMode: 'flat',
         isTimelineDialogOpen: false,
         isPromptNavigatorPanelOpen: false,
@@ -1098,7 +1106,9 @@ export const useUIStore = create<UIStore>()(
 
         restoreForRuntimeSwitch: (runtimeKey?: string | null) => {
           const restored = activeMainTabByRuntime.get(runtimeMemoryKey(runtimeKey)) ?? 'chat';
-          set({ activeMainTab: restored });
+          // The previous server's folder must not open on this one while its
+          // own settings load.
+          set({ activeMainTab: restored, defaultProjectsDir: null });
         },
 
         setPendingDiffFile: (filePath, staged = false, scope = null) => {
@@ -1411,6 +1421,10 @@ export const useUIStore = create<UIStore>()(
 
         setWrapLinesByDefault: (value) => {
           set({ wrapLinesByDefault: value, diffWrapLinesOverride: null });
+        },
+
+        setDefaultProjectsDir: (value) => {
+          set({ defaultProjectsDir: value?.trim() || null });
         },
 
         setGitChangesViewMode: (mode) => {

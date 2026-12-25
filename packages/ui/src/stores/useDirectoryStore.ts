@@ -399,7 +399,8 @@ export const useDirectoryStore = create<DirectoryStore>()(
       resetForRuntimeSwitch: () => {
         unconfirmedBootDirectory = null;
         cachedHomeDirectory = null;
-        homeResolveGeneration += 1;
+        // The switch subscription below has already dropped the old server's
+        // home lookup and started the new one, so this must not cancel it.
         safeStorage.removeItem('lastDirectory');
         safeStorage.removeItem('homeDirectory');
         invalidateFileSearchCache();

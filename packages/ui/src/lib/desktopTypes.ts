@@ -55,6 +55,8 @@ export type DesktopSettings = {
   activeProjectId?: string;
   securityScopedBookmarks?: string[];
   pinnedDirectories?: string[];
+  /** Folder on the server that Add folder starts in; null for its home folder. */
+  defaultProjectsDir?: string | null;
   showDeletionDialog?: boolean;
   nativeNotificationsEnabled?: boolean;
   notificationMode?: 'always' | 'hidden-only';

@@ -6,17 +6,18 @@ import { listLocalDirectory, pickLocalDirectory } from '@/lib/fsApi';
 import { canRequestNativeDirectoryAccess, requestDirectoryAccess } from '@/lib/desktop';
 import { isFilesystemError, type FilesystemErrorReason } from '@/lib/api/files-errors';
 import {
-  absolutePathToDisplayPath,
   canNavigateUp,
-  displayPathToAbsolutePath,
   ensureBrowseDirectoryPath,
+  expandHomePath,
+  getAbsoluteParentPath,
   getBrowseDirectoryPath,
   getBrowseLeafPathSegment,
   getBrowseParentPath,
   hasTrailingPathSeparator,
   normalizeDirectoryPath,
   normalizeSeparators,
-  trimTrailingSeparators,
+  preserveRootSeparator,
+  resolveInitialBrowseQuery,
 } from './directoryExplorerPaths';
 import {
   type BrowseEntry,
@@ -34,7 +35,7 @@ type Listing = {
 
 const readListing = async (displayDir: string, absoluteDir: string): Promise<Listing> => {
   try {
-    const result = await listLocalDirectory(absoluteDir);
+    const result = await listLocalDirectory(absoluteDir, { throwOnError: true });
     const entries = result
       .filter((entry) => entry.isDirectory)
       .map((entry) => ({ name: entry.name, path: normalizeSeparators(entry.path) }))
@@ -60,26 +61,38 @@ const LOADING_NOTICE_DELAY_MS = 250;
 export function useDirectoryBrowser({
   open,
   addedProjectPaths,
+  defaultProjectsDir = null,
 }: {
   open: boolean;
   addedProjectPaths: Set<string>;
+  defaultProjectsDir?: string | null;
 }) {
   const homeDirectory = useDirectoryStore((s) => s.homeDirectory);
   const { canRequestAccess, startAccessing } = useFileSystemAccess();
   const [dialogHomeDirectory, setDialogHomeDirectory] = React.useState('');
-  const [query, setQuery] = React.useState('~/');
+  const [query, setQueryState] = React.useState(() => resolveInitialBrowseQuery(defaultProjectsDir, homeDirectory));
   const [listing, setListing] = React.useState<Listing | null>(null);
   const [showLoading, setShowLoading] = React.useState(false);
   const [isPickingLocation, setIsPickingLocation] = React.useState(false);
   const [showHidden, setShowHidden] = React.useState(false);
   const generationRef = React.useRef(0);
+  const hasEditedQueryRef = React.useRef(false);
 
   const explorerRootDirectory = dialogHomeDirectory || homeDirectory;
+
+  // `~/` is a shortcut for typing: the field shows the folder it stands for.
+  const setQuery = React.useCallback(
+    (next: string) => {
+      hasEditedQueryRef.current = true;
+      setQueryState(next.startsWith('~/') ? expandHomePath(next, explorerRootDirectory) : next);
+    },
+    [explorerRootDirectory],
+  );
 
   React.useEffect(() => {
     if (!open) return;
     generationRef.current += 1;
-    setQuery('~/');
+    hasEditedQueryRef.current = false;
     setListing(null);
     setIsPickingLocation(false);
     setShowHidden(false);
@@ -96,13 +109,21 @@ export function useDirectoryBrowser({
     };
   }, [homeDirectory, open]);
 
+  // Start in the default folder. The setting or the home it is shown against
+  // can arrive after the dialog opens, but never replaces a path the user has
+  // typed or moved to. Runs after the reset above.
+  React.useEffect(() => {
+    if (!open || hasEditedQueryRef.current) return;
+    setQueryState(resolveInitialBrowseQuery(defaultProjectsDir, explorerRootDirectory));
+  }, [defaultProjectsDir, explorerRootDirectory, homeDirectory, open]);
+
   const browseDirectoryDisplayPath = React.useMemo(() => getBrowseDirectoryPath(query), [query]);
   const browseFilterQuery = React.useMemo(
     () => (hasTrailingPathSeparator(query) ? '' : getBrowseLeafPathSegment(query)),
     [query],
   );
   const browseDirectoryAbsolutePath = React.useMemo(
-    () => (explorerRootDirectory ? displayPathToAbsolutePath(browseDirectoryDisplayPath, explorerRootDirectory) : ''),
+    () => (explorerRootDirectory ? expandHomePath(browseDirectoryDisplayPath, explorerRootDirectory) : ''),
     [browseDirectoryDisplayPath, explorerRootDirectory],
   );
 
@@ -137,19 +158,20 @@ export function useDirectoryBrowser({
    */
   const navigate = React.useCallback(
     async (displayPath: string): Promise<boolean> => {
-      const nextQuery = ensureBrowseDirectoryPath(displayPath);
+      hasEditedQueryRef.current = true;
+      const nextQuery = ensureBrowseDirectoryPath(expandHomePath(displayPath, explorerRootDirectory));
       if (!explorerRootDirectory) {
         setQuery(nextQuery);
         return true;
       }
       const generation = ++generationRef.current;
-      const next = await readListing(nextQuery, displayPathToAbsolutePath(nextQuery, explorerRootDirectory));
+      const next = await readListing(nextQuery, nextQuery);
       if (generation !== generationRef.current) return false;
       setListing(next);
       setQuery(nextQuery);
       return true;
     },
-    [explorerRootDirectory],
+    [explorerRootDirectory, setQuery],
   );
 
   const reload = React.useCallback(() => {
@@ -179,7 +201,7 @@ export function useDirectoryBrowser({
   }, [listedFilter, listing, showHidden]);
 
   const rows = React.useMemo<BrowseRow[]>(() => {
-    if (!listing || listing.error) return [];
+    if (!listing) return [];
     const nextRows: BrowseRow[] = [];
     const parentPath = canNavigateUp(listing.displayDir) ? getBrowseParentPath(listing.displayDir) : null;
     if (parentPath) {
@@ -193,6 +215,7 @@ export function useDirectoryBrowser({
         alreadyAdded: Boolean(current && addedProjectPaths.has(current)),
       });
     }
+    if (listing.error) return nextRows;
     for (const entry of filteredEntries) {
       const normalized = normalizeDirectoryPath(entry.path);
       nextRows.push({
@@ -212,8 +235,16 @@ export function useDirectoryBrowser({
 
   const targetPath = React.useMemo(() => {
     if (!explorerRootDirectory) return '';
-    return trimTrailingSeparators(displayPathToAbsolutePath(query, explorerRootDirectory));
+    return preserveRootSeparator(expandHomePath(query.trim(), explorerRootDirectory));
   }, [explorerRootDirectory, query]);
+
+  const createLocation = React.useMemo(() => {
+    if (!browseDirectoryAbsolutePath) return '';
+    if (browseErrorReason === 'not-found') {
+      return getAbsoluteParentPath(browseDirectoryAbsolutePath) ?? browseDirectoryAbsolutePath;
+    }
+    return browseDirectoryAbsolutePath;
+  }, [browseDirectoryAbsolutePath, browseErrorReason]);
 
   const normalizedTargetPath = normalizeDirectoryPath(targetPath);
   const isAlreadyAdded = Boolean(normalizedTargetPath && addedProjectPaths.has(normalizedTargetPath));
@@ -241,13 +272,10 @@ export function useDirectoryBrowser({
         });
         return false;
       }
-      const displayPath = explorerRootDirectory
-        ? absolutePathToDisplayPath(pickedPath, explorerRootDirectory)
-        : ensureBrowseDirectoryPath(normalizeSeparators(pickedPath));
-      await navigate(displayPath);
+      await navigate(normalizeSeparators(pickedPath));
       return true;
     },
-    [explorerRootDirectory, navigate, startAccessing],
+    [navigate, startAccessing],
   );
 
   const handleBrowseLocation = React.useCallback(async () => {
@@ -305,6 +333,7 @@ export function useDirectoryBrowser({
     entries,
     rows,
     targetPath,
+    createLocation,
     isAlreadyAdded,
     shouldCreateTarget,
     canRequestAccess,

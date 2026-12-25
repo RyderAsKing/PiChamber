@@ -191,9 +191,9 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
       },
       {
         id: 'add-project',
-        title: "Add folder",
+        title: "Add new project",
         icon: <Icon name="folder-add" className="mr-2 h-4 w-4" />,
-        searchText: "Add folder",
+        searchText: "Add new project Add project Add folder",
         onSelect: run(() => {
           sessionEvents.requestDirectoryDialog();
         }),
