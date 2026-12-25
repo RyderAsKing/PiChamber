@@ -36,13 +36,19 @@ the turn ends there, that text is its answer: the projection names it in
 waiting for the connection. The projection cannot decide this, because every
 message of a working turn is complete while a tool runs.
 
-The rail is open while the turn works, also while Pi writes: nothing marks text
-as the answer before the turn ends, so closing on it would close and open the
-rail with every line said between tools. It closes once, when the turn ends on
-its answer (`components/turnActivityDisclosure.ts`), unless the person opened or
-closed it. A turn that ended on a tool or an error leaves it open. The chat keeps
-the reader's place while it closes and refuses when they are still reading above
-the answer (`closeAbove` in `hooks/useChatAutoFollow.ts`).
+The rail is open while the turn works, also while Pi writes. The projection
+already picks that text as the summary, but the pick can change until the turn
+ends, so closing on it would close and open the rail with every line said
+between tools. It closes once, when the turn ends on its answer
+(`components/turnActivityDisclosure.ts`), unless the person opened or closed it.
+A turn that ended on a tool or an error leaves it open.
+
+The chat keeps the reader's place while the rail closes (`closeAbove` in
+`hooks/useChatAutoFollow.ts`). A reader at the end stays at the end. For one who
+scrolled up, the answer stays where they see it, and the rail stays open when
+that cannot be: the answer is out of view or not drawn, or the chat is scrolled
+by less than the rail's height. It is asked once, so scrolling down to the
+answer later does not close the rail.
 
 ## Tools
 

@@ -12,6 +12,7 @@ import { WorkingPlaceholder } from '../message/parts/WorkingPlaceholder';
 import { formatTurnDuration } from '../message/turnDuration';
 import { formatTurnActivityClauses, formatTurnActivityFailures, type TurnActivitySummary } from '../lib/turns/summarizeTurnActivity';
 import type { TurnRecord } from '../lib/turns/types';
+import { activityPanelId } from './turnActivityDisclosure';
 
 interface TurnWorkingHeaderProps {
     turn: TurnRecord;
@@ -89,7 +90,7 @@ const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
             : hasActivity
               ? 'Agent activity'
               : null;
-    const activityId = `turn-${turnId}-activity`;
+    const activityId = activityPanelId(turnId);
     const clauses = !isAwaitingRecovery && activitySummary
         ? formatTurnActivityClauses(activitySummary)
         : [];

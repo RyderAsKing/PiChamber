@@ -43,7 +43,7 @@ export const ChatViewport: React.FC<{
   isMobile: boolean;
   isFollowingWork: boolean;
   onContentChange: (reason?: ContentChangeReason) => void;
-  onCloseAbove: (messageId: string) => boolean;
+  onCloseAbove: (panelId: string, messageId: string) => boolean;
   turnIds: string[];
   activeTurnId: string | null;
   onSelectTurn: (turnId: string) => void;

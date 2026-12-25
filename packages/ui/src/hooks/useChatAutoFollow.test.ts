@@ -116,15 +116,18 @@ describe('when a turn ends and its activity closes above the answer', () => {
     const chat = await openSession({ isWorking: true });
     await settled();
     let place = 700;
-    const box = (top: number, height: number) => ({ top, bottom: top + height }) as DOMRect;
+    const box = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
     const answer = document.createElement('div');
     answer.dataset.messageId = 'a1';
     answer.getBoundingClientRect = () => box(place - chat.top(), 1200);
-    chat.scroller.append(answer);
+    const activity = document.createElement('div');
+    activity.id = 'activity';
+    activity.getBoundingClientRect = () => box(place - 300 - chat.top(), 300);
+    chat.scroller.append(activity, answer);
     chat.scroller.getBoundingClientRect = () => box(0, 600);
     if (scrolledTo !== undefined) await chat.scrollTo(scrolledTo);
     const close = async () => {
-      const mayClose = chat.hook.current.closeAbove('a1');
+      const mayClose = chat.hook.current.closeAbove('activity', 'a1');
       if (!mayClose) return false;
       for (const step of [120.4, 119.8, 59.8]) {
         place -= step;
@@ -154,8 +157,11 @@ describe('when a turn ends and its activity closes above the answer', () => {
     expect(chat.top()).toBe(700);
   });
 
-  test('a reader still in the activity keeps it', async () => {
-    const { close } = await withAnswer(50);
+  test.each([
+    ['still in the activity', 50],
+    ['who sees the answer, but too near the top of the chat to keep it in place', 200],
+  ])('a reader %s keeps the activity', async (_who, scrolledTo) => {
+    const { close } = await withAnswer(scrolledTo);
     expect(await close()).toBe(false);
   });
 });

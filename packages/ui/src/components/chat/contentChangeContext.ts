@@ -6,7 +6,7 @@ export const ContentChangeContext = React.createContext<(reason?: ContentChangeR
 
 export const useContentChange = () => React.useContext(ContentChangeContext);
 
-/** Asks the chat whether something above a message may close by itself, and to keep the reader's place while it does. */
-export const CloseAboveContext = React.createContext<(messageId: string) => boolean>(() => true);
+/** Asks the chat whether a panel above a message may close by itself, and to keep the reader's place while it does. */
+export const CloseAboveContext = React.createContext<(panelId: string, messageId: string) => boolean>(() => true);
 
 export const useCloseAbove = () => React.useContext(CloseAboveContext);

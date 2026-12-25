@@ -246,6 +246,7 @@ describe('while Pi works', () => {
   const run = (toolCallId: string, messageId: string, phase = 'start', fields: Fields = {}) =>
     event(`session.tool.${phase}`, { toolCallId, partId: toolCallId, messageId, name: 'bash', state: 'running', input: { command: toolCallId }, startedAt: Date.now(), ...fields });
   const isOpen = () => activity().getAttribute('aria-expanded');
+  const tooBusy = { code: 'overloaded', message: 'Too busy' };
   beforeEach(async () => {
     await open([]);
     await event('session.lifecycle', { state: 'busy' });
@@ -275,18 +276,22 @@ describe('while Pi works', () => {
   });
 
   test.each([
-    ['an answer that arrives whole with the end of the turn', { text: 'Done' }, 'false'],
-    ['a reply that failed halfway, which stays in view', { text: 'Half', error: { code: 'overloaded', message: 'Too busy' } }, 'true'],
-  ])('after %s the activity is open: %p, %p', async (_what, end, open) => {
+    ['an answer that arrives whole with the end of the turn', [{ text: 'Done' }], 'false'],
+    ['a reply that failed halfway, which stays in view', [{ text: 'Half', error: tooBusy }], 'true'],
+    ['a full reply and then an error', [{ text: 'Done' }, { text: '', error: tooBusy }], 'true'],
+  ])('after %s the activity is open: %p, %p', async (_what, replies, open) => {
     await run('ls', 'a7');
     await run('ls', 'a7', 'end', { state: 'completed', endedAt: Date.now() });
     await settle(() => {
-      pi.emit('assistant.message.start', 's1', { messageId: 'a8', role: 'assistant', parentId: 'u7', startedAt: Date.now() });
-      pi.emit('assistant.message.end', 's1', { messageId: 'a8', ...end });
+      replies.forEach((end, index) => {
+        const messageId = `a${8 + index}`;
+        pi.emit('assistant.message.start', 's1', { messageId, role: 'assistant', parentId: 'u7', startedAt: Date.now() });
+        pi.emit('assistant.message.end', 's1', { messageId, ...end });
+      });
       pi.emit('session.lifecycle', 's1', { state: 'idle' });
     });
     expect(isOpen()).toBe(open);
-    expect(page.text()).toContain(end.text);
+    expect(page.text()).toContain(replies[0]!.text);
   });
 
   test('the activity stays as the person left it, also when the turn ends', async () => {

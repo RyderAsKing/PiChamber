@@ -134,18 +134,22 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
       update();
     },
     /**
-     * Something above a message is about to close by itself. A reader at the
-     * end stays there, and one further up keeps the message where they see it.
-     * False when it is out of their view: they may be reading what would close.
+     * A panel above a message is about to close by itself. A reader at the end
+     * stays there, wherever the message is. One further up keeps the message
+     * where they see it. False when that cannot be: the message is not drawn
+     * or out of their view, as they may be reading the panel, or the chat is
+     * scrolled by less than the panel takes away.
      */
-    closeAbove: (messageId: string): boolean => {
+    closeAbove: (panelId: string, messageId: string): boolean => {
       if (isFollowing) {
         holdEnd();
         return true;
       }
       const scroller = chat;
+      const panel = scroller?.querySelector(`#${CSS.escape(panelId)}`);
       const message = findMessage(messageId);
-      if (!scroller || !message) return false;
+      if (!scroller || !panel || !message) return false;
+      if (scroller.scrollTop < panel.getBoundingClientRect().height) return false;
       const view = scroller.getBoundingClientRect();
       const { top, bottom } = message.getBoundingClientRect();
       if (bottom <= view.top || top >= view.bottom) return false;
