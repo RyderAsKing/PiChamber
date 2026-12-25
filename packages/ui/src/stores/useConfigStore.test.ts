@@ -223,8 +223,6 @@ mock.module('@/sync/sync-refs', () => ({
   getAllSyncSessions: () => [],
   getSyncSessionDirectory: () => null,
   getActiveSyncSessions: () => [],
-  getSyncMessages: () => [],
-  getSyncParts: () => [],
 }));
 
 const { useConfigStore } = await import('./useConfigStore');

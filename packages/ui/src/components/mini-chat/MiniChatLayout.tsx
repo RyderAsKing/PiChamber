@@ -4,10 +4,8 @@ import { ChatContainer } from '@/components/chat/ChatContainer';
 import { ChatSurfaceProvider } from '@/components/chat/chatSurfaceProvider';
 import { ContextUsageDisplay } from '@/components/ui/ContextUsageDisplay';
 import { WindowsWindowControls } from '@/components/desktop/WindowsWindowControls';
+import { SessionSwitcherDropdown } from '@/components/session/SessionSwitcherDropdown';
 
-const SessionSwitcherDropdown = React.lazy(() =>
-  import('@/components/session/SessionSwitcherDropdown').then((module) => ({ default: module.SessionSwitcherDropdown })),
-);
 import { cn } from '@/lib/utils';
 import { invokeDesktop, isElectronShell, usesFramelessElectronChrome } from '@/lib/desktop';
 import { useSessionUIStore } from '@/sync/session-ui-store';

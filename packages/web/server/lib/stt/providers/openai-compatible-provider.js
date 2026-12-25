@@ -1,5 +1,3 @@
-import OpenAI, { toFile } from 'openai';
-
 import { PCM_SAMPLE_RATE, pcm16ToWav } from '../audio.js';
 
 function normalizeBaseUrl(value) {
@@ -13,10 +11,13 @@ function normalizeBaseUrl(value) {
 
 export function createOpenAICompatibleProvider({ baseUrl, apiKey, model, language }) {
   if (typeof model !== 'string' || !model.trim()) throw new Error('STT provider model is not configured');
-  const client = new OpenAI({ baseURL: normalizeBaseUrl(baseUrl), apiKey: apiKey || 'not-required' });
+  const baseURL = normalizeBaseUrl(baseUrl);
   return {
     sampleRate: PCM_SAMPLE_RATE,
     async transcribe(pcm16) {
+      // Loaded on the first transcription, not at server startup.
+      const { default: OpenAI, toFile } = await import('openai');
+      const client = new OpenAI({ baseURL, apiKey: apiKey || 'not-required' });
       const file = await toFile(pcm16ToWav(pcm16), 'recording.wav', { type: 'audio/wav' });
       const result = await client.audio.transcriptions.create({
         file,

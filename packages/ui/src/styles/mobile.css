@@ -174,12 +174,6 @@
     user-select: text;
   }
 
-
-  /* Allow system context menu only when explicitly requested via the "More" button */
-  :root.mobile-pointer:not(.desktop-runtime) .message-content-text.show-system-menu {
-    -webkit-touch-callout: default;
-  }
-
   :root.mobile-pointer:not(.desktop-runtime) [data-page-scroll-lock="true"] {
     overflow: hidden !important;
     overscroll-behavior: none;
@@ -358,36 +352,9 @@
     row-gap: clamp(0.75rem, 2vw, 1.25rem);
   }
 
-  .pwa-dialog-content.pwa-compact {
-    --pwa-dialog-padding: clamp(0.5rem, 2vw, 0.85rem);
-    row-gap: clamp(0.45rem, 1.5vw, 0.8rem);
-  }
-
   .pwa-dialog-content [data-slot="dialog-close"] {
     top: calc(0.25rem + (var(--oc-safe-area-top, 0px) * 0.35));
     right: var(--pwa-dialog-padding);
-  }
-
-  .pwa-dialog-content.pwa-compact [data-slot="dialog-close"] {
-    top: calc(0.2rem + (var(--oc-safe-area-top, 0px) * 0.3));
-  }
-
-  .pwa-dialog-content .settings-page-body {
-    max-width: 100%;
-    padding: 0.75rem 1rem;
-    row-gap: 0;
-  }
-
-  .pwa-dialog-content .settings-page-body > :not([hidden]) ~ :not([hidden]) {
-    margin-top: 0.85rem;
-  }
-
-  .pwa-dialog-content .directory-dialog-body {
-    padding: 0.5rem 0.75rem;
-  }
-
-  .pwa-dialog-content .directory-dialog-body .directory-grid {
-    gap: 0.6rem;
   }
 
   .pwa-overlay-panel {
@@ -666,7 +633,6 @@
    A tablet has room to keep them: `oc-keep-draft-starters` is set by the shell
    (portrait, or any orientation with a hardware keyboard — see MobileApp) and
    opts the whole draft screen out of the hiding below. */
-:root:not(.oc-keep-draft-starters).oc-composer-expanded .oc-draft-starters,
 :root:not(.oc-keep-draft-starters).oc-capacitor-app.oc-keyboard-open .oc-draft-starters,
 :root:not(.oc-keep-draft-starters).oc-browser-keyboard-open .oc-draft-starters {
   display: none;
@@ -755,17 +721,4 @@
   :root:not(.oc-capacitor-app) [data-sonner-toaster][data-y-position='top'] {
     top: calc(var(--oc-safe-area-top, env(safe-area-inset-top, 0px)) + 16px) !important;
   }
-}
-
-@keyframes oc-composer-morph-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-/* Voice overlay variant: the overlay BACKGROUND appears immediately (it rides
-   the morphing shape), but its content stays hidden until the shape has mostly
-   finished growing, then fades in — no clipped controls mid-morph. Timings
-   follow the 340ms wrapper morph in ChatInput. */
-.oc-composer-morph-content-fade > * {
-  animation: oc-composer-morph-fade 0.18s ease-out 0.26s both;
 }

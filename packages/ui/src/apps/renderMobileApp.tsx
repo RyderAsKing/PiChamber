@@ -52,7 +52,7 @@ export function renderMobileApp(apis?: RuntimeAPIs) {
   // and device info all key off isMobileSurfaceRuntime(), and without the stamp
   // a wide native device (iPad landscape) would fall out of the mobile branch.
   window.__PICHAMBER_SURFACE__ = 'mobile';
-  preloadMarkdownRenderer();
+  void preloadMarkdownRenderer();
   initializeSharedPreferences();
 
   // Expose the widget snapshot builder so the native shell can read the session overview

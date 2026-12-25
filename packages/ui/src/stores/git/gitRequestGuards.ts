@@ -19,7 +19,6 @@ export const statusMutationRevisionByDirectory = new Map<string, number>();
 let gitRuntimeGeneration = 0;
 let activeGitRuntimeKey = getRuntimeKey();
 
-export const getGitRuntimeGeneration = () => gitRuntimeGeneration;
 export const getActiveGitRuntimeKey = () => activeGitRuntimeKey;
 
 export const resetGitRuntimeGuards = (runtimeKey: string) => {

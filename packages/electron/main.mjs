@@ -144,6 +144,9 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       corsEnabled: true,
+      // Off by default for custom schemes: without it every launch compiles
+      // the whole UI again.
+      codeCache: true,
     },
   },
 ]);
@@ -1805,11 +1808,22 @@ const computeBootOutcome = ({ envTargetUrl, probe, config, localAvailable }) => 
   return { target: 'remote', status, hostId: host.id, url: host.apiUrl || host.url, ...availability };
 };
 
+const readSplashBackgrounds = (settings) => ({
+  light: typeof settings.splashBgLight === 'string' ? settings.splashBgLight.trim() : '#f5f5f4',
+  dark: typeof settings.splashBgDark === 'string' ? settings.splashBgDark.trim() : '#0c0a09',
+});
+
+// Shown before the first paint and in the strip a resize uncovers. It has to
+// match the theme, or a light window flashes dark.
+const windowBackgroundColor = () => {
+  const { light, dark } = readSplashBackgrounds(readSettingsRoot());
+  return nativeTheme.shouldUseDarkColors ? dark : light;
+};
+
 const buildStartupSplashHtml = () => {
   const settings = readSettingsRoot();
-  const splashBgLight = typeof settings.splashBgLight === 'string' ? settings.splashBgLight.trim() : '#f5f5f4';
+  const { light: splashBgLight, dark: splashBgDark } = readSplashBackgrounds(settings);
   const splashFgLight = typeof settings.splashFgLight === 'string' ? settings.splashFgLight.trim() : '#1c1917';
-  const splashBgDark = typeof settings.splashBgDark === 'string' ? settings.splashBgDark.trim() : '#0c0a09';
   const splashFgDark = typeof settings.splashFgDark === 'string' ? settings.splashFgDark.trim() : '#fafaf9';
 
   return `<!doctype html>
@@ -2502,7 +2516,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
     minHeight: MIN_WINDOW_HEIGHT,
     icon: windowIconPath,
     show: false,
-    backgroundColor: '#151313',
+    backgroundColor: windowBackgroundColor(),
     frame: usesFramelessChrome ? false : undefined,
     autoHideMenuBar: autoHidesNativeMenuBar,
     // Electron's hiddenInset adds its own extra inset, which leaves the controls
@@ -2532,6 +2546,8 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
       // keep the renderer world walled off from Node. Do NOT flip to true —
       // the preload would fail to load and the desktop bridge would be unavailable.
       sandbox: false,
+      // Cache compiled UI code from the first launch instead of the third.
+      v8CacheOptions: 'bypassHeatCheck',
     },
   };
 
@@ -2951,7 +2967,7 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
     minHeight: MINI_CHAT_MIN_WINDOW_HEIGHT,
     icon: getWindowIconPath(),
     show: false,
-    backgroundColor: '#151313',
+    backgroundColor: windowBackgroundColor(),
     frame: usesFramelessChrome ? false : undefined,
     autoHideMenuBar: process.platform !== 'darwin',
     titleBarStyle: process.platform === 'darwin' || usesFramelessChrome ? 'hidden' : 'default',
@@ -2973,6 +2989,7 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
       webviewTag: true,
       // sandbox must stay off
       sandbox: false,
+      v8CacheOptions: 'bypassHeatCheck',
     },
   });
   const miniChatContentsId = browserWindow.webContents.id;
@@ -5554,6 +5571,10 @@ app.whenReady().then(async () => {
     await processPerformanceRecorder.start();
   }
   nativeTheme.themeSource = readThemeSource();
+  nativeTheme.on('updated', () => {
+    const color = windowBackgroundColor();
+    for (const window of BrowserWindow.getAllWindows()) window.setBackgroundColor(color);
+  });
   registerPackagedUiProtocol();
   setupAutoUpdater();
 

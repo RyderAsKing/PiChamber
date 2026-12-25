@@ -186,9 +186,6 @@ export const usePendingReviewSummary = (repo: string, number: number): string =>
 export const usePendingReviewVerdict = (repo: string, number: number): PullReviewVerdict =>
   useGitHubPendingReviewStore((state) => state.entries[pendingReviewKey(repo, number)]?.verdict ?? 'comment');
 
-export const usePendingCommentDraft = (repo: string, number: number): string =>
-  useGitHubPendingReviewStore((state) => state.entries[pendingReviewKey(repo, number)]?.commentDraft ?? '');
-
 export const usePendingReviewCount = (repo: string, number: number): number =>
   useGitHubPendingReviewStore((state) => state.entries[pendingReviewKey(repo, number)]?.comments.length ?? 0);
 

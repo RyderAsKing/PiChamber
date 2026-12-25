@@ -549,21 +549,6 @@ export const renderWebSearchOutput = (output: string, options?: { unstyled?: boo
     }
 };
 
-type DiffLineType = 'context' | 'added' | 'removed';
-
-interface UnifiedDiffLine {
-    type: DiffLineType;
-    lineNumber: number | null;
-    content: string;
-}
-
-export interface UnifiedDiffHunk {
-    file: string;
-    oldStart: number;
-    newStart: number;
-    lines: UnifiedDiffLine[];
-}
-
 export const detectLanguageFromOutput = (output: string, toolName: string, input?: Record<string, unknown>) => {
     return detectToolOutputLanguage(toolName, output, input);
 };

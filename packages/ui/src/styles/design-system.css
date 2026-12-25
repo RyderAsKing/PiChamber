@@ -197,7 +197,6 @@
     box-shadow: none !important;
   }
 
-  .focus-ring-accent:focus-visible,
   [data-focus-ring="accent"]:focus-visible {
     outline: 2px solid var(--primary-base) !important;
     outline-offset: 2px !important;
@@ -210,8 +209,7 @@
      blur, accessibility fallbacks, and floating-surface elevation stay common.
      Utilities remain able to opt an individual consumer out. */
   .oc-glass-popover,
-.oc-glass-tooltip,
-.oc-glass-panel {
+.oc-glass-tooltip {
   background-color: color-mix(in srgb, var(--oc-glass-color) var(--oc-glass-opacity), transparent);
   -webkit-backdrop-filter: blur(var(--oc-glass-blur)) saturate(var(--oc-glass-saturation));
   backdrop-filter: blur(var(--oc-glass-blur)) saturate(var(--oc-glass-saturation));
@@ -225,10 +223,6 @@
 .oc-glass-tooltip {
   --oc-glass-color: var(--surface-elevated);
   --oc-glass-opacity: var(--oc-glass-tooltip-opacity);
-}
-
-.oc-glass-panel {
-  --oc-glass-color: var(--surface-muted);
 }
 
 .oc-glass-floating {
@@ -260,8 +254,7 @@
 
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .oc-glass-popover,
-  .oc-glass-tooltip,
-  .oc-glass-panel {
+  .oc-glass-tooltip {
     background-color: var(--oc-glass-color);
   }
 }
@@ -269,15 +262,13 @@
 @media (prefers-reduced-transparency: reduce) {
   .oc-glass-popover,
   .oc-glass-tooltip,
-  .oc-glass-panel,
   .oc-glass-backdrop {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 
   .oc-glass-popover,
-  .oc-glass-tooltip,
-  .oc-glass-panel {
+  .oc-glass-tooltip {
     background-color: var(--oc-glass-color);
   }
 }
@@ -460,11 +451,6 @@
 
 /* Agent color system using theme variables */
 @layer components {
-  /* Agent color variants - each maps to theme colors */
-  .agent-primary {
-    --agent-color: var(--primary);
-    --agent-color-bg: var(--primary);
-  }
 
   .agent-info {
     --agent-color: var(--status-info);
@@ -504,32 +490,5 @@
   .agent-variable {
     --agent-color: var(--syntax-variable);
     --agent-color-bg: var(--syntax-variable);
-  }
-
-  /* Apply colors with opacity for badges */
-  .agent-badge {
-    background: rgb(from var(--agent-color-bg) r g b / 0.1);
-    border: 1px solid rgb(from var(--agent-color) r g b / 0.2);
-    color: var(--agent-color);
-  }
-
-  .agent-badge:hover {
-    background: rgb(from var(--agent-color-bg) r g b / 0.15);
-    border-color: rgb(from var(--agent-color) r g b / 0.3);
-  }
-
-  /* Agent dot indicator */
-  .agent-dot {
-    background: var(--agent-color);
-  }
-
-  /* Agent list item */
-  .agent-list-item:hover {
-    background: rgb(from var(--agent-color-bg) r g b / 0.05);
-  }
-
-  .agent-list-item.active {
-    background: rgb(from var(--agent-color-bg) r g b / 0.1);
-    border-color: rgb(from var(--agent-color) r g b / 0.2);
   }
 }

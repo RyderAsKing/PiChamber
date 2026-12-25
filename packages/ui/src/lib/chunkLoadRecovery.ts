@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { createElement, lazy, useState, type ComponentType, type FunctionComponent } from 'react';
 
 declare const __APP_VERSION__: string | undefined;
 
@@ -103,4 +103,46 @@ export async function importWithChunkRecovery<T>(
   throw lastError;
 }
 
-export const lazyWithChunkRecovery: typeof lazy = (load) => lazy(() => importWithChunkRecovery(load));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- same bound as React.lazy
+type AnyComponent = ComponentType<any>;
+
+export type PreloadableComponent<T extends AnyComponent> = T & {
+  /** Fetch and evaluate the chunk now. Resolves either way; opening retries a failure. */
+  preload: () => Promise<void>;
+};
+
+/**
+ * `React.lazy` with chunk recovery and a preload.
+ *
+ * A plain lazy component suspends the first time it renders even when its
+ * module is already loaded, and React holds a suspended reveal back for up to
+ * 300 ms after the last fallback. Every surface opened for the first time paid
+ * that wait. Once the chunk has loaded, this renders the component directly
+ * and never suspends.
+ */
+export const lazyWithChunkRecovery = <T extends AnyComponent>(
+  load: () => Promise<{ default: T }>,
+): PreloadableComponent<T> => {
+  let loaded: T | null = null;
+  const remember = (module: { default: T }) => {
+    loaded = module.default;
+    return module;
+  };
+  const makeLazy = () => lazy(() => importWithChunkRecovery(load).then(remember, (error: unknown) => {
+    // React.lazy caches a rejection; the next mount gets a fresh one.
+    LazyComponent = makeLazy();
+    throw error;
+  })) as unknown as AnyComponent;
+  let LazyComponent = makeLazy();
+  const Preloadable: FunctionComponent<Record<string, unknown>> = (props) => {
+    // Fixed for the life of the instance: switching from the lazy wrapper to
+    // the component itself would remount the surface and drop its state.
+    const [Component] = useState<AnyComponent>(() => loaded ?? LazyComponent);
+    return createElement(Component, props);
+  };
+  return Object.assign(Preloadable, {
+    // No recovery here: it may reload the page, which only an open can justify.
+    // The browser shares one import between a preload and an open.
+    preload: () => load().then(remember).then(() => undefined, () => undefined),
+  }) as unknown as PreloadableComponent<T>;
+};

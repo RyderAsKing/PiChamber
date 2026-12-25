@@ -19,6 +19,7 @@ import { syncDesktopSettings } from '@/lib/persistence';
 import { startSettingsResumeSync } from '@/lib/settingsResumeSync';
 import { startAppearanceAutoSave } from '@/lib/appearanceAutoSave';
 import { startModelPrefsAutoSave } from '@/lib/modelPrefsAutoSave';
+import { preloadDesktopViews } from '@/lib/lazyViews';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { WindowTitleEffect } from '@/hooks/useWindowTitle';
 import { NeedsInputAlerts, NeedsInputBadge, NotificationOpenSessionBridge } from '@/components/chat/NeedsInputAlerts';
@@ -46,6 +47,8 @@ const AppInner: React.FC = () => {
 function App({ apis }: { apis?: RuntimeAPIs }) {
   const resolved = apis ?? getRegisteredRuntimeAPIs();
   const [runtimeEndpointEpoch, setRuntimeEndpointEpoch] = React.useState(0);
+
+  React.useEffect(() => preloadDesktopViews(), []);
 
   React.useEffect(() => {
     return subscribeRuntimeEndpointChanged((detail) => {

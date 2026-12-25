@@ -46,10 +46,8 @@ import { getSessionDisplayTitle } from '@/lib/chat/sessionTitle';
 type UsageWindow = any;
 import { OpenInAppButton } from '@/components/desktop/OpenInAppButton';
 import { ProjectActionsButton } from '@/components/layout/ProjectActionsButton';
+import { SessionSwitcherDropdown } from '@/components/session/SessionSwitcherDropdown';
 
-const SessionSwitcherDropdown = React.lazy(() =>
-  import('@/components/session/SessionSwitcherDropdown').then((module) => ({ default: module.SessionSwitcherDropdown })),
-);
 import { canUseElectronDesktopIPC, invokeDesktop, isDesktopLocalOriginActive, isDesktopShell, startDesktopWindowDrag, usesFramelessElectronChrome, type UpdateInfo } from '@/lib/desktop';
 import { desktopHostsGet, redactSensitiveUrl } from '@/lib/desktopHosts';
 import {

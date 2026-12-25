@@ -3,7 +3,6 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useDeviceInfo } from '@/lib/device';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import type { ContentChangeReason } from '@/hooks/useChatAutoFollow';
 import type { ToolPart as ToolPartType } from '@/lib/chat/types';
 import type { ToolPopupContent } from '../message/types';
@@ -23,11 +22,10 @@ import { StaticToolRow } from '../message/parts/StaticToolRow';
 import ToolPart from '../message/parts/ToolPart';
 import { ToolRevealOnMount } from '../message/parts/ToolRevealOnMount';
 import { FadeInOnReveal } from '../message/FadeInOnReveal';
+import { LazyToolOutputDialog } from '../message/LazyToolOutputDialog';
 import { isExpandableTool, normalizeToolName } from '../message/parts/toolRenderUtils';
 import { useTurnToolsState } from '../message/useTurnToolsState';
 import { areRenderRelevantPartsEqual } from '../message/renderCompare';
-
-const ToolOutputDialog = lazyWithChunkRecovery(() => import('../message/ToolOutputDialog'));
 
 const useActivityPanelPresence = (isExpanded: boolean) => {
     const hasMountedRef = React.useRef(isExpanded);
@@ -399,15 +397,7 @@ const TurnActivityRail: React.FC<{
                     ) : null}
                 </div>
             </div>
-            {popupContent.open ? (
-                <React.Suspense fallback={null}>
-                    <ToolOutputDialog
-                        popup={popupContent}
-                        onOpenChange={handlePopupChange}
-                        isMobile={isMobile}
-                    />
-                </React.Suspense>
-            ) : null}
+            <LazyToolOutputDialog popup={popupContent} onOpenChange={handlePopupChange} isMobile={isMobile} />
         </>
     );
 };

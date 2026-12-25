@@ -1,10 +1,6 @@
-import {
-  createAgentSessionFromServices,
-  createAgentSessionRuntime,
-  createAgentSessionServices,
-  getAgentDir,
-  SessionManager,
-} from '@earendil-works/pi-coding-agent';
+// The server imports this at startup but generates later, if at all; the SDK is
+// some 1,500 modules, so it loads on first use.
+const loadPiSdk = () => import('@earendil-works/pi-coding-agent');
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const SMALL_MODEL_SYSTEM_PROMPT = [
@@ -15,11 +11,11 @@ const SMALL_MODEL_SYSTEM_PROMPT = [
   'Return only the requested transformed value.',
 ].join(' ');
 
-const resolveAgentDir = () => {
+const resolveAgentDir = async () => {
   const configured = typeof process.env.PICHAMBER_PI_AGENT_DIR === 'string'
     ? process.env.PICHAMBER_PI_AGENT_DIR.trim()
     : '';
-  return configured || getAgentDir();
+  return configured || (await loadPiSdk()).getAgentDir();
 };
 
 const readAssistantText = (messages) => {
@@ -37,12 +33,12 @@ const readAssistantText = (messages) => {
 };
 
 export const createSmallModelGenerator = ({
-  agentDir = resolveAgentDir(),
+  agentDir,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  createServices = createAgentSessionServices,
-  createSession = createAgentSessionFromServices,
-  createRuntime = createAgentSessionRuntime,
-  inMemorySession = (cwd) => SessionManager.inMemory(cwd),
+  createServices = async (options) => (await loadPiSdk()).createAgentSessionServices(options),
+  createSession = async (options) => (await loadPiSdk()).createAgentSessionFromServices(options),
+  createRuntime = async (factory, options) => (await loadPiSdk()).createAgentSessionRuntime(factory, options),
+  inMemorySession = async (cwd) => (await loadPiSdk()).SessionManager.inMemory(cwd),
 } = {}) => async ({ directory, prompt, model, thinkingLevel }) => {
   if (typeof directory !== 'string' || directory.length === 0) throw new Error('Small-model directory is required');
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('Small-model prompt is required');
@@ -87,8 +83,8 @@ export const createSmallModelGenerator = ({
 
   const runtime = await createRuntime(runtimeFactory, {
     cwd: directory,
-    agentDir,
-    sessionManager: inMemorySession(directory),
+    agentDir: agentDir ?? await resolveAgentDir(),
+    sessionManager: await inMemorySession(directory),
   });
 
   let timer;

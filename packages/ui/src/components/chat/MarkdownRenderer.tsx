@@ -1,21 +1,12 @@
 import React from 'react';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { cn } from '@/lib/utils';
-import { loadMarkdownRendererModule } from './markdownRendererLoader';
+import { LazyMarkdownRenderer, LazySimpleMarkdownRenderer } from './markdownRendererLoader';
 
 // Thin lazy wrapper around the MarkdownRenderer implementation.
 // The full implementation (marked + Shiki highlighting + KaTeX + morphdom
 // DOM morphing, plus beautiful-mermaid) is loaded on demand, keeping the
 // initial bundle lean.
-
-const MarkdownRendererLazy = lazyWithChunkRecovery(() =>
-  loadMarkdownRendererModule().then((m) => ({ default: m.MarkdownRenderer }))
-);
-
-const SimpleMarkdownRendererLazy = lazyWithChunkRecovery(() =>
-  loadMarkdownRendererModule().then((m) => ({ default: m.SimpleMarkdownRenderer }))
-);
 
 const fallback = <div className="break-words w-full min-w-0" />;
 
@@ -37,14 +28,14 @@ const MobileMarkdownFallback = (props: { content?: unknown; className?: unknown;
   );
 };
 
-export const MarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof MarkdownRendererLazy>> = (props) => (
+export const MarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof LazyMarkdownRenderer>> = (props) => (
   <React.Suspense fallback={<MobileMarkdownFallback {...props} />}>
-    <MarkdownRendererLazy {...props} />
+    <LazyMarkdownRenderer {...props} />
   </React.Suspense>
 );
 
-export const SimpleMarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof SimpleMarkdownRendererLazy>> = (props) => (
+export const SimpleMarkdownRenderer: React.FC<React.ComponentPropsWithoutRef<typeof LazySimpleMarkdownRenderer>> = (props) => (
   <React.Suspense fallback={<MobileMarkdownFallback {...props} />}>
-    <SimpleMarkdownRendererLazy {...props} />
+    <LazySimpleMarkdownRenderer {...props} />
   </React.Suspense>
 );

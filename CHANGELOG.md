@@ -6,6 +6,14 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **Views open with their content instead of a blank step.** Settings, the Git, Files, and Diff panels, and formatted chat replies load in the background shortly after launch. Settings and the Git panel now show their content about 3 times sooner, and the first session you open appears formatted in one step instead of raw text that reflows.
+- **Switching sessions is smoother.** A status change in one session no longer re-renders the whole sidebar, a startup with many folders renders the interface about half as often, and the tool output viewer loads only when you open one.
+- **The desktop app starts faster.** The server loads the Pi SDK and other large libraries when they are first needed, so it is up in about a quarter of the time. The app keeps compiled interface code between launches, and its window opens in your theme's background color instead of dark brown.
+- **Text keeps its weight when selected.** Selecting a session, a draft folder or branch, or a pull request tab changed its font weight, which shifted the text. Selection now shows through the background and color only.
+- **Dialogs animate every time.** The command palette, the archive, Settings, and the issue and pull request picker skipped their opening or closing animation in some cases.
+- **Tailscale status is right after approval.** Remote access kept its waiting-for-approval error after you approved it and the address went live. A Tailscale command that could not start at all is now reported as an error instead of failing unexpectedly.
+- **A smaller install.** Three unused libraries no longer ship with the `@pi-chamber/web` package.
+
 ## [1.1.4] - 2026-12-25
 
 Session titles written by a model, a default projects folder for Add folder, a Diagnostics report in About, and a run file without the UI password, plus in-app updates on Windows, dictation models in Docker, sessions whose extensions ask a question as they start, files and the terminal after switching servers, and faster server restarts. Includes everything from 1.1.4-rc.1 to 1.1.4-rc.4.

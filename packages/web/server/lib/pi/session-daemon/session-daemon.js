@@ -57,6 +57,7 @@ import {
   SESSION_DAEMON_MAX_MESSAGE_PAGE_LIMIT,
   SESSION_DAEMON_MESSAGE_PAGE_TARGET_BYTES,
   SESSION_DAEMON_PROTOCOL_VERSION as PROTOCOL_VERSION,
+  isLocalSessionDaemonEndpoint,
 } from './ipc-protocol.js';
 import { createMessageEntryAliases } from './message-entry-aliases.js';
 import { createUserBash, projectBashExecutionEntry, UserBashError, validateUserBashRequest } from './user-bash.js';
@@ -162,16 +163,6 @@ class SessionDaemonProtocolError extends Error {
     super(message);
     this.code = code;
   }
-}
-
-export function isLocalSessionDaemonEndpoint(endpoint, platform = process.platform) {
-  if (typeof endpoint !== 'string' || endpoint.length === 0) return false;
-
-  if (platform === 'win32') {
-    return /^\\\\\.\\pipe\\[^\\/]+$/.test(endpoint);
-  }
-
-  return isAbsolute(endpoint);
 }
 
 // Hooks let the daemon thread extension bindings into every Pi runtime

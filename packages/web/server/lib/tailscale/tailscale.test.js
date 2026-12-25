@@ -1,2397 +1,666 @@
-import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  buildTailscaleServeArgs,
-  buildTailscaleUrl,
   checkTailscaleAuthGate,
   classifyApplyFailure,
   classifyServeMapping,
   conflictMessageForPort,
   extractApprovalUrl,
   findServeMappingForPort,
-  isPermissionDeniedOutput,
   normalizeTailscaleConfig,
   parseTailscaleStatus,
   resolveTailscaleExecutable,
-  tailscaleCommandForPlatform,
   validateTailscaleConfig,
 } from './tailscale.js';
-import { createTailscaleService } from './service.js';
+import { createDefaultTailscaleRunner, createTailscaleService, persistTailscaleConfigForStartup } from './service.js';
 import { createTailscaleNcHealthFetch } from './nc-probe.js';
+import { createResolvePublicDns } from './public-dns.js';
 
-describe('tailscale status parsing', () => {
-  it('strips the trailing dot from DNSName and reports login state', () => {
-    expect(parseTailscaleStatus(JSON.stringify({
-      BackendState: 'Running',
-      Self: { DNSName: 'machine.tail123.ts.net.', TailscaleIPs: ['100.64.0.1'] },
-      CertDomains: ['machine.tail123.ts.net'],
-    }))).toEqual({
-      running: true,
-      loggedIn: true,
-      magicDnsName: 'machine.tail123.ts.net',
-      httpsCertsAvailable: true,
-    });
-  });
+const HOST = 'mymachine.tailabc.ts.net';
+const SERVER_ID = 'test-server-id';
+const CONFIG = '/data/tailscale-config.json';
+const RECORD = '/data/tailscale-mapping.json';
+const APPROVAL_URL = 'https://login.tailscale.com/f/serve?node=n123';
+const PRIVATE = { enabled: true, mode: 'private', httpsPort: 443 };
+const PUBLIC = { enabled: true, mode: 'public', httpsPort: 443 };
 
-  it('reports logged out when Self is missing', () => {
-    expect(parseTailscaleStatus(JSON.stringify({ BackendState: 'NoState' }))).toEqual({
-      running: false,
-      loggedIn: false,
-      magicDnsName: null,
-      httpsCertsAvailable: null,
-    });
-  });
-
-  it('reports unknown cert availability when CertDomains is absent', () => {
-    const parsed = parseTailscaleStatus(JSON.stringify({
-      BackendState: 'Running',
-      Self: { DNSName: 'machine.tail123.ts.net.' },
-    }));
-    expect(parsed.loggedIn).toBe(true);
-    expect(parsed.httpsCertsAvailable).toBeNull();
-  });
-
-  it('never throws on malformed JSON', () => {
-    expect(parseTailscaleStatus('not json{{{')).toEqual({
-      running: false,
-      loggedIn: false,
-      magicDnsName: null,
-      httpsCertsAvailable: null,
-    });
-  });
-});
-
-describe('executable resolution', () => {
-  it('uses tailscale on posix and tailscale.exe on Windows', () => {
-    expect(tailscaleCommandForPlatform('darwin')).toBe('tailscale');
-    expect(tailscaleCommandForPlatform('linux')).toBe('tailscale');
-    expect(tailscaleCommandForPlatform('win32')).toBe('tailscale.exe');
-  });
-
-  it('falls back to the macOS app bundle location', () => {
-    const resolved = resolveTailscaleExecutable({ platform: 'darwin', existsSync: () => false });
-    expect(resolved.command).toBe('tailscale');
-    expect(resolved.fallback).toBe('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
-    const bundled = resolveTailscaleExecutable({
-      platform: 'darwin',
-      existsSync: (candidate) => candidate === '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
-    });
-    expect(bundled.command).toBe('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
-  });
-
-  it('falls back to Program Files on Windows', () => {
-    const resolved = resolveTailscaleExecutable({ platform: 'win32', env: {}, existsSync: () => false });
-    expect(resolved.command).toBe('tailscale.exe');
-    expect(resolved.fallback).toContain('Tailscale');
-  });
-});
-
-describe('config validation', () => {
-  it('accepts partial updates and normalizes defaults', () => {
-    expect(validateTailscaleConfig({ enabled: true, mode: 'public', httpsPort: 8443 })).toEqual({ ok: true, errors: [] });
-    expect(normalizeTailscaleConfig(null)).toEqual({ enabled: false, mode: 'private', httpsPort: 443 });
-    expect(normalizeTailscaleConfig({ enabled: true })).toEqual({ enabled: true, mode: 'private', httpsPort: 443 });
-  });
-
-  it('rejects bad mode, port and enabled values', () => {
-    expect(validateTailscaleConfig({ mode: 'funnel' }).ok).toBe(false);
-    expect(validateTailscaleConfig({ httpsPort: 3000 }).ok).toBe(false);
-    expect(validateTailscaleConfig({ httpsPort: '443' }).ok).toBe(false);
-    expect(validateTailscaleConfig({ enabled: 'yes' }).ok).toBe(false);
-  });
-});
-
-describe('auth gate', () => {
-  it('allows anything while disabled', () => {
-    expect(checkTailscaleAuthGate({ enabled: false, mode: 'public', uiPasswordConfigured: false }).allowed).toBe(true);
-  });
-
-  it('requires UI auth for private mode without the escape hatch', () => {
-    const blocked = checkTailscaleAuthGate({ enabled: true, mode: 'private', uiPasswordConfigured: false, unsafeUnauthenticatedLanAllowed: false });
-    expect(blocked.allowed).toBe(false);
-    expect(blocked.code).toBe('auth_required');
-  });
-
-  it('honors the escape hatch for private mode', () => {
-    expect(checkTailscaleAuthGate({ enabled: true, mode: 'private', uiPasswordConfigured: false, unsafeUnauthenticatedLanAllowed: true }).allowed).toBe(true);
-  });
-
-  it('never honors the escape hatch for public mode', () => {
-    const blocked = checkTailscaleAuthGate({ enabled: true, mode: 'public', uiPasswordConfigured: false, unsafeUnauthenticatedLanAllowed: true });
-    expect(blocked.allowed).toBe(false);
-    expect(blocked.code).toBe('auth_required');
-  });
-
-  it('allows both modes with a UI password', () => {
-    for (const mode of ['private', 'public']) {
-      expect(checkTailscaleAuthGate({ enabled: true, mode, uiPasswordConfigured: true }).allowed).toBe(true);
-    }
-  });
-});
-
-describe('serve status conflict detection', () => {
-  const serveStatus = {
-    TCP: { 443: { HTTPS: true } },
-    Web: {
-      'machine.tail123.ts.net:443': {
-        Handlers: { '/': 'http://127.0.0.1:3000/' },
-      },
-      'machine.tail123.ts.net:8443': {
-        Handlers: { '/': 'http://127.0.0.1:9999' },
-      },
-    },
-  };
-
-  it('finds mappings keyed by <host>:<port>', () => {
-    expect(findServeMappingForPort(serveStatus, 443)?.key).toBe('machine.tail123.ts.net:443');
-    expect(findServeMappingForPort(serveStatus, 10000)).toBeNull();
-  });
-
-  it('recognizes our own mapping', () => {
-    const mapping = findServeMappingForPort(serveStatus, 443);
-    expect(classifyServeMapping({ mapping, httpsPort: 443, boundPort: 3000 }).kind).toBe('ours');
-  });
-
-  it('flags a foreign mapping as conflict-worthy', () => {
-    const mapping = findServeMappingForPort(serveStatus, 8443);
-    const classification = classifyServeMapping({ mapping, httpsPort: 8443, boundPort: 3000 });
-    expect(classification.kind).toBe('foreign');
-    expect(conflictMessageForPort(8443)).toContain('8443');
-    expect(conflictMessageForPort(8443)).not.toContain('8443 or 8443');
-  });
-
-  it('treats absent mappings as free', () => {
-    expect(classifyServeMapping({ mapping: null, httpsPort: 10000, boundPort: 3000 }).kind).toBe('absent');
-  });
-});
-
-describe('approval and permission detection', () => {
-  it('extracts the login approval URL from streamed output', () => {
-    expect(extractApprovalUrl('visit https://login.tailscale.com/f/serve?node=abc123 to approve\nwaiting...'))
-      .toBe('https://login.tailscale.com/f/serve?node=abc123');
-    expect(extractApprovalUrl('visit https://login.tailscale.com/f/funnel?node=xyz to enable funnel.'))
-      .toBe('https://login.tailscale.com/f/funnel?node=xyz');
-    expect(extractApprovalUrl('all good, no url here')).toBeNull();
-  });
-
-  it('detects Linux operator permission errors', () => {
-    expect(isPermissionDeniedOutput('Error: access denied: serve config denied')).toBe(true);
-    expect(isPermissionDeniedOutput('failed: must be root or operator')).toBe(true);
-    expect(isPermissionDeniedOutput('some other failure')).toBe(false);
-    expect(classifyApplyFailure('Error: access denied').code).toBe('permission_denied');
-    expect(classifyApplyFailure('tailscale is not logged in').code).toBe('not_logged_in');
-    expect(classifyApplyFailure('visit https://login.tailscale.com/f/serve?node=x').code).toBe('needs_approval');
-    expect(classifyApplyFailure('weird unknown boom')).toBeNull();
-  });
-
-  it('builds serve args and public URLs', () => {
-    expect(buildTailscaleServeArgs({ mode: 'private', httpsPort: 443, localPort: 3000 }))
-      .toEqual(['serve', '--bg', '--https=443', 'http://127.0.0.1:3000']);
-    expect(buildTailscaleServeArgs({ mode: 'public', httpsPort: 8443, localPort: 3000 })[0]).toBe('funnel');
-    expect(buildTailscaleUrl({ magicDnsName: 'm.ts.net', httpsPort: 443 })).toBe('https://m.ts.net');
-    expect(buildTailscaleUrl({ magicDnsName: 'm.ts.net', httpsPort: 10000 })).toBe('https://m.ts.net:10000');
-  });
-});
-
-const STATUS_JSON = JSON.stringify({
-  BackendState: 'Running',
-  Self: { DNSName: 'mymachine.tailabc.ts.net.' },
-  CertDomains: ['mymachine.tailabc.ts.net'],
-});
-
-// Stable identity injected into services under test: the probe compares
-// `/health`'s serverId against this same id (the relay signing-key serverId
-// in production) and only goes `active` on a match.
-const TEST_SERVER_ID = 'test-server-id';
-const matchingFetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ serverId: TEST_SERVER_ID }) });
-
-/** In-memory fs + scripted command runner for lifecycle tests. */
-const createHarness = ({ handlers, port = 3000, uiPassword = 'secret', resolvePublicDns } = {}) => {
-  const files = new Map();
-  const calls = [];
-  const fsPromises = {
-    readFile: async (filePath) => {
-      if (!files.has(filePath)) {
-        const error = new Error('missing');
-        error.code = 'ENOENT';
-        throw error;
-      }
-      return files.get(filePath);
-    },
-    writeFile: async (filePath, content) => {
-      files.set(filePath, String(content));
-    },
-    mkdir: async () => {},
-    rename: async (from, to) => {
-      files.set(to, files.get(from));
-      files.delete(from);
-    },
-    unlink: async (filePath) => {
-      if (!files.delete(filePath)) {
-        const error = new Error('missing');
-        error.code = 'ENOENT';
-        throw error;
-      }
-    },
-  };
-  const runner = {
-    runTailscale: async (args, { onOutput } = {}) => {
-      calls.push(args);
-      const handler = handlers[args.slice(1).join(' ')] || handlers['*'];
-      const result = typeof handler === 'function' ? await handler(args, onOutput) : handler;
-      if (result?.stream) {
-        for (const chunk of result.stream) onOutput?.(chunk);
-      }
-      return result || { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-    },
-  };
-  const service = createTailscaleService({
-    dataDir: '/data',
-    getPort: () => port,
-    isUiAuthEnabled: () => uiPassword !== null,
-    isUnsafeUnauthenticatedLanAllowed: () => false,
-    runner,
-    fsPromises,
-    existsSync: () => false,
-    fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-    // Fail closed by default: no existing test exercises the tailnet path,
-    // and the real `tailscale nc` implementation must never spawn here.
-    tailnetHealthFetch: async () => ({ ok: false, status: null, body: null, error: 'disabled-in-test' }),
-    // Never touch real DNS in tests: default to not-found (keeps existing
-    // tests unchanged); public-DNS tests inject their own sequence.
-    resolvePublicDns: resolvePublicDns || (async () => 'not-found'),
-    logWarn: () => {},
-  });
-  return { service, calls, files, fsPromises };
+const ok = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '', spawnError: null, timedOut: false });
+const failed = (stderr = 'boom', extra = {}) => ({ ok: false, code: 1, stdout: '', stderr, spawnError: null, timedOut: false, ...extra });
+const missing = () => failed('', { code: null, spawnError: 'spawn tailscale ENOENT' });
+const hostStatus = (patch = {}) => JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${HOST}.` }, CertDomains: [HOST], ...patch });
+const health = (serverId, status = 200) => async () => ({ ok: status < 400, status, json: async () => ({ serverId }) });
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
 };
 
-describe('tailscale executable resolution', () => {
-  it('runs the macOS app-bundle CLI when it exists', async () => {
-    const bundle = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-    const calls = [];
-    const service = createTailscaleService({
-      dataDir: '/data',
-      getPort: () => 3000,
-      platform: 'darwin',
-      existsSync: (candidate) => candidate === bundle,
-      runner: {
-        runTailscale: async (args) => {
-          calls.push(args);
-          return { ok: true, code: 0, stdout: '{}', stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises: {
-        readFile: async () => { const e = new Error('x'); e.code = 'ENOENT'; throw e; },
-        writeFile: async () => {},
-        mkdir: async () => {},
-        rename: async () => {},
-        unlink: async () => {},
-      },
-      logWarn: () => {},
-    });
-    await service.retry();
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((args) => args[0] === bundle)).toBe(true);
-    service.dispose();
-  });
+const cleanups = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  vi.useRealTimers();
 });
 
-describe('status auth gate', () => {
-  it('reports per-mode auth-gate flags on the status model', async () => {
-    const { service } = createHarness({ uiPassword: null });
-    await service.loadConfig();
-    const blocked = service.getStatus();
-    expect(blocked.authGate).toEqual({ privateAllowed: false, publicAllowed: false });
-    service.dispose();
-  });
-
-  it('honors the LAN escape hatch for private only', async () => {
-    const fsPromises = {
-      readFile: async () => { const e = new Error('x'); e.code = 'ENOENT'; throw e; },
-      writeFile: async () => {},
+/**
+ * A machine running tailscaled, with a disk. Commands change `live` the way
+ * the real CLI does, so tests state the situation and check what is left.
+ * `intercept(command, options)` may return a result to use instead.
+ * `start()` boots PiChamber on it; calling it again is a restart.
+ */
+const createMachine = ({ config, record, serve = {}, funnel = {} } = {}) => {
+  const files = new Map();
+  if (config) files.set(CONFIG, JSON.stringify(config));
+  if (record) files.set(RECORD, JSON.stringify(record));
+  const live = { serve, funnel };
+  const machine = {
+    files,
+    live,
+    commands: [],
+    warnings: [],
+    intercept: () => undefined,
+    record: () => (files.has(RECORD) ? JSON.parse(files.get(RECORD)) : null),
+    changes: () => machine.commands.filter((command) => !command.endsWith('status --json')),
+    fsPromises: {
+      readFile: async (file) => {
+        if (!files.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return files.get(file);
+      },
+      writeFile: async (file, content) => { files.set(file, content); },
       mkdir: async () => {},
-      rename: async () => {},
-      unlink: async () => {},
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => false,
-      isUnsafeUnauthenticatedLanAllowed: () => true,
-      runner: { runTailscale: async () => ({ ok: true, code: 0, stdout: '{}', stderr: '', spawnError: null, timedOut: false }) },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    expect(service.getStatus().authGate).toEqual({ privateAllowed: true, publicAllowed: false });
-    service.dispose();
-  });
-});
-
-describe('tailscale service lifecycle', () => {
-  it('applies on start and probes to active', async () => {
-    const { service, calls } = createHarness({
-      handlers: {
-        'status --json': { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false },
-        'serve status --json': { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false },
-      },
-    });
-    service.fetchImpl = undefined;
-    const probing = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          calls.push(args);
-          if (args.includes('status') && args.includes('--json') && !args.includes('serve')) {
-            return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
+      rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
+      unlink: async (file) => { files.delete(file); },
+    },
+    start: async ({ port = 3000, password = true, ...options } = {}) => {
+      const service = createTailscaleService({
+        dataDir: '/data',
+        platform: 'linux',
+        existsSync: () => false,
+        getPort: () => port,
+        isUiAuthEnabled: () => password,
+        getServerId: async () => SERVER_ID,
+        fsPromises: machine.fsPromises,
+        fetchImpl: health(SERVER_ID),
+        tailnetHealthFetch: async () => ({ ok: false }),
+        resolvePublicDns: async () => 'not-found',
+        logWarn: (message) => machine.warnings.push(message),
+        runner: {
+          runTailscale: async ([, ...args], commandOptions = {}) => {
+            const command = args.join(' ');
+            machine.commands.push(command);
+            const replaced = await machine.intercept(command, commandOptions);
+            if (replaced) return replaced;
+            if (command === 'status --json') return ok(hostStatus());
+            const mappings = live[args[0]];
+            if (args[1] === 'status') {
+              return ok(JSON.stringify({ Web: Object.fromEntries(Object.entries(mappings).map(
+                ([httpsPort, local]) => [`${HOST}:${httpsPort}`, { Handlers: { '/': `http://127.0.0.1:${local}` } }],
+              )) }));
+            }
+            const httpsPort = command.match(/--https=(\d+)/)[1];
+            if (args.at(-1) === 'off') delete mappings[httpsPort];
+            else mappings[httpsPort] = Number(args.at(-1).split(':').at(-1));
+            return ok();
+          },
         },
-      },
-      fsPromises: {
-        readFile: async () => { const e = new Error('x'); e.code = 'ENOENT'; throw e; },
-        writeFile: async () => {},
-        mkdir: async () => {},
-        rename: async () => {},
-        unlink: async () => {},
-      },
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await probing.loadConfig();
-    const result = await probing.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('active');
-    expect(result.url).toBe('https://mymachine.tailabc.ts.net');
-    expect(calls.some((args) => args.includes('serve') && args.includes('--bg'))).toBe(true);
-    expect(probing.getPairingCandidate()).toEqual({ type: 'tailscale', url: 'https://mymachine.tailabc.ts.net', mode: 'private', priority: 20 });
-    probing.dispose();
-    expect(service).toBeDefined();
+        ...options,
+      });
+      cleanups.push(() => service.dispose());
+      await service.loadConfig();
+      return service;
+    },
+  };
+  return machine;
+};
+
+describe('tailscale helpers', () => {
+  it.each([
+    ['signed in', hostStatus(), { running: true, loggedIn: true, magicDnsName: HOST, httpsCertsAvailable: true }],
+    ['signed in without a certificate', hostStatus({ CertDomains: [] }), { running: true, loggedIn: true, magicDnsName: HOST, httpsCertsAvailable: false }],
+    ['an older client without CertDomains', hostStatus({ CertDomains: undefined }), { running: true, loggedIn: true, magicDnsName: HOST, httpsCertsAvailable: null }],
+    ['signed out', '{"BackendState":"NoState"}', { running: false, loggedIn: false, magicDnsName: null, httpsCertsAvailable: null }],
+    ['malformed output', 'not json{{{', { running: false, loggedIn: false, magicDnsName: null, httpsCertsAvailable: null }],
+  ])('reads host status: %s', (_name, output, expected) => {
+    expect(parseTailscaleStatus(output)).toEqual(expected);
   });
 
-  it('keeps a mismatching /health serverId at starting (never active)', async () => {
-    const memFs = new Map();
-    const fsPromises = {
-      readFile: async (p) => {
-        if (!memFs.has(p)) {
-          const e = new Error('x');
-          e.code = 'ENOENT';
-          throw e;
-        }
-        return memFs.get(p);
-      },
-      writeFile: async (p, c) => {
-        memFs.set(p, String(c));
-      },
-      mkdir: async () => {},
-      rename: async (a, b) => {
-        memFs.set(b, memFs.get(a));
-        memFs.delete(a);
-      },
-      unlink: async () => {},
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      // A different machine answering on the ts.net URL: the probe fails,
-      // so the mapping is never advertised (dispose clears the re-probe).
-      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ serverId: 'some-other-server' }) }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('starting');
-    expect(result.url).toBeNull();
-    expect(service.getPairingCandidate()).toBeNull();
-    service.dispose();
+  it.each([
+    ['linux', 'tailscale', undefined],
+    ['darwin', 'tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'],
+    ['win32', 'tailscale.exe', 'D:\\Apps\\Tailscale\\tailscale.exe'],
+  ])('finds the executable on %s', (platform, command, installed) => {
+    const env = { ProgramFiles: 'D:\\Apps' };
+    expect(resolveTailscaleExecutable({ platform, env, existsSync: () => false })).toMatchObject({ command, source: 'path' });
+    if (installed) {
+      expect(resolveTailscaleExecutable({ platform, env, existsSync: (file) => file === installed }).command).toBe(installed);
+    }
   });
 
-  it('reports conflict instead of overwriting a foreign mapping', async () => {
-    const memFs = new Map();
-    const fsPromises = {
-      readFile: async (p) => {
-        if (!memFs.has(p)) {
-          const e = new Error('x');
-          e.code = 'ENOENT';
-          throw e;
-        }
-        return memFs.get(p);
-      },
-      writeFile: async (p, c) => {
-        memFs.set(p, String(c));
-      },
-      mkdir: async () => {},
-      rename: async (a, b) => {
-        memFs.set(b, memFs.get(a));
-        memFs.delete(a);
-      },
-      unlink: async () => {},
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return {
-              ok: true, code: 0, stdout: JSON.stringify({ Web: { 'm.tail.ts.net:443': { Handlers: { '/': 'http://127.0.0.1:9999' } } } }), stderr: '', spawnError: null, timedOut: false,
-            };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('conflict');
-    expect(result.errorCode).toBe('conflict');
-    expect(result.url).toBeNull();
-    service.dispose();
+  it('accepts partial config and rejects each bad field', () => {
+    expect(validateTailscaleConfig({ httpsPort: 8443 }).ok).toBe(true);
+    for (const bad of [null, [], { mode: 'funnel' }, { httpsPort: 3000 }, { httpsPort: '443' }, { enabled: 'yes' }]) {
+      expect(validateTailscaleConfig(bad).ok).toBe(false);
+    }
+    expect(normalizeTailscaleConfig({ enabled: 'yes', mode: 'x', httpsPort: 1 })).toEqual({ enabled: false, mode: 'private', httpsPort: 443 });
   });
 
-  it('blocks enabling without UI auth (public has no escape hatch)', async () => {
-    const { service } = createHarness({ uiPassword: null });
-    await service.loadConfig();
-    await expect(service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 })).rejects.toMatchObject({ code: 'auth_required' });
-    service.dispose();
+  // Tailscale proxies to loopback, so this gate is all that stops an open server.
+  it.each([
+    // enabled, mode, password, unauthenticated LAN allowed, result
+    [false, 'public', false, false, true],
+    [true, 'private', true, false, true],
+    [true, 'public', true, false, true],
+    [true, 'private', false, false, false],
+    [true, 'private', false, true, true],
+    [true, 'public', false, true, false],
+  ])('auth gate: enabled %s, %s, password %s, open LAN %s', (enabled, mode, uiPasswordConfigured, unsafeUnauthenticatedLanAllowed, allowed) => {
+    const gate = checkTailscaleAuthGate({ enabled, mode, uiPasswordConfigured, unsafeUnauthenticatedLanAllowed });
+    expect(gate.allowed).toBe(allowed);
+    if (!allowed) expect(gate.code).toBe('auth_required');
   });
 
-  it('removes its own mapping on shutdown but never a foreign one', async () => {
-    const removed = [];
-    const memFs = new Map();
-    const fsPromises = {
-      readFile: async (p) => {
-        if (!memFs.has(p)) {
-          const e = new Error('x');
-          e.code = 'ENOENT';
-          throw e;
-        }
-        return memFs.get(p);
-      },
-      writeFile: async (p, c) => {
-        memFs.set(p, String(c));
-      },
-      mkdir: async () => {},
-      rename: async (a, b) => {
-        memFs.set(b, memFs.get(a));
-        memFs.delete(a);
-      },
-      unlink: async (p) => {
-        memFs.delete(p);
-      },
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    service.dispose();
-    // Re-create (simulates a restart): the persisted record drives removal.
-    const service2 = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            // The persisted record still fronts this server: shutdown must
-            // verify ownership, then remove it.
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: { 'mymachine.tailabc.ts.net:443': { Handlers: { '/': 'http://127.0.0.1:3000' } } } }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service2.loadConfig();
-    await service2.shutdown();
-    expect(removed.length).toBeGreaterThan(0);
-    expect(removed[0]).toContain('off');
-    service2.dispose();
-  });
-
-  it('surfaces needs-approval with the approval URL from streamed output', async () => {
-    const memFs = new Map();
-    const fsPromises = {
-      readFile: async (p) => {
-        if (!memFs.has(p)) {
-          const e = new Error('x');
-          e.code = 'ENOENT';
-          throw e;
-        }
-        return memFs.get(p);
-      },
-      writeFile: async (p, c) => {
-        memFs.set(p, String(c));
-      },
-      mkdir: async () => {},
-      rename: async (a, b) => {
-        memFs.set(b, memFs.get(a));
-        memFs.delete(a);
-      },
-      unlink: async () => {},
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args, { onOutput } = {}) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('--bg')) {
-            onOutput?.('visit https://login.tailscale.com/f/serve?node=n123 to approve\n');
-            return { ok: false, code: 1, stdout: '', stderr: 'visit https://login.tailscale.com/f/serve?node=n123', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('needs-approval');
-    expect(result.approvalUrl).toBe('https://login.tailscale.com/f/serve?node=n123');
-    service.dispose();
-  });
-
-  it('reports unavailable when the executable is missing', async () => {
-    const { service } = createHarness({
-      handlers: {
-        '*': { ok: false, code: null, stdout: '', stderr: '', spawnError: 'spawn tailscale ENOENT', timedOut: false },
-      },
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('unavailable');
-    expect(result.errorCode).toBe('not_installed');
-    service.dispose();
-  });
-
-  it('rejects enabling with an invalid port', async () => {
-    const { service } = createHarness();
-    await service.loadConfig();
-    await expect(service.setConfig({ enabled: true, httpsPort: 3000 })).rejects.toMatchObject({ code: 'invalid_config' });
-    service.dispose();
-  });
-
-  it('retry helper re-runs reconciliation', async () => {
-    const spy = vi.fn();
-    const { service } = createHarness({
-      handlers: {
-        '*': async () => {
-          spy();
-          return { ok: false, code: null, stdout: '', stderr: '', spawnError: 'spawn tailscale ENOENT', timedOut: false };
-        },
-      },
-    });
-    await service.loadConfig();
-    await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    const before = spy.mock.calls.length;
-    await service.retry();
-    expect(spy.mock.calls.length).toBeGreaterThan(before);
-    service.dispose();
-  });
-});
-
-describe('tailscale exact port matching (F14)', () => {
-  const webFor = (keys) => ({ Web: Object.fromEntries(keys.map((key) => [key, { Handlers: { '/': 'x' } }])) });
-  it('matches <host>:<port> exactly and never by suffix', () => {
-    const status = webFor(['m.tail.ts.net:443', 'm.tail.ts.net:8443', 'm.tail.ts.net:4433']);
-    expect(findServeMappingForPort(status, 443)?.key).toBe('m.tail.ts.net:443');
-    expect(findServeMappingForPort(status, 8443)?.key).toBe('m.tail.ts.net:8443');
-    expect(findServeMappingForPort(status, 10000)).toBeNull();
-    // 443 must not match :4433; a bare port key still matches.
-    expect(findServeMappingForPort(webFor(['m.tail.ts.net:4433']), 443)).toBeNull();
-    expect(findServeMappingForPort(webFor(['443']), 443)?.key).toBe('443');
+  it('matches a mapping by its exact port', () => {
+    const status = { Web: { 'm.ts.net:8443': 'a', 'm.ts.net:4433': 'b', 10000: 'c' } };
+    expect(findServeMappingForPort(status, 8443)?.key).toBe('m.ts.net:8443');
+    expect(findServeMappingForPort(status, 10000)?.key).toBe('10000');
+    expect(findServeMappingForPort(status, 443)).toBeNull();
     expect(findServeMappingForPort(null, 443)).toBeNull();
   });
-});
 
-describe('tailscale blocked-state cleanup (F2)', () => {
-  it('removes its own live mapping before reporting blocked', async () => {
-    const removed = [];
-    const memFs = new Map();
-    const fsPromises = {
-      readFile: async (p) => {
-        if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-        return memFs.get(p);
-      },
-      writeFile: async (p, c) => { memFs.set(p, String(c)); },
-      mkdir: async () => {},
-      rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-      unlink: async (p) => { memFs.delete(p); },
-    };
-    const oursStatus = (port, localPort) => JSON.stringify({
-      Web: { [`mymachine.tailabc.ts.net:${port}`]: { Handlers: { '/': `http://127.0.0.1:${localPort}` } } },
-    });
-    const runner = {
-      runTailscale: async (args) => {
-        if (args.includes('off')) {
-          removed.push(args);
-          return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-        }
-        if (args.includes('serve') && args.includes('status')) {
-          return { ok: true, code: 0, stdout: oursStatus(443, 3000), stderr: '', spawnError: null, timedOut: false };
-        }
-        return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-      },
-    };
-    // First enable with a password so the record + mapping exist.
-    const enabled = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner,
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await enabled.loadConfig();
-    const active = await enabled.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(active.state).toBe('active');
-    enabled.dispose();
-    // Restart without the password: reconcile must remove the own mapping,
-    // then report blocked.
-    const blocked = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => false,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner,
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await blocked.loadConfig();
-    const result = await blocked.reconcile();
-    expect(result.state).toBe('blocked');
-    expect(result.errorCode).toBe('auth_required');
-    expect(removed.some((args) => args.includes('serve') && args.includes('off'))).toBe(true);
-    blocked.dispose();
+  it.each([
+    ['ours', { '/': 'http://127.0.0.1:3000/' }],
+    ['ours', { '/': { Proxy: 'http://127.0.0.1:3000' } }],
+    ['foreign', { '/': 'http://127.0.0.1:9999' }],
+    ['foreign', { '/': 'http://127.0.0.1:3000', '/other': 'http://127.0.0.1:9999' }],
+    ['foreign', {}],
+  ])('a mapping is %s with handlers %j', (kind, Handlers) => {
+    expect(classifyServeMapping({ mapping: { entry: { Handlers } }, boundPort: 3000 }).kind).toBe(kind);
+  });
+
+  it('suggests only other ports on a conflict', () => {
+    expect(conflictMessageForPort(8443)).toContain('(443 or 10000)');
+  });
+
+  it.each([
+    ['Error: access denied: serve config denied', 'permission_denied'],
+    ['failed: must be root or operator', 'permission_denied'],
+    ['tailscale is not logged in', 'not_logged_in'],
+    [`visit ${APPROVAL_URL}.`, 'needs_approval'],
+    ['weird unknown boom', undefined],
+  ])('classifies apply output %j', (output, code) => {
+    expect(classifyApplyFailure(output)?.code).toBe(code);
+    expect(extractApprovalUrl(output)).toBe(code === 'needs_approval' ? APPROVAL_URL : null);
   });
 });
 
-describe('tailscale disabled/blocked host prerequisites', () => {
-  it('reports real host prerequisites while disabled and runs only status --json', async () => {
-    const { service, calls } = createHarness({
-      handlers: {
-        'status --json': { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false },
-      },
-    });
-    await service.loadConfig();
+describe('turning Tailscale on', () => {
+  it('maps the port, records it, and advertises the URL once this server answers', async () => {
+    const machine = createMachine();
+    const fetchImpl = vi.fn(health(SERVER_ID));
+    const service = await machine.start({ fetchImpl });
+    expect(service.getPairingCandidate()).toBeNull();
+    expect(await service.setConfig(PRIVATE)).toMatchObject({ state: 'active', url: `https://${HOST}`, installed: true, publicDns: null, errorCode: null });
+    expect(machine.changes()).toEqual(['serve --bg --https=443 http://127.0.0.1:3000']);
+    expect(machine.record()).toEqual({ httpsPort: 443, mode: 'private', localPort: 3000 });
+    expect(service.getPairingCandidate()).toEqual({ type: 'tailscale', url: `https://${HOST}`, mode: 'private', priority: 20 });
+    expect(service.getTransports()).toEqual({ available: true, url: `https://${HOST}`, mode: 'private' });
+    // The probe must never carry credentials.
+    const [url, request] = fetchImpl.mock.calls[0];
+    expect(url).toBe(`https://${HOST}/health`);
+    expect(request.headers).toEqual({ Accept: 'application/json' });
+  });
+
+  it('uses the macOS app bundle when it is installed', async () => {
+    const bundle = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+    const executables = new Set();
+    const runTailscale = async ([executable]) => { executables.add(executable); return ok('{}'); };
+    const service = await createMachine().start({ platform: 'darwin', existsSync: (file) => file === bundle, runner: { runTailscale } });
+    await service.retry();
+    expect([...executables]).toEqual([bundle]);
+  });
+
+  it.each([
+    ['not_installed', missing()],
+    ['not_running', ok(hostStatus({ BackendState: 'Stopped' }))],
+    ['not_logged_in', ok(hostStatus({ Self: null }))],
+  ])('is unavailable when %s, and changes nothing', async (errorCode, status) => {
+    const machine = createMachine();
+    machine.intercept = (command) => (command === 'status --json' ? status : undefined);
+    const service = await machine.start();
+    expect(await service.setConfig(PRIVATE)).toMatchObject({ state: 'unavailable', errorCode, url: null });
+    expect(machine.changes()).toEqual([]);
+  });
+
+  it.each([
+    ['error', 'permission_denied', failed('access denied')],
+    ['error', 'apply_failed', failed('weird')],
+    ['error', 'apply_failed', failed('', { spawnError: 'EACCES' })],
+    ['error', 'timeout', failed('', { timedOut: true })],
+    ['unavailable', 'not_installed', missing()],
+    ['needs-approval', 'needs_approval', failed(`visit ${APPROVAL_URL}`)],
+  ])('reports %s / %s when the mapping fails, and records nothing', async (state, errorCode, result) => {
+    const machine = createMachine();
+    machine.intercept = (command) => (command.includes('--bg') ? result : undefined);
+    const service = await machine.start();
+    const approvalUrl = state === 'needs-approval' ? APPROVAL_URL : null;
+    expect(await service.setConfig(PRIVATE)).toMatchObject({ state, errorCode, approvalUrl, url: null });
+    expect(machine.record()).toBeNull();
+  });
+
+  it('answers early while waiting for approval, then goes active', async () => {
+    const machine = createMachine();
+    const approved = deferred();
+    machine.intercept = async (command, { onOutput }) => {
+      if (!command.includes('--bg')) return undefined;
+      onOutput(`visit ${APPROVAL_URL} to approve\n`);
+      await approved.promise;
+      return ok();
+    };
+    const service = await machine.start({ configResponseGraceMs: 20 });
+    expect(await service.setConfig(PRIVATE)).toMatchObject({ state: 'needs-approval', approvalUrl: APPROVAL_URL });
+    expect(service.getTransports().available).toBe(false);
+    approved.resolve();
+    await vi.waitFor(() => expect(service.getStatus()).toMatchObject({ state: 'active', approvalUrl: null, errorCode: null }));
+  });
+
+  it('refuses invalid config and open access without touching anything', async () => {
+    const machine = createMachine();
+    const open = { password: false, isUnsafeUnauthenticatedLanAllowed: () => true };
+    const guarded = await machine.start({ password: false });
+    const lan = await machine.start(open);
+    await expect(guarded.setConfig({ httpsPort: 3000 })).rejects.toMatchObject({ code: 'invalid_config' });
+    await expect(guarded.setConfig(PRIVATE)).rejects.toMatchObject({ code: 'auth_required' });
+    await expect(lan.setConfig(PUBLIC)).rejects.toMatchObject({ code: 'auth_required' });
+    const startup = { dataDir: '/data', fsPromises: machine.fsPromises };
+    await expect(persistTailscaleConfigForStartup({ ...startup, patch: PUBLIC, unsafeUnauthenticatedLanAllowed: true })).rejects.toMatchObject({ code: 'auth_required' });
+    await expect(persistTailscaleConfigForStartup({ ...startup, patch: PRIVATE })).rejects.toMatchObject({ code: 'auth_required' });
+    await expect(persistTailscaleConfigForStartup({ ...startup, patch: { httpsPort: 1 } })).rejects.toThrow('httpsPort');
+    expect(machine.files.size).toBe(0);
+    expect(machine.commands).toEqual([]);
+    expect(guarded.getStatus().authGate).toEqual({ privateAllowed: false, publicAllowed: false });
+    expect(lan.getStatus().authGate).toEqual({ privateAllowed: true, publicAllowed: false });
+    await persistTailscaleConfigForStartup({ ...startup, patch: PUBLIC, uiPasswordConfigured: true });
+    expect(JSON.parse(machine.files.get(CONFIG))).toEqual(PUBLIC);
+  });
+});
+
+describe('proving the URL reaches this server', () => {
+  const offline = async () => { throw new Error('getaddrinfo ENOTFOUND'); };
+  const viaTailnet = (serverId, status = 200) => async () => ({ ok: true, status, body: { serverId } });
+  it.each([
+    // direct answer, tailnet answer, state, tailnet asked
+    ['another server answers', health('other'), viaTailnet(SERVER_ID), 'starting', 0],
+    ['an error page answers', health(SERVER_ID, 404), viaTailnet(SERVER_ID), 'starting', 0],
+    ['only the tailnet path answers', offline, viaTailnet(SERVER_ID), 'active', 1],
+    ['another server answers over the tailnet', offline, viaTailnet('other'), 'starting', 1],
+    ['the tailnet path returns an error page', offline, viaTailnet(SERVER_ID, 502), 'starting', 1],
+    ['the tailnet path fails', offline, async () => ({ ok: false }), 'starting', 1],
+    ['the tailnet path throws', offline, offline, 'starting', 1],
+  ])('%s', async (_name, fetchImpl, tailnet, state, asked) => {
+    const tailnetHealthFetch = vi.fn(tailnet);
+    const service = await createMachine().start({ fetchImpl, tailnetHealthFetch });
+    const result = await service.setConfig({ ...PRIVATE, httpsPort: 8443 });
+    expect(result).toMatchObject({ state, url: state === 'active' ? `https://${HOST}:8443` : null });
+    expect(tailnetHealthFetch).toHaveBeenCalledTimes(asked);
+    if (asked) expect(tailnetHealthFetch.mock.calls[0][0]).toMatchObject({ host: HOST, port: 8443 });
+    // A recorded mapping still needs removing on quit, even before it is proven.
+    expect(service.getTransports()).toMatchObject({ available: true, url: result.url });
+  });
+
+  it.each([null, new Error('no identity')])('never advertises without its own identity (%s)', async (id) => {
+    const getServerId = async () => { if (id) throw id; return id; };
+    const service = await createMachine().start({ getServerId, fetchImpl: health(null) });
+    expect((await service.setConfig(PRIVATE)).state).toBe('starting');
+  });
+
+  it('keeps probing in the background until it answers', async () => {
+    vi.useFakeTimers();
+    let serverId = 'other';
+    const service = await createMachine().start({ fetchImpl: () => health(serverId)() });
+    await service.setConfig(PRIVATE);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(service.getStatus().state).toBe('starting');
+    serverId = SERVER_ID;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(service.getStatus()).toMatchObject({ state: 'active', url: `https://${HOST}` });
+  });
+
+  it('gives up with probe_failed after ten minutes', async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(health('other'));
+    const service = await createMachine().start({ fetchImpl });
+    await service.setConfig(PRIVATE);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(service.getStatus()).toMatchObject({ state: 'error', errorCode: 'probe_failed' });
+    const probes = fetchImpl.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(probes);
+  });
+});
+
+describe('mappings PiChamber does and does not own', () => {
+  const ours = { httpsPort: 443, mode: 'private', localPort: 3000 };
+
+  it.each([['off', { ...PRIVATE, enabled: false }, true, null], ['blocked', PRIVATE, false, 'auth_required']])(
+    '%s: reports the host, and removes a mapping left from before', async (state, config, password, errorCode) => {
+      const clean = createMachine({ config });
+      expect(await (await clean.start({ password })).reconcile()).toMatchObject({ state, errorCode, installed: true, running: true, loggedIn: true, magicDnsName: HOST });
+      expect(clean.commands).toEqual(['status --json']);
+
+      const leftover = createMachine({ config, record: ours, serve: { 443: 3000, 8443: 9999 } });
+      expect((await (await leftover.start({ password })).reconcile()).state).toBe(state);
+      expect(leftover.live.serve).toEqual({ 8443: 9999 });
+      expect(leftover.record()).toBeNull();
+    },
+  );
+
+  it('off: says so when Tailscale is not installed', async () => {
+    const machine = createMachine();
+    machine.intercept = missing;
+    expect(await (await machine.start()).reconcile()).toMatchObject({ state: 'off', installed: false, running: false, loggedIn: false, magicDnsName: null, errorCode: null });
+  });
+
+  it.each([
+    ['mode', PRIVATE, { serve: { 443: 3000 }, funnel: {} }],
+    ['port', { ...PUBLIC, httpsPort: 8443 }, { serve: {}, funnel: { 8443: 3000 } }],
+  ])('a new %s removes the old mapping', async (_name, next, live) => {
+    const machine = createMachine();
+    const service = await machine.start();
+    await service.setConfig(PUBLIC);
+    expect((await service.setConfig(next)).state).toBe('active');
+    expect(machine.live).toEqual(live);
+    expect(machine.record()).toEqual({ httpsPort: next.httpsPort, mode: next.mode, localPort: 3000 });
+  });
+
+  // A mapping that may still be live is never reported as off or blocked, and
+  // its record stays so a retry can finish the job.
+  const situations = [
+    ['off', { ...PRIVATE, enabled: false }, true, 'off'],
+    ['blocked', PRIVATE, false, 'blocked'],
+    ['switching from public', PRIVATE, true, 'active'],
+  ];
+  it.each(situations.flatMap(([name, config, password, after]) => [
+    [name, 'status_query_failed', config, password, after],
+    [name, 'remove_failed', config, password, after],
+  ]))('%s: %s keeps the record until a retry works', async (_name, errorCode, config, password, after) => {
+    const record = { httpsPort: 8443, mode: 'public', localPort: 3000 };
+    const machine = createMachine({ config, record, funnel: { 8443: 3000 } });
+    const failing = errorCode === 'remove_failed' ? 'funnel --https=8443 off' : 'funnel status --json';
+    machine.intercept = (command) => (command === failing ? failed('tailscaled timed out') : undefined);
+    const service = await machine.start({ password });
     const result = await service.reconcile();
-    expect(result.state).toBe('off');
-    expect(result.installed).toBe(true);
-    expect(result.running).toBe(true);
-    expect(result.loggedIn).toBe(true);
-    expect(result.magicDnsName).toBe('mymachine.tailabc.ts.net');
-    expect(result.errorCode).toBeNull();
-    // Never-enabled stays never-enabled: only `tailscale status --json` ran,
-    // no serve/funnel apply (`--bg`) or removal (`off`).
-    expect(calls.map((args) => args.slice(1))).toEqual([['status', '--json']]);
-    service.dispose();
+    expect(result).toMatchObject({ state: 'error', errorCode, url: null, installed: true });
+    if (errorCode === 'remove_failed') expect(result.errorMessage).toMatch(/Funnel mapping on HTTPS port 8443.*may still be reachable/);
+    expect(machine.record()).toEqual(record);
+    expect(machine.live).toEqual({ serve: {}, funnel: { 8443: 3000 } });
+
+    machine.intercept = () => undefined;
+    expect((await service.retry()).state).toBe(after);
+    expect(machine.live.funnel).toEqual({});
   });
 
-  it('reports not-installed while disabled when the executable is missing', async () => {
-    const { service, calls } = createHarness({
-      handlers: {
-        '*': { ok: false, code: null, stdout: '', stderr: '', spawnError: 'spawn tailscale ENOENT', timedOut: false },
-      },
-    });
-    await service.loadConfig();
-    const result = await service.reconcile();
-    expect(result.state).toBe('off');
-    expect(result.installed).toBe(false);
-    expect(result.running).toBe(false);
-    expect(result.loggedIn).toBe(false);
-    expect(result.magicDnsName).toBeNull();
-    expect(result.errorCode).toBeNull();
-    expect(calls.map((args) => args.slice(1))).toEqual([['status', '--json']]);
-    service.dispose();
+  it('refuses to map when it cannot see what is already there', async () => {
+    const machine = createMachine();
+    machine.intercept = (command) => (command === 'serve status --json' ? ok('not json') : undefined);
+    expect(await (await machine.start()).setConfig(PRIVATE)).toMatchObject({ state: 'error', errorCode: 'status_query_failed' });
+    expect(machine.changes()).toEqual([]);
   });
 
-  it('reports host prerequisites while blocked without prerequisite error codes', async () => {
-    const harness = createHarness({
-      uiPassword: null,
-      handlers: {
-        'status --json': { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false },
-      },
-    });
-    // setConfig would reject via the auth gate, so persist the enabled
-    // config directly like a pre-existing startup config.
-    harness.files.set('/data/tailscale-config.json', JSON.stringify({ enabled: true, mode: 'private', httpsPort: 443 }));
-    await harness.service.loadConfig();
-    const result = await harness.service.reconcile();
-    expect(result.state).toBe('blocked');
-    expect(result.errorCode).toBe('auth_required');
-    expect(result.installed).toBe(true);
-    expect(result.running).toBe(true);
-    expect(result.loggedIn).toBe(true);
-    expect(result.magicDnsName).toBe('mymachine.tailabc.ts.net');
-    // Only `tailscale status --json` ran: no serve/funnel apply (`--bg`).
-    expect(harness.calls.map((args) => args.slice(1))).toEqual([['status', '--json']]);
-    harness.service.dispose();
-  });
-});
-
-describe('tailscale shutdown ownership verification (F3)', () => {
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const mappingPath = '/data/tailscale-mapping.json';
-
-  it('leaves a foreign mapping alone on shutdown', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
-    const removed = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: { 'other.tail.ts.net:443': { Handlers: { '/': 'http://127.0.0.1:9999' } } } }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    await service.shutdown();
-    expect(removed).toEqual([]);
-    service.dispose();
+  it.each([
+    ['private', 'serve'],
+    ['public', 'funnel'],
+  ])('after a crash, moves its own %s mapping to the new port', async (mode, surface) => {
+    const machine = createMachine({ config: { ...PRIVATE, mode }, record: { ...ours, mode }, [surface]: { 443: 3000 } });
+    expect((await (await machine.start({ port: 3001 })).reconcile()).state).toBe('active');
+    expect(machine.live[surface]).toEqual({ 443: 3001 });
+    expect(machine.record()).toEqual({ ...ours, mode, localPort: 3001 });
   });
 
-  it('bounds the shutdown query and removal inside the Electron quit timeout', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
+  it.each([
+    ['another target than recorded', ours, 4000],
+    ['no record', undefined, 3000],
+  ])('reports a conflict and leaves a mapping with %s', async (_name, record, target) => {
+    const machine = createMachine({ config: PRIVATE, record, serve: { 443: target } });
+    expect(await (await machine.start({ port: 3001 })).reconcile()).toMatchObject({ state: 'conflict', errorCode: 'conflict', url: null });
+    expect(machine.changes()).toEqual([]);
+    expect(machine.record()).toEqual(record ?? null);
+  });
+
+  it('shutdown removes its own mapping within the desktop quit timeout', async () => {
+    const machine = createMachine({ record: ours, serve: { 443: 3000 } });
     const timeouts = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args, options) => {
-          timeouts.push(options?.timeoutMs);
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: { 'm.tail.ts.net:443': { Handlers: { '/': 'http://127.0.0.1:3000' } } } }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    await service.shutdown();
-    expect(timeouts).toHaveLength(2);
-    expect(timeouts.every((ms) => Number.isFinite(ms))).toBe(true);
+    machine.intercept = (_command, { timeoutMs }) => { timeouts.push(timeoutMs); };
+    await (await machine.start()).shutdown();
+    expect(machine.live.serve).toEqual({});
+    expect(machine.record()).toBeNull();
     // QUIT_SERVER_STOP_TIMEOUT_MS in packages/electron/quit-server-stop.mjs.
+    expect(timeouts).toHaveLength(2);
     expect(timeouts[0] + timeouts[1]).toBeLessThan(8_000);
-    expect(memFs.has(mappingPath)).toBe(false);
-    service.dispose();
   });
 
-  it('issues no off and keeps the record when the status query fails', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
-    const removed = [];
-    const warnings = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: false, code: 1, stdout: '', stderr: 'boom', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: (message) => warnings.push(String(message)),
-    });
-    await service.loadConfig();
-    await service.shutdown();
-    expect(removed).toEqual([]);
-    expect(warnings.some((message) => /status query failed/i.test(message))).toBe(true);
-    // Record kept for next-start stale cleanup.
-    expect(memFs.has(mappingPath)).toBe(true);
-    service.dispose();
+  it.each([
+    // situation, live target, failing command, its error, record kept
+    ['leaves a foreign mapping', 9999, null, '', false],
+    ['keeps the record when it cannot check', 3000, 'serve status --json', 'boom', true],
+    ['keeps the record when removal fails', 3000, 'serve --https=443 off', 'boom', true],
+    ['is done when the mapping was already gone', 3000, 'serve --https=443 off', 'handler does not exist', false],
+  ])('shutdown %s', async (_name, target, failing, stderr, kept) => {
+    const machine = createMachine({ record: ours, serve: { 443: target } });
+    machine.intercept = (command) => (command === failing ? failed(stderr) : undefined);
+    await (await machine.start()).shutdown();
+    expect(machine.live.serve).toEqual({ 443: target });
+    expect(machine.record()).toEqual(kept ? ours : null);
+    expect(machine.warnings.some((message) => message.includes('next-start cleanup'))).toBe(kept);
   });
 });
 
-describe('tailscale unknown-vs-absent status queries (F4)', () => {
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
+describe('overlapping changes', () => {
+  it('a new config aborts the mapping in progress and cleans up after it', async () => {
+    const machine = createMachine();
+    const started = deferred();
+    machine.intercept = async (command, { signal }) => {
+      if (!command.startsWith('serve --bg --https=443')) return undefined;
+      machine.live.serve[443] = 3000;
+      started.resolve();
+      await new Promise((resolve) => signal.addEventListener('abort', resolve));
+      return failed('', { spawnError: 'aborted' });
     };
-  };
-  const mappingPath = '/data/tailscale-mapping.json';
-
-  it('refuses to apply on a failed status query and never clears the record', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    const applied = [];
-    const removed = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('--bg')) {
-            applied.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('off')) {
-            removed.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: false, code: 1, stdout: '', stderr: 'boom', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('error');
-    expect(result.errorCode).toBe('status_query_failed');
-    expect(applied).toEqual([]);
-    expect(removed).toEqual([]);
-    expect(memFs.has(mappingPath)).toBe(false);
-    service.dispose();
+    const service = await machine.start();
+    const first = service.setConfig(PRIVATE);
+    await started.promise;
+    expect(await service.setConfig({ ...PRIVATE, httpsPort: 8443 })).toMatchObject({ state: 'active', url: `https://${HOST}:8443` });
+    await first;
+    expect(machine.live.serve).toEqual({ 8443: 3000 });
   });
 
-  it('ends a public-to-private switch in error with the old funnel record kept', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    // Stale public record from a previous run; the funnel status query fails.
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'public', localPort: 3000 }));
-    const applied = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('--bg')) {
-            applied.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args[0] === 'tailscale' && args[1] === 'funnel' && args.includes('status')) {
-            return { ok: false, code: 1, stdout: '', stderr: 'boom', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    // Bypass setConfig persistence: enable private directly, so reconcile
-    // must first clean the stale public record (whose query fails).
-    const { persistTailscaleConfigForStartup } = await import('./service.js');
-    await persistTailscaleConfigForStartup({
-      dataDir: '/data',
-      patch: { enabled: true, mode: 'private', httpsPort: 443 },
-      fsPromises,
-      uiPasswordConfigured: true,
-    });
-    await service.loadConfig();
-    const result = await service.reconcile();
-    expect(result.state).toBe('error');
-    expect(result.errorCode).toBe('status_query_failed');
-    // No new mapping applied; the old funnel record stays for cleanup.
-    expect(applied).toEqual([]);
-    expect(memFs.has(mappingPath)).toBe(true);
-    service.dispose();
+  it('turning it back on while it is turning off keeps the mapping', async () => {
+    const machine = createMachine();
+    const service = await machine.start({ configResponseGraceMs: 20 });
+    await service.setConfig(PRIVATE);
+    const checking = deferred();
+    const release = deferred();
+    machine.intercept = async (command) => {
+      if (command !== 'serve status --json') return;
+      checking.resolve();
+      await release.promise;
+    };
+    await service.setConfig({ enabled: false });
+    await checking.promise;
+    await service.setConfig(PRIVATE);
+    release.resolve();
+    await vi.waitFor(() => expect(service.getStatus().state).toBe('active'));
+    expect(machine.changes()).toEqual(['serve --bg --https=443 http://127.0.0.1:3000']);
+    expect(machine.record()).not.toBeNull();
+  });
+
+  it('runs only the last of two retries', async () => {
+    const machine = createMachine();
+    const service = await machine.start();
+    await service.setConfig(PRIVATE);
+    machine.commands.length = 0;
+    await Promise.all([service.retry(), service.retry()]);
+    expect(machine.commands).toEqual(['status --json', 'serve status --json']);
+    expect(service.getStatus().state).toBe('active');
+  });
+
+  it('an unexpected failure is reported, logged, and does not block the next try', async () => {
+    const machine = createMachine();
+    const { writeFile } = machine.fsPromises;
+    machine.fsPromises.writeFile = async (file, content) => {
+      if (file.startsWith(RECORD)) throw new Error('disk full');
+      return writeFile(file, content);
+    };
+    const service = await machine.start();
+    await service.setConfig(PRIVATE);
+    expect(service.getStatus()).toMatchObject({ state: 'error', errorCode: 'unknown' });
+    expect(machine.warnings).toEqual([expect.stringContaining('disk full')]);
+    machine.fsPromises.writeFile = writeFile;
+    expect((await service.retry()).state).toBe('active');
   });
 });
 
-describe('tailscale generation bump cancels in-flight apply (F6)', () => {
-  it('aborts the stale apply and removes the mapping it created', async () => {
-    const memFs = new Map();
-    const mappingPath = '/data/tailscale-mapping.json';
-    const fsPromises = {
-      readFile: async (p) => {
-        if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-        return memFs.get(p);
-      },
-      writeFile: async (p, c) => { memFs.set(p, String(c)); },
-      mkdir: async () => {},
-      rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-      unlink: async (p) => { memFs.delete(p); },
+describe('public DNS readiness', () => {
+  const startPublic = async (resolvePublicDns, config = PUBLIC) => {
+    vi.useFakeTimers();
+    const service = await createMachine().start({ resolvePublicDns });
+    expect((await service.setConfig(config)).state).toBe('active');
+    await vi.advanceTimersByTimeAsync(0);
+    return service;
+  };
+
+  it('follows the record until it is published, then stops asking', async () => {
+    let answer = 'error';
+    const resolve = vi.fn(async () => answer);
+    const service = await startPublic(resolve);
+    expect(resolve).toHaveBeenCalledWith(HOST);
+    expect(service.getStatus().publicDns).toBe('unknown');
+    for (const [next, state] of [['not-found', 'pending'], ['found', 'ready']]) {
+      answer = next;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(service.getStatus().publicDns).toBe(state);
+    }
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(resolve).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks every 30 seconds for 20 minutes, then every 2 minutes', async () => {
+    const resolve = vi.fn(async () => 'not-found');
+    await startPublic(resolve);
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(resolve).toHaveBeenCalledTimes(41);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(resolve).toHaveBeenCalledTimes(41);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(resolve).toHaveBeenCalledTimes(42);
+  });
+
+  it.each([
+    ['going private', (service) => service.setConfig(PRIVATE)],
+    ['turning off', (service) => service.setConfig({ enabled: false })],
+    ['shutting down', (service) => service.shutdown()],
+  ])('%s stops asking', async (_name, stop) => {
+    const resolve = vi.fn(async () => 'not-found');
+    const service = await startPublic(resolve);
+    await stop(service);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an answer that arrives after turning off', async () => {
+    const answer = deferred();
+    const service = await startPublic(() => answer.promise);
+    expect(service.getStatus().publicDns).toBe('pending');
+    await service.setConfig({ enabled: false });
+    answer.resolve('found');
+    await vi.advanceTimersByTimeAsync(0);
+    // Back on public, a leaked "ready" would show here.
+    expect(await service.setConfig(PUBLIC)).toMatchObject({ state: 'active', publicDns: 'pending' });
+  });
+
+  it('never asks for a private mapping', async () => {
+    const resolve = vi.fn(async () => 'found');
+    const service = await startPublic(resolve, PRIVATE);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(service.getStatus().publicDns).toBeNull();
+  });
+
+  const dnsError = (code) => Object.assign(new Error(code), { code });
+  it.each([
+    ['found', 'm.ts.net.', ['93.184.216.34'], dnsError('ENODATA')],
+    ['found', 'm.ts.net', dnsError('ENOTFOUND'), ['::1']],
+    ['not-found', 'm.ts.net', dnsError('ENOTFOUND'), dnsError('ENODATA')],
+    ['error', 'm.ts.net', dnsError('ETIMEOUT'), dnsError('ENODATA')],
+    ['error', '', ['1.1.1.1'], ['::1']],
+    ['error', null, ['1.1.1.1'], ['::1']],
+  ])('resolves to %s for %j', async (expected, hostname, v4, v6) => {
+    const reply = (value) => async (name) => {
+      expect(name).toBe('m.ts.net');
+      if (value instanceof Error) throw value;
+      return value;
     };
-    const removed = [];
-    let apply443Started = null;
-    const apply443Aborted = [];
-    const serveWeb = () => JSON.stringify({
-      Web: { 'mymachine.tailabc.ts.net:443': { Handlers: { '/': 'http://127.0.0.1:3000' } } },
-    });
-    const runner = {
-      runTailscale: (args, { signal } = {}) => {
-        if (args.includes('--bg') && args.includes('--https=443')) {
-          apply443Started?.();
-          // Block until the generation bump aborts this apply.
-          return new Promise((resolve) => {
-            const done = (aborted) => resolve({
-              ok: false, code: aborted ? null : 0, stdout: '', stderr: '', spawnError: aborted ? 'aborted' : null, timedOut: false,
-            });
-            if (signal?.aborted) return done(true);
-            signal?.addEventListener?.('abort', () => done(true), { once: true });
-            apply443Aborted.push(signal);
-          });
-        }
-        if (args.includes('off')) {
-          removed.push(args);
-          return Promise.resolve({ ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false });
-        }
-        if (args.includes('serve') && args.includes('status')) {
-          return Promise.resolve({ ok: true, code: 0, stdout: serveWeb(), stderr: '', spawnError: null, timedOut: false });
-        }
-        return Promise.resolve({ ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false });
-      },
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner,
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    let startedResolve;
-    const started = new Promise((resolve) => { startedResolve = resolve; });
-    apply443Started = startedResolve;
-    const first = service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    await started;
-    // Generation bump while the 443 apply is in flight.
-    const second = service.setConfig({ enabled: true, mode: 'private', httpsPort: 8443 });
-    const [firstResult, secondResult] = await Promise.all([first, second]);
-    // The superseded reconcile resolves (never hangs on the killed apply).
-    expect(firstResult).toBeDefined();
-    expect(apply443Aborted.length).toBe(1);
-    expect(apply443Aborted[0]?.aborted).toBe(true);
-    // The stale 443 mapping (still live, pointing at our port) is removed;
-    // the live generation owns 8443.
-    expect(removed.some((args) => args.includes('--https=443') && args.includes('off'))).toBe(true);
-    expect(secondResult.state).toBe('active');
-    expect(secondResult.url).toBe('https://mymachine.tailabc.ts.net:8443');
-    service.dispose();
+    const resolver = { setServers: vi.fn(), cancel: () => {}, resolve4: reply(v4), resolve6: reply(v6) };
+    expect(await createResolvePublicDns({ createResolver: () => resolver })(hostname)).toBe(expected);
+    // The machine's own resolver would answer from MagicDNS.
+    if (hostname) expect(resolver.setServers).toHaveBeenCalledWith(['1.1.1.1', '8.8.8.8']);
   });
 });
 
-describe('tailscale crash-restart repoint (record-owned mapping on a new port)', () => {
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const serveWeb = (httpsPort, localPort) => JSON.stringify({
-    Web: { [`mymachine.tailabc.ts.net:${httpsPort}`]: { Handlers: { '/': `http://127.0.0.1:${localPort}` } } },
+describe('child processes', () => {
+  const createChild = () => Object.assign(new EventEmitter(), {
+    stdin: new PassThrough().on('error', () => {}),
+    stdout: new PassThrough().on('error', () => {}),
+    stderr: new PassThrough(),
+    kill: vi.fn(),
   });
-  // Simulates a restart on a new bound port with a persisted record+config.
-  // `liveLocalPort` fronts the HTTPS port in serve/funnel status; `record`
-  // is the persisted mapping record (null = crash left no record).
-  const restart = async ({ mode, httpsPort, boundPort, liveLocalPort, record, serveStatus }) => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set('/data/tailscale-config.json', JSON.stringify({ enabled: true, mode, httpsPort }));
-    if (record) memFs.set('/data/tailscale-mapping.json', JSON.stringify(record));
-    const applied = [];
-    const subcommand = mode === 'public' ? 'funnel' : 'serve';
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => boundPort,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('--bg')) {
-            applied.push(args);
-            return { ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes(subcommand) && args.includes('status')) {
-            return { ok: true, code: 0, stdout: serveStatus ?? serveWeb(httpsPort, liveLocalPort), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      resolvePublicDns: async () => 'not-found',
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.reconcile();
-    const recordRaw = memFs.has('/data/tailscale-mapping.json') ? memFs.get('/data/tailscale-mapping.json') : null;
-    service.dispose();
-    return { result, applied, record: recordRaw ? JSON.parse(recordRaw) : null };
-  };
 
-  it('repoints a record-owned mapping to the new bound port instead of conflict', async () => {
-    const { result, applied, record } = await restart({
-      mode: 'private', httpsPort: 443, boundPort: 3001, liveLocalPort: 3000,
-      record: { httpsPort: 443, mode: 'private', localPort: 3000 },
-    });
-    expect(result.state).toBe('active');
-    expect(result.url).toBe('https://mymachine.tailabc.ts.net');
-    expect(applied).toEqual([
-      ['tailscale', ...buildTailscaleServeArgs({ mode: 'private', httpsPort: 443, localPort: 3001 })],
+  it('collects output and the exit code', async () => {
+    const child = createChild();
+    const spawnFn = vi.fn(() => child);
+    const chunks = [];
+    const run = createDefaultTailscaleRunner({ spawnFn }).runTailscale(['tailscale', 'status'], { onOutput: (chunk) => chunks.push(chunk) });
+    child.stdout.emit('data', 'out');
+    child.stderr.emit('data', 'err');
+    child.emit('close', 1);
+    expect(await run).toMatchObject({ ok: false, code: 1, stdout: 'out', stderr: 'err', spawnError: null });
+    expect(chunks).toEqual(['out', 'err']);
+    expect(spawnFn).toHaveBeenCalledWith('tailscale', ['status'], expect.objectContaining({ windowsHide: true }));
+  });
+
+  it('reports a missing executable instead of throwing', async () => {
+    const spawnFn = () => { throw new Error('spawn tailscale ENOENT'); };
+    expect(await createDefaultTailscaleRunner({ spawnFn }).runTailscale(['tailscale'])).toMatchObject({ ok: false, spawnError: 'spawn tailscale ENOENT' });
+    expect(await createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn })({ host: HOST, port: 443 })).toMatchObject({ ok: false, error: 'spawn' });
+  });
+
+  it('kills a command or probe that is aborted or takes too long', async () => {
+    const children = [];
+    const spawnFn = vi.fn(() => { children.push(createChild()); return children.at(-1); });
+    const { runTailscale } = createDefaultTailscaleRunner({ spawnFn });
+    const probe = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
+    const abortSoon = () => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 5);
+      return controller.signal;
+    };
+    const target = { host: HOST, port: 443 };
+    const results = await Promise.all([
+      runTailscale(['tailscale'], { timeoutMs: 5 }),
+      runTailscale(['tailscale'], { signal: abortSoon() }),
+      probe({ ...target, timeoutMs: 20 }),
+      probe({ ...target, signal: abortSoon() }),
     ]);
-    expect(record).toEqual({ httpsPort: 443, mode: 'private', localPort: 3001 });
+    expect(results).toMatchObject([{ timedOut: true }, { spawnError: 'aborted' }, { ok: false, error: 'timeout' }, { ok: false, error: 'aborted' }]);
+    for (const child of children) expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(spawnFn).toHaveBeenLastCalledWith('tailscale', ['nc', HOST, '443'], expect.objectContaining({ shell: false, windowsHide: true }));
   });
 
-  it('reports conflict when the live mapping points at neither the recorded nor the current port', async () => {
-    const { result, applied, record } = await restart({
-      mode: 'private', httpsPort: 443, boundPort: 3001, liveLocalPort: 4000,
-      record: { httpsPort: 443, mode: 'private', localPort: 3000 },
-    });
-    expect(result.state).toBe('conflict');
-    expect(result.errorCode).toBe('conflict');
-    expect(applied).toEqual([]);
-    expect(record).toEqual({ httpsPort: 443, mode: 'private', localPort: 3000 });
-  });
-
-  it('reports conflict when a stale live mapping has no record', async () => {
-    const { result, applied, record } = await restart({
-      mode: 'private', httpsPort: 443, boundPort: 3001, liveLocalPort: 3000, record: null,
-    });
-    expect(result.state).toBe('conflict');
-    expect(result.errorCode).toBe('conflict');
-    expect(applied).toEqual([]);
-    expect(record).toBeNull();
-  });
-
-  it('repoints a record-owned funnel mapping to the new bound port', async () => {
-    const { result, applied, record } = await restart({
-      mode: 'public', httpsPort: 443, boundPort: 3001, liveLocalPort: 3000,
-      record: { httpsPort: 443, mode: 'public', localPort: 3000 },
-    });
-    expect(result.state).toBe('active');
-    expect(applied).toEqual([
-      ['tailscale', ...buildTailscaleServeArgs({ mode: 'public', httpsPort: 443, localPort: 3001 })],
-    ]);
-    expect(applied[0][1]).toBe('funnel');
-    expect(record).toEqual({ httpsPort: 443, mode: 'public', localPort: 3001 });
-  });
-});
-
-describe('tailscale removal-failure handling (remove_failed)', () => {
-  const mappingPath = '/data/tailscale-mapping.json';
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const liveWeb = (httpsPort, localPort) => JSON.stringify({
-    Web: { [`mymachine.tailabc.ts.net:${httpsPort}`]: { Handlers: { '/': `http://127.0.0.1:${localPort}` } } },
-  });
-  // A failed `off` must not look like the "no handler" success case.
-  const removalFailure = () => ({
-    ok: false, code: 1, stdout: '', stderr: 'Error: tailscaled timed out removing the mapping', spawnError: null, timedOut: false,
-  });
-  const removalSuccess = () => ({ ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false });
-
-  it('disabled + failed removal reports remove_failed, keeps the record, and retry clears it', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
-    let failRemoval = true;
-    const removed = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return failRemoval ? removalFailure() : removalSuccess();
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: liveWeb(443, 3000), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.reconcile();
-    expect(result.state).toBe('error');
-    expect(result.errorCode).toBe('remove_failed');
-    expect(result.url).toBeNull();
-    expect(result.errorMessage).toContain('may still be reachable');
-    expect(result.errorMessage).not.toContain('reset');
-    // Host prerequisites still refresh on the error return.
-    expect(result.installed).toBe(true);
-    expect(result.loggedIn).toBe(true);
-    // The record survives so retry can remove the still-live mapping.
-    expect(memFs.has(mappingPath)).toBe(true);
-    failRemoval = false;
-    const retried = await service.retry();
-    expect(retried.state).toBe('off');
-    expect(retried.errorCode).toBeNull();
-    expect(memFs.has(mappingPath)).toBe(false);
-    expect(removed.length).toBe(2);
-    service.dispose();
-  });
-
-  it('public-to-private switch with failed funnel removal applies nothing and keeps the old record', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set('/data/tailscale-config.json', JSON.stringify({ enabled: true, mode: 'private', httpsPort: 443 }));
-    const oldRecord = { httpsPort: 8443, mode: 'public', localPort: 3000 };
-    memFs.set(mappingPath, JSON.stringify(oldRecord));
-    const applied = [];
-    const removed = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return removalFailure();
-          }
-          if (args.includes('--bg')) {
-            applied.push(args);
-            return removalSuccess();
-          }
-          if (args[1] === 'funnel' && args.includes('status')) {
-            return { ok: true, code: 0, stdout: liveWeb(8443, 3000), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.reconcile();
-    expect(result.state).toBe('error');
-    expect(result.errorCode).toBe('remove_failed');
-    expect(result.errorMessage).toContain('Funnel');
-    expect(result.errorMessage).toContain('8443');
-    // The funnel removal was attempted, but no new serve mapping applied.
-    expect(removed.some((args) => args[1] === 'funnel' && args.includes('off'))).toBe(true);
-    expect(applied).toEqual([]);
-    expect(JSON.parse(memFs.get(mappingPath))).toEqual(oldRecord);
-    service.dispose();
-  });
-
-  it('blocked + failed removal reports remove_failed and keeps the record', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set('/data/tailscale-config.json', JSON.stringify({ enabled: true, mode: 'private', httpsPort: 443 }));
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => false,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) return removalFailure();
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: liveWeb(443, 3000), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    // A surviving mapping without auth must never be reported as blocked.
-    const result = await service.reconcile();
-    expect(result.state).toBe('error');
-    expect(result.errorCode).toBe('remove_failed');
-    expect(memFs.has(mappingPath)).toBe(true);
-    service.dispose();
-  });
-
-  it('blocked + status query failure reports status_query_failed and keeps the record', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set('/data/tailscale-config.json', JSON.stringify({ enabled: true, mode: 'private', httpsPort: 443 }));
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
-    const removed = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => false,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return removalSuccess();
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: false, code: 1, stdout: '', stderr: 'boom', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const result = await service.reconcile();
-    expect(result.state).toBe('error');
-    expect(result.errorCode).toBe('status_query_failed');
-    expect(removed).toEqual([]);
-    expect(memFs.has(mappingPath)).toBe(true);
-    service.dispose();
-  });
-
-  it('shutdown with failed removal keeps the record and warns; success clears it', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    memFs.set(mappingPath, JSON.stringify({ httpsPort: 443, mode: 'private', localPort: 3000 }));
-    let failRemoval = true;
-    const warnings = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) return failRemoval ? removalFailure() : removalSuccess();
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: liveWeb(443, 3000), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: (message) => warnings.push(String(message)),
-    });
-    await service.loadConfig();
-    await service.shutdown();
-    expect(memFs.has(mappingPath)).toBe(true);
-    expect(warnings.some((message) => /leaving it for next-start cleanup/i.test(message))).toBe(true);
-    service.dispose();
-
-    failRemoval = false;
-    warnings.length = 0;
-    const retry = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) return removalSuccess();
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: liveWeb(443, 3000), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      logWarn: (message) => warnings.push(String(message)),
-    });
-    await retry.loadConfig();
-    await retry.shutdown();
-    expect(memFs.has(mappingPath)).toBe(false);
-    retry.dispose();
-  });
-});
-
-describe('tailscale config-response grace (slow apply)', () => {
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const waitFor = async (predicate, timeoutMs = 2000) => {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      if (predicate()) return;
-      if (Date.now() >= deadline) throw new Error('timed out waiting for background reconcile');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  };
-
-  it('setConfig returns transitional within the grace while the apply waits, then goes active', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    let releaseApply;
-    const applyGate = new Promise((resolve) => { releaseApply = resolve; });
-    let service;
-    service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      configResponseGraceMs: 20,
-      runner: {
-        runTailscale: (args, { onOutput } = {}) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return Promise.resolve({ ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false });
-          }
-          if (args.includes('--bg')) {
-            onOutput?.('visit https://login.tailscale.com/f/serve?node=n123 to approve\n');
-            return applyGate.then(() => ({ ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false }));
-          }
-          return Promise.resolve({ ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false });
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const startedAt = Date.now();
-    const early = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    // Grace (20ms) elapses while the apply is still gated: quick,
-    // transitional response for pollers to follow up on.
-    expect(Date.now() - startedAt).toBeLessThan(2000);
-    expect(['starting', 'needs-approval']).toContain(early.state);
-    releaseApply();
-    await waitFor(() => service.getStatus().state === 'active');
-    expect(service.getStatus().url).toBe('https://mymachine.tailabc.ts.net');
-    expect(memFs.has('/data/tailscale-mapping.json')).toBe(true);
-    service.dispose();
-  });
-
-  it('retry returns transitional within the grace while the apply waits, then goes active', async () => {
-    const { fsPromises } = memFsFor();
-    let releaseApply;
-    const applyGate = new Promise((resolve) => { releaseApply = resolve; });
-    let service;
-    // Pre-existing enabled config (as if set before the approval wait).
-    const seedFs = {
-      readFile: fsPromises.readFile,
-      writeFile: fsPromises.writeFile,
-      mkdir: fsPromises.mkdir,
-      rename: fsPromises.rename,
-      unlink: fsPromises.unlink,
-    };
-    await seedFs.writeFile('/data/tailscale-config.json', JSON.stringify({ enabled: true, mode: 'private', httpsPort: 443 }));
-    service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      configResponseGraceMs: 20,
-      runner: {
-        runTailscale: (args) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return Promise.resolve({ ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false });
-          }
-          if (args.includes('--bg')) {
-            return applyGate.then(() => ({ ok: true, code: 0, stdout: '', stderr: '', spawnError: null, timedOut: false }));
-          }
-          return Promise.resolve({ ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false });
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const early = await service.retry();
-    expect(early.state).toBe('starting');
-    releaseApply();
-    await waitFor(() => service.getStatus().state === 'active');
-    expect(service.getStatus().url).toBe('https://mymachine.tailabc.ts.net');
-    service.dispose();
-  });
-
-  it('fast reconcile inside the grace returns the final status (disable -> off)', async () => {
-    const { fsPromises } = memFsFor();
-    let service;
-    service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      configResponseGraceMs: 20,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    const enabled = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(enabled.state).toBe('active');
-    const disabled = await service.setConfig({ enabled: false });
-    expect(disabled.state).toBe('off');
-    expect(disabled.errorCode).toBeNull();
-    service.dispose();
-  });
-
-  it('a rejected background reconcile is logged and recorded as error/unknown without an unhandled rejection', async () => {
-    const { fsPromises } = memFsFor();
-    const warnings = [];
-    const unhandled = [];
-    const onUnhandled = (reason) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
-    let service;
-    try {
-      // Mapping-record writes throw; config persistence still succeeds so
-      // setConfig kicks off reconcile and the failure lands in background.
-      const failingFs = {
-        ...fsPromises,
-        writeFile: async (p, c) => {
-          if (String(p).includes('tailscale-mapping')) throw new Error('disk full');
-          return fsPromises.writeFile(p, c);
-        },
-      };
-      service = createTailscaleService({
-        existsSync: () => false,
-        dataDir: '/data',
-        getPort: () => 3000,
-        isUiAuthEnabled: () => true,
-        isUnsafeUnauthenticatedLanAllowed: () => false,
-        configResponseGraceMs: 20,
-        runner: {
-          runTailscale: async (args) => {
-            if (args.includes('serve') && args.includes('status')) {
-              return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-            }
-            return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-          },
-        },
-        fsPromises: failingFs,
-        getServerId: async () => TEST_SERVER_ID,
-        fetchImpl: matchingFetchImpl,
-        logWarn: (message) => warnings.push(String(message)),
-      });
-      await service.loadConfig();
-      const early = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      // The mapping-record write fails fast: the background settles inside
-      // the grace, so the early response may already be the final error.
-      expect(['starting', 'needs-approval', 'error']).toContain(early.state);
-      await waitFor(() => service.getStatus().state === 'error');
-      expect(service.getStatus().errorCode).toBe('unknown');
-      expect(warnings.some((message) => /Background reconcile failed/i.test(message))).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.removeListener('unhandledRejection', onUnhandled);
-      service?.dispose();
-    }
-  });
-});
-
-describe('tailscale reconcile serialization (Off/Private overlap)', () => {
-  const mappingPath = '/data/tailscale-mapping.json';
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const okResult = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '', spawnError: null, timedOut: false });
-  const oursWeb = (httpsPort, localPort) => JSON.stringify({
-    Web: { [`mymachine.tailabc.ts.net:${httpsPort}`]: { Handlers: { '/': `http://127.0.0.1:${localPort}` } } },
-  });
-  const waitFor = async (predicate, timeoutMs = 2000) => {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      if (predicate()) return;
-      if (Date.now() >= deadline) throw new Error('timed out waiting for background reconcile');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  };
-
-  it('a superseded Off reconcile never removes the mapping the Private reconcile just verified', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    const removed = [];
-    // Armed after the initial enable: the next serve-status query blocks
-    // until the test releases it, so the Off reconcile is stuck between
-    // "query says ours" and "run off" while Private is requested.
-    let blockServeStatus = false;
-    let serveQueryStartedResolve = null;
-    let releaseServeStatus = null;
-    let serveGate = Promise.resolve();
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      configResponseGraceMs: 20,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('off')) {
-            removed.push(args);
-            return okResult();
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            if (blockServeStatus) {
-              blockServeStatus = false;
-              serveQueryStartedResolve?.();
-              await serveGate;
-            }
-            return okResult(oursWeb(443, 3000));
-          }
-          return okResult(STATUS_JSON);
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    try {
-      const enabled = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(enabled.state).toBe('active');
-      expect(memFs.has(mappingPath)).toBe(true);
-
-      let startedResolve;
-      const started = new Promise((resolve) => { startedResolve = resolve; });
-      serveQueryStartedResolve = startedResolve;
-      serveGate = new Promise((resolve) => { releaseServeStatus = resolve; });
-      blockServeStatus = true;
-      // Returns after the short grace while the Off reconcile is still
-      // blocked in its serve-status query.
-      const offResponse = await service.setConfig({ enabled: false });
-      expect(offResponse).toBeDefined();
-      await started;
-      // Re-enable while the Off reconcile is in flight; with serialization
-      // the Private reconcile queues behind it.
-      const onResponse = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(onResponse).toBeDefined();
-      releaseServeStatus();
-
-      await waitFor(() => service.getStatus().state === 'active');
-      const final = service.getStatus();
-      expect(final.state).toBe('active');
-      expect(final.url).toBe('https://mymachine.tailabc.ts.net');
-      // The superseded Off reconcile issued no removal and kept the
-      // record the live Private mapping owns.
-      expect(removed).toEqual([]);
-      expect(memFs.has(mappingPath)).toBe(true);
-    } finally {
-      releaseServeStatus?.();
-      service.dispose();
-    }
-  });
-
-  it('two back-to-back retries never query serve status concurrently and skip the superseded one', async () => {
-    const { fsPromises } = memFsFor();
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let serveStatusCount = 0;
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('serve') && args.includes('status')) {
-            serveStatusCount += 1;
-            inFlight += 1;
-            maxInFlight = Math.max(maxInFlight, inFlight);
-            try {
-              // Wide enough that overlapping reconciles would coincide.
-              await new Promise((resolve) => setTimeout(resolve, 20));
-              return okResult(oursWeb(443, 3000));
-            } finally {
-              inFlight -= 1;
-            }
-          }
-          return okResult(STATUS_JSON);
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: () => {},
-    });
-    await service.loadConfig();
-    try {
-      const enabled = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(enabled.state).toBe('active');
-      serveStatusCount = 0;
-      maxInFlight = 0;
-      const [first, second] = await Promise.all([service.retry(), service.retry()]);
-      expect(first).toBeDefined();
-      expect(second).toBeDefined();
-      expect(maxInFlight).toBeLessThanOrEqual(1);
-      // The first retry was superseded while queued and skipped its work;
-      // only the live retry queried serve status.
-      expect(serveStatusCount).toBe(1);
-      expect(service.getStatus().state).toBe('active');
-    } finally {
-      service.dispose();
-    }
-  });
-
-  it('a reconcile whose body throws does not block the next reconcile', async () => {
-    const { memFs, fsPromises } = memFsFor();
-    const warnings = [];
-    let failMappingWrite = true;
-    const flakyFs = {
-      ...fsPromises,
-      writeFile: async (p, c) => {
-        if (failMappingWrite && String(p).includes('tailscale-mapping')) throw new Error('disk full');
-        return fsPromises.writeFile(p, c);
-      },
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('serve') && args.includes('status')) return okResult(JSON.stringify({ Web: {} }));
-          return okResult(STATUS_JSON);
-        },
-      },
-      fsPromises: flakyFs,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      logWarn: (message) => warnings.push(String(message)),
-    });
-    await service.loadConfig();
-    try {
-      const failed = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(['starting', 'needs-approval', 'error']).toContain(failed.state);
-      await waitFor(() => service.getStatus().state === 'error');
-      expect(warnings.some((message) => /Background reconcile failed/i.test(message))).toBe(true);
-      // The chain swallowed the failure: the next reconcile still runs.
-      failMappingWrite = false;
-      const retried = await service.retry();
-      expect(retried.state).toBe('active');
-      expect(retried.url).toBe('https://mymachine.tailabc.ts.net');
-      expect(memFs.has(mappingPath)).toBe(true);
-    } finally {
-      service.dispose();
-    }
-  });
-});
-
-describe('tailscale tailnet-path probe fallback (nc)', () => {
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const createProbeService = ({ fetchImpl, tailnetHealthFetch }) => {
-    const { fsPromises } = memFsFor();
-    const fallbackCalls = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl,
-      tailnetHealthFetch: async (args) => {
-        fallbackCalls.push(args);
-        return tailnetHealthFetch(args);
-      },
-      resolvePublicDns: async () => 'not-found',
-      logWarn: () => {},
-    });
-    return { service, fallbackCalls };
-  };
-  const directDnsFailure = async () => {
-    throw new Error('getaddrinfo ENOTFOUND mymachine.tailabc.ts.net');
-  };
-
-  it('goes active when the direct fetch throws but the tailnet path answers', async () => {
-    const { service, fallbackCalls } = createProbeService({
-      fetchImpl: directDnsFailure,
-      tailnetHealthFetch: async () => ({ ok: true, status: 200, body: { serverId: TEST_SERVER_ID } }),
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('active');
-    expect(result.url).toBe('https://mymachine.tailabc.ts.net');
-    expect(fallbackCalls).toHaveLength(1);
-    expect(fallbackCalls[0]).toMatchObject({ host: 'mymachine.tailabc.ts.net', port: 443 });
-    service.dispose();
-  });
-
-  it('stays starting when the tailnet path reports a different server', async () => {
-    const { service, fallbackCalls } = createProbeService({
-      fetchImpl: directDnsFailure,
-      tailnetHealthFetch: async () => ({ ok: true, status: 200, body: { serverId: 'some-other-server' } }),
-    });
-    await service.loadConfig();
-    const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(result.state).toBe('starting');
-    expect(result.url).toBeNull();
-    expect(fallbackCalls).toHaveLength(1);
-    service.dispose();
-  });
-
-  it('never uses the tailnet path when the direct path answers', async () => {
-    // Non-OK direct response.
-    const nonOk = createProbeService({
-      fetchImpl: async () => ({ ok: false, status: 404, json: async () => null }),
-      tailnetHealthFetch: async () => ({ ok: true, status: 200, body: { serverId: TEST_SERVER_ID } }),
-    });
-    await nonOk.service.loadConfig();
-    const nonOkResult = await nonOk.service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(nonOkResult.state).toBe('starting');
-    expect(nonOkResult.url).toBeNull();
-    expect(nonOk.fallbackCalls).toEqual([]);
-    nonOk.service.dispose();
-    // Mismatching serverId direct response.
-    const mismatch = createProbeService({
-      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ serverId: 'some-other-server' }) }),
-      tailnetHealthFetch: async () => ({ ok: true, status: 200, body: { serverId: TEST_SERVER_ID } }),
-    });
-    await mismatch.service.loadConfig();
-    const mismatchResult = await mismatch.service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-    expect(mismatchResult.state).toBe('starting');
-    expect(mismatchResult.url).toBeNull();
-    expect(mismatch.fallbackCalls).toEqual([]);
-    mismatch.service.dispose();
-  });
-
-  it('stays starting when the tailnet path fails, without an unhandled rejection', async () => {
-    const unhandled = [];
-    const onUnhandled = (reason) => unhandled.push(reason);
-    process.on('unhandledRejection', onUnhandled);
-    const services = [];
-    try {
-      // Throwing fallback.
-      const throwing = createProbeService({
-        fetchImpl: directDnsFailure,
-        tailnetHealthFetch: async () => { throw new Error('nc exploded'); },
-      });
-      services.push(throwing.service);
-      await throwing.service.loadConfig();
-      const throwingResult = await throwing.service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(throwingResult.state).toBe('starting');
-      expect(throwingResult.url).toBeNull();
-      expect(throwing.fallbackCalls).toHaveLength(1);
-      // Failing (non-throwing) fallback.
-      const failing = createProbeService({
-        fetchImpl: directDnsFailure,
-        tailnetHealthFetch: async () => ({ ok: false, status: null, body: null, error: 'timeout' }),
-      });
-      services.push(failing.service);
-      await failing.service.loadConfig();
-      const failingResult = await failing.service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(failingResult.state).toBe('starting');
-      expect(failingResult.url).toBeNull();
-      expect(failing.fallbackCalls).toHaveLength(1);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.removeListener('unhandledRejection', onUnhandled);
-      for (const service of services) service.dispose();
-    }
-  });
-});
-
-describe('tailscale nc health fetch', () => {
-  it('reports a spawn failure instead of throwing', async () => {
-    const fetch = createTailscaleNcHealthFetch({
-      executable: 'tailscale',
-      spawnFn: () => { throw new Error('spawn tailscale ENOENT'); },
-    });
-    const result = await fetch({ host: 'mymachine.tailabc.ts.net', port: 443, timeoutMs: 100 });
-    expect(result).toEqual({ ok: false, status: null, body: null, error: 'spawn' });
-  });
-
-  it('rejects an invalid target without spawning', async () => {
+  it('never starts a probe for an invalid target', async () => {
     const spawnFn = vi.fn();
-    const fetch = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
-    const result = await fetch({ host: '', port: 443, timeoutMs: 100 });
-    expect(result).toEqual({ ok: false, status: null, body: null, error: 'invalid-target' });
+    const probe = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
+    for (const target of [{ host: '', port: 443 }, { host: HOST, port: 0 }, { host: HOST, port: 65536 }]) {
+      expect(await probe(target)).toMatchObject({ ok: false, error: 'invalid-target' });
+    }
     expect(spawnFn).not.toHaveBeenCalled();
-  });
-
-  it('kills the child when the probe times out', async () => {
-    const { PassThrough } = await import('node:stream');
-    const { EventEmitter } = await import('node:events');
-    const children = [];
-    const spawnFn = (command, args, options) => {
-      expect(command).toBe('tailscale');
-      expect(args).toEqual(['nc', 'mymachine.tailabc.ts.net', '443']);
-      expect(options).toMatchObject({ windowsHide: true, shell: false });
-      const child = new EventEmitter();
-      child.stdout = new PassThrough();
-      child.stdin = new PassThrough();
-      child.kill = vi.fn();
-      child.stdout.on('error', () => {});
-      child.stdin.on('error', () => {});
-      children.push(child);
-      return child;
-    };
-    const fetch = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
-    // No handshake bytes ever arrive, so the probe must time out.
-    const result = await fetch({ host: 'mymachine.tailabc.ts.net', port: 443, timeoutMs: 50 });
-    expect(result.ok).toBe(false);
-    expect(result.error).toBe('timeout');
-    expect(children).toHaveLength(1);
-    expect(children[0].kill).toHaveBeenCalledWith('SIGKILL');
-    children[0].stdout.destroy();
-    children[0].stdin.destroy();
-  });
-
-  it('aborts on signal and kills the child', async () => {
-    const { PassThrough } = await import('node:stream');
-    const { EventEmitter } = await import('node:events');
-    const children = [];
-    const spawnFn = () => {
-      const child = new EventEmitter();
-      child.stdout = new PassThrough();
-      child.stdin = new PassThrough();
-      child.kill = vi.fn();
-      child.stdout.on('error', () => {});
-      child.stdin.on('error', () => {});
-      children.push(child);
-      return child;
-    };
-    const fetch = createTailscaleNcHealthFetch({ executable: 'tailscale', spawnFn });
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 10);
-    const result = await fetch({
-      host: 'mymachine.tailabc.ts.net',
-      port: 443,
-      timeoutMs: 5_000,
-      signal: controller.signal,
-    });
-    expect(result).toEqual({ ok: false, status: null, body: null, error: 'aborted' });
-    expect(children).toHaveLength(1);
-    expect(children[0].kill).toHaveBeenCalledWith('SIGKILL');
-    children[0].stdout.destroy();
-    children[0].stdin.destroy();
-  });
-});
-
-describe('tailscale public DNS readiness (funnel)', () => {
-  const memFsFor = () => {
-    const memFs = new Map();
-    return {
-      memFs,
-      fsPromises: {
-        readFile: async (p) => {
-          if (!memFs.has(p)) { const e = new Error('x'); e.code = 'ENOENT'; throw e; }
-          return memFs.get(p);
-        },
-        writeFile: async (p, c) => { memFs.set(p, String(c)); },
-        mkdir: async () => {},
-        rename: async (a, b) => { memFs.set(b, memFs.get(a)); memFs.delete(a); },
-        unlink: async (p) => { memFs.delete(p); },
-      },
-    };
-  };
-  const flush = async (rounds = 5) => {
-    for (let i = 0; i < rounds; i += 1) {
-      await Promise.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  };
-  const createPublicService = ({ dnsImpl, mode = 'public' } = {}) => {
-    const { fsPromises } = memFsFor();
-    const dnsCalls = [];
-    const resolvePublicDns = async (hostname) => {
-      dnsCalls.push(hostname);
-      return dnsImpl(hostname);
-    };
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          const sub = mode === 'public' ? 'funnel' : 'serve';
-          if (args.includes(sub) && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('funnel') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      resolvePublicDns,
-      logWarn: () => {},
-    });
-    return { service, dnsCalls };
-  };
-
-  it('public active pending -> ready via interval with fake timers, then stops polling', async () => {
-    vi.useFakeTimers();
-    let dnsResult = 'not-found';
-    const { service, dnsCalls } = createPublicService({ dnsImpl: async () => dnsResult });
-    try {
-      await service.loadConfig();
-      const result = await service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 });
-      expect(result.state).toBe('active');
-      // Immediate check runs async: flush it.
-      await vi.advanceTimersByTimeAsync(0);
-      expect(service.getStatus().publicDns).toBe('pending');
-      expect(dnsCalls.length).toBe(1);
-      // Still not found after one interval.
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(service.getStatus().publicDns).toBe('pending');
-      expect(dnsCalls.length).toBe(2);
-      // Record appears: next interval flips to ready and stops.
-      dnsResult = 'found';
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(service.getStatus().publicDns).toBe('ready');
-      const callsAtReady = dnsCalls.length;
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
-      expect(dnsCalls.length).toBe(callsAtReady);
-      expect(service.getStatus().publicDns).toBe('ready');
-    } finally {
-      service.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('error maps to unknown and recovers to pending then ready', async () => {
-    vi.useFakeTimers();
-    let dnsResult = 'error';
-    const { service, dnsCalls } = createPublicService({ dnsImpl: async () => dnsResult });
-    try {
-      await service.loadConfig();
-      await service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(service.getStatus().publicDns).toBe('unknown');
-      dnsResult = 'not-found';
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(service.getStatus().publicDns).toBe('pending');
-      dnsResult = 'found';
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(service.getStatus().publicDns).toBe('ready');
-      expect(dnsCalls.length).toBeGreaterThanOrEqual(3);
-    } finally {
-      service.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('private active never queries DNS and reports null', async () => {
-    const { service, dnsCalls } = createPublicService({ dnsImpl: async () => 'found', mode: 'private' });
-    try {
-      await service.loadConfig();
-      const result = await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(result.state).toBe('active');
-      expect(result.publicDns).toBeNull();
-      await flush();
-      expect(dnsCalls).toEqual([]);
-      expect(service.getStatus().publicDns).toBeNull();
-    } finally {
-      service.dispose();
-    }
-  });
-
-  it('non-active states report null (off)', async () => {
-    const { service } = createHarness({
-      handlers: {
-        'status --json': { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false },
-      },
-    });
-    try {
-      await service.loadConfig();
-      expect(service.getStatus().publicDns).toBeNull();
-      const off = await service.reconcile();
-      expect(off.state).toBe('off');
-      expect(off.publicDns).toBeNull();
-    } finally {
-      service.dispose();
-    }
-  });
-
-  it('mode switch public->private stops the watcher and reports null', async () => {
-    vi.useFakeTimers();
-    let dnsResult = 'not-found';
-    const { service, dnsCalls } = createPublicService({ dnsImpl: async () => dnsResult });
-    try {
-      await service.loadConfig();
-      await service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(service.getStatus().publicDns).toBe('pending');
-      const callsBefore = dnsCalls.length;
-      await service.setConfig({ enabled: true, mode: 'private', httpsPort: 443 });
-      expect(service.getStatus().publicDns).toBeNull();
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-      expect(dnsCalls.length).toBe(callsBefore);
-      expect(service.getStatus().publicDns).toBeNull();
-    } finally {
-      service.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('disable stops the watcher; a stale resolve never writes after the generation bump', async () => {
-    let releaseDns = null;
-    const gate = new Promise((resolve) => { releaseDns = resolve; });
-    const { fsPromises } = memFsFor();
-    const dnsCalls = [];
-    const service = createTailscaleService({
-      existsSync: () => false,
-      dataDir: '/data',
-      getPort: () => 3000,
-      isUiAuthEnabled: () => true,
-      isUnsafeUnauthenticatedLanAllowed: () => false,
-      runner: {
-        runTailscale: async (args) => {
-          if (args.includes('funnel') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          if (args.includes('serve') && args.includes('status')) {
-            return { ok: true, code: 0, stdout: JSON.stringify({ Web: {} }), stderr: '', spawnError: null, timedOut: false };
-          }
-          return { ok: true, code: 0, stdout: STATUS_JSON, stderr: '', spawnError: null, timedOut: false };
-        },
-      },
-      fsPromises,
-      getServerId: async () => TEST_SERVER_ID,
-      fetchImpl: matchingFetchImpl,
-      resolvePublicDns: async (hostname) => {
-        dnsCalls.push(hostname);
-        await gate;
-        return 'found';
-      },
-      logWarn: () => {},
-    });
-    try {
-      await service.loadConfig();
-      const active = await service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 });
-      expect(active.state).toBe('active');
-      expect(active.publicDns).toBe('pending');
-      // Bump the generation while the immediate DNS check is in flight.
-      const disabled = await service.setConfig({ enabled: false });
-      expect(disabled.state).toBe('off');
-      expect(disabled.publicDns).toBeNull();
-      // Late DNS success must not resurrect publicDns.
-      releaseDns();
-      await flush(10);
-      expect(service.getStatus().state).toBe('off');
-      expect(service.getStatus().publicDns).toBeNull();
-    } finally {
-      try { releaseDns?.(); } catch {}
-      service.dispose();
-    }
-  });
-
-  it('shutdown stops the watcher: no further resolver calls', async () => {
-    vi.useFakeTimers();
-    let dnsResult = 'not-found';
-    const { service, dnsCalls } = createPublicService({ dnsImpl: async () => dnsResult });
-    try {
-      await service.loadConfig();
-      await service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(service.getStatus().publicDns).toBe('pending');
-      const callsBefore = dnsCalls.length;
-      await service.shutdown();
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-      expect(dnsCalls.length).toBe(callsBefore);
-    } finally {
-      service.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('interval backs off to 2 minutes after 20 minutes', async () => {
-    vi.useFakeTimers();
-    const { service, dnsCalls } = createPublicService({ dnsImpl: async () => 'not-found' });
-    try {
-      await service.loadConfig();
-      await service.setConfig({ enabled: true, mode: 'public', httpsPort: 443 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(dnsCalls.length).toBe(1);
-      // 30s cadence for the first 20 minutes: 40 intervals reach t=20min.
-      for (let i = 0; i < 40; i += 1) {
-        await vi.advanceTimersByTimeAsync(30_000);
-      }
-      const callsAt20min = dnsCalls.length;
-      expect(callsAt20min).toBe(1 + 40);
-      // After 20 minutes the cadence is 2 minutes: +30s is not enough.
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(dnsCalls.length).toBe(callsAt20min);
-      await vi.advanceTimersByTimeAsync(90_000);
-      expect(dnsCalls.length).toBe(callsAt20min + 1);
-    } finally {
-      service.dispose();
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe('public-dns resolver mapping', () => {
-  it('maps answers, NXDOMAIN/NODATA, and failures without touching the network', async () => {
-    const { createResolvePublicDns } = await import('./public-dns.js');
-    const scripted = ({ v4, v6 }) => {
-      const calls = [];
-      const resolve = createResolvePublicDns({
-        createResolver: () => ({
-          setServers: () => {},
-          cancel: () => {},
-          resolve4: async () => {
-            calls.push('v4');
-            if (v4 instanceof Error) throw v4;
-            return v4;
-          },
-          resolve6: async () => {
-            calls.push('v6');
-            if (v6 instanceof Error) throw v6;
-            return v6;
-          },
-        }),
-      });
-      return { resolve, calls };
-    };
-    const notFound4 = Object.assign(new Error('queryA ENOTFOUND m.ts.net'), { code: 'ENOTFOUND' });
-    const noData6 = Object.assign(new Error('queryAaaa ENODATA m.ts.net'), { code: 'ENODATA' });
-    // Any address -> found.
-    {
-      const { resolve: resolveFound } = scripted({ v4: ['93.184.216.34'], v6: noData6 });
-      expect(await resolveFound('m.ts.net')).toBe('found');
-    }
-    // All NXDOMAIN/NODATA -> not-found.
-    {
-      const { resolve: resolveNotFound } = scripted({ v4: notFound4, v6: noData6 });
-      expect(await resolveNotFound('m.ts.net')).toBe('not-found');
-    }
-    // Timeout/refused -> error.
-    {
-      const timeout = Object.assign(new Error('queryA ETIMEOUT m.ts.net'), { code: 'ETIMEOUT' });
-      const { resolve: resolveError } = scripted({ v4: timeout, v6: noData6 });
-      expect(await resolveError('m.ts.net')).toBe('error');
-    }
-    // Never throws on bad input.
-    {
-      const { resolve: resolveBad } = scripted({ v4: ['1.1.1.1'], v6: ['::1'] });
-      expect(await resolveBad('')).toBe('error');
-      expect(await resolveBad(null)).toBe('error');
-    }
   });
 });

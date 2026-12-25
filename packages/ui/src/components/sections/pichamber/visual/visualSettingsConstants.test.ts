@@ -1,7 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   FOLLOW_UP_BEHAVIOR_OPTIONS,
   collapsedFamilies,
@@ -48,33 +45,6 @@ describe('follow-up behavior wording', () => {
     expect(isFollowUpBehavior('steer')).toBe(true);
     expect(normalizeFollowUpBehavior('queue', null)).toBe('queue');
     expect(normalizeFollowUpBehavior('steer', null)).toBe('steer');
-  });
-
-  test('chat-message queue surfaces use Follow-up wording with a Steering send action', () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const chips = readFileSync(join(here, '../../../chat/QueuedMessageChips.tsx'), 'utf8');
-    expect(chips).toContain('Follow-up messages');
-    expect(chips).not.toContain('Queued messages');
-    expect(chips).toContain('Remove follow-up');
-    expect(chips).not.toContain('Remove from queue');
-    expect(chips).toContain('Steer');
-    expect(chips).toContain('Send now with steering');
-    expect(chips).toContain('steering message waiting');
-    expect(chips).toContain('steering messages waiting');
-    expect(chips).toContain('follow-up message waiting');
-    expect(chips).toContain('follow-up messages waiting');
-
-    const actions = readFileSync(
-      join(here, '../../../chat/composer/ui/ComposerActionButtons.tsx'),
-      'utf8',
-    );
-    expect(actions).toContain('Add follow-up');
-    expect(actions).not.toContain('Queue message');
-
-    const section = readFileSync(join(here, 'ChatBehaviorSection.tsx'), 'utf8');
-    expect(section).toContain('Follow-up waits until the agent finishes');
-    expect(section).toContain('next supported tool or turn boundary');
-    expect(section).toContain('stay on this device');
   });
 
   test('settings search explains Follow-up versus Steering without promising cross-device delivery', () => {

@@ -432,18 +432,6 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export const getIssuesCollectionEntry = (
-  repo: string,
-  collection: IssuesCollection,
-): GitHubResourceEntry<IssuesCollectionData> | null =>
-  issuesCore.resources.collections.getEntry(issuesCollectionKeyFor(repo, collection));
-
-export const getIssuesRemoteEntry = (
-  repo: string,
-  query: IssuesRemoteQuery,
-): GitHubResourceEntry<IssuesRemoteData> | null =>
-  issuesCore.resources.remote.getEntry(issuesRemoteKeyFor(repo, query));
-
 /**
  * Every locally known issue for the repo: both wide collections plus the
  * remote search index (deduped by number, remote hits win). Used for local
@@ -455,9 +443,6 @@ export const getIssuesLocalIndex = (repo: string): GitHubIssuesListResult['items
 /** Seed for the detail view: searches collections + remote index by number. */
 export const findIssueSeed = (repo: string, number: number): GitHubIssuesListResult['items'][number] | null =>
   issuesCore.getLocalIndex(repo).find((item) => item.number === number) ?? null;
-
-export const getIssueDetailEntry = (repo: string, number: number): GitHubResourceEntry<IssuesDetailData> | null =>
-  issuesCore.resources.details.getEntry(issueDetailKeyFor(repo, number));
 
 /** Per-key subscriptions: re-render only when this repo's collection changes. */
 export const useIssuesCollectionEntry = (

@@ -2,6 +2,7 @@ import React from 'react';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type { GitLogResponse, GitStatus } from '@/lib/api/types';
+import { useThrottledStore } from '@/hooks/useThrottledStore';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import {
   LOG_STALE_THRESHOLD,
@@ -882,13 +883,6 @@ export const useGitRemoteUrl = (directory: string | null) => {
   });
 };
 
-export const useGitLoadingRemotes = (directory: string | null) => {
-  return useGitStore((state) => {
-    if (!directory) return false;
-    return state.directories.get(directory)?.isLoadingRemotes ?? false;
-  });
-};
-
 export const useIsGitRepo = (directory: string | null) => {
   return useGitStore((state) => {
     if (!directory) return null;
@@ -903,50 +897,60 @@ export const useGitBranchLabel = (directory: string | null) => {
   });
 };
 
-const allBranchesCacheRef = { current: new Map<string, string | null>() };
-const EMPTY_BRANCHES = new Map<string, string | null>();
+const allBranchesCacheRef = { current: new Map<string, string>() };
+const EMPTY_BRANCHES = new Map<string, string>();
 
-export const useGitAllBranches = (enabled = true) => {
-  return useGitStore((state) => {
-    if (!enabled) return EMPTY_BRANCHES;
-    const prev = allBranchesCacheRef.current;
-    let same = prev.size === state.directories.size;
-    if (same) {
-      for (const [dir, dirState] of state.directories) {
-        if (prev.get(dir) !== (dirState.status?.current ?? null)) { same = false; break; }
-      }
-    }
-    if (same) return prev;
-    const result = new Map<string, string | null>();
-    for (const [dir, dirState] of state.directories) {
-      result.set(dir, dirState.status?.current ?? null);
-    }
-    allBranchesCacheRef.current = result;
-    return result;
-  });
+/** Every loaded directory's branch. A directory without one is left out. */
+const selectAllBranches = (state: GitStore): Map<string, string> => {
+  const prev = allBranchesCacheRef.current;
+  let count = 0;
+  let same = true;
+  for (const [dir, dirState] of state.directories) {
+    const branch = dirState.status?.current;
+    if (!branch) continue;
+    count += 1;
+    if (prev.get(dir) !== branch) { same = false; break; }
+  }
+  if (same && count === prev.size) return prev;
+  const result = new Map<string, string>();
+  for (const [dir, dirState] of state.directories) {
+    const branch = dirState.status?.current;
+    if (branch) result.set(dir, branch);
+  }
+  allBranchesCacheRef.current = result;
+  return result;
 };
+const selectNoBranches = () => EMPTY_BRANCHES;
+
+// Startup and background polls report one folder at a time; both map hooks
+// below feed whole lists, so they take a burst of reports as one render.
+export const useGitAllBranches = (enabled = true) => (
+  useThrottledStore(useGitStore, enabled ? selectAllBranches : selectNoBranches)
+);
 
 export const useGitRepoStatusMap = (directories: string[]) => {
-  const cacheRef = React.useRef<Map<string, { isGitRepo: boolean | null; branch: string | null }>>(new Map());
-  return useGitStore((state) => {
-    const prev = cacheRef.current;
-    let same = prev.size === directories.length;
-    if (same) {
+  const selector = React.useMemo(() => {
+    let prev = new Map<string, { isGitRepo: boolean | null; branch: string | null }>();
+    return (state: GitStore) => {
+      let same = prev.size === directories.length;
+      if (same) {
+        for (const dir of directories) {
+          const d = state.directories.get(dir);
+          const pv = prev.get(dir);
+          if (!pv || (d?.isGitRepo ?? null) !== pv.isGitRepo || (d?.status?.current ?? null) !== pv.branch) { same = false; break; }
+        }
+      }
+      if (same) return prev;
+      const result = new Map<string, { isGitRepo: boolean | null; branch: string | null }>();
       for (const dir of directories) {
         const d = state.directories.get(dir);
-        const pv = prev.get(dir);
-        if (!pv || (d?.isGitRepo ?? null) !== pv.isGitRepo || (d?.status?.current ?? null) !== pv.branch) { same = false; break; }
+        result.set(dir, { isGitRepo: d?.isGitRepo ?? null, branch: d?.status?.current ?? null });
       }
-    }
-    if (same) return prev;
-    const result = new Map<string, { isGitRepo: boolean | null; branch: string | null }>();
-    for (const dir of directories) {
-      const d = state.directories.get(dir);
-      result.set(dir, { isGitRepo: d?.isGitRepo ?? null, branch: d?.status?.current ?? null });
-    }
-    cacheRef.current = result;
-    return result;
-  });
+      prev = result;
+      return result;
+    };
+  }, [directories]);
+  return useThrottledStore(useGitStore, selector);
 };
 
 export const useGitLoadingStatus = (directory: string | null) => {

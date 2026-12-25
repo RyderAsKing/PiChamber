@@ -10,17 +10,8 @@ import { DiffViewIcon } from '@/components/icons/DiffIcon';
 import { Button } from '@/components/ui/button';
 import { SortableTabsStrip } from '@/components/ui/sortable-tabs-strip';
 import { TerminalView } from '@/components/views/TerminalView';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
+import { DiffView, FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
 
-// Heavy views stay on-demand (same as MainLayout): importing DiffView/FilesView
-// statically pulls the CodeMirror and @pierre/diffs stacks
-// into the eager startup graph even when no such tab is open.
-const DiffView = lazyWithChunkRecovery(() => import('@/components/views/DiffView').then((m) => ({ default: m.DiffView })));
-const FilesView = lazyWithChunkRecovery(() => import('@/components/views/FilesView').then((m) => ({ default: m.FilesView })));
-const GitView = lazyWithChunkRecovery(() => import('@/components/views/GitView').then((m) => ({ default: m.GitView })));
-// The GitHub surfaces reach @pierre/diffs → Shiki through PR file review.
-const PullRequestsSurface = lazyWithChunkRecovery(() => import('@/components/views/github/PullRequestsSurface').then((m) => ({ default: m.PullRequestsSurface })));
-const IssuesSurface = lazyWithChunkRecovery(() => import('@/components/views/github/IssuesSurface').then((m) => ({ default: m.IssuesSurface })));
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { cn } from '@/lib/utils';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
@@ -33,7 +24,7 @@ import { RailPanelTab, RailPanelTabIcon, RailPanelTabTitle } from '@/components/
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { Icon } from "@/components/icon/Icon";
 import { CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION } from '@/lib/surfaces/registry';
-import { isTerminalEventTarget } from '@/lib/terminalFocus';
+import { keepsEscape } from '@/lib/terminalFocus';
 import { normalizeDirectoryPathKey } from '@/lib/directoryPathKey';
 
 const CONTEXT_PANEL_MIN_WIDTH = 380;
@@ -433,21 +424,9 @@ export const ContextPanel: React.FC = () => {
       return;
     }
 
-    // Terminal owns Escape so the PTY receives it (e.g. Vim Normal mode).
-    // xterm.js listens in the bubble phase; stopping capture here would
-    // swallow the key before the terminal ever sees it (issue #2644).
-    if (isTerminalEventTarget(event.target)) {
-      return;
-    }
-
-    // The file editor's Vim keymap owns Escape so the vim extension can
-    // leave Insert mode (Insert → Normal). CodeMirror handles the keydown
-    // on its own DOM; stopping capture here would swallow it first.
-    if (
-      fileEditorKeymap === 'vim' &&
-      event.target instanceof Element &&
-      event.target.closest('.cm-editor')
-    ) {
+    // xterm.js and CodeMirror listen in the bubble phase, so stopping capture
+    // here would swallow a key that belongs to them.
+    if (keepsEscape(event.target, fileEditorKeymap)) {
       return;
     }
 

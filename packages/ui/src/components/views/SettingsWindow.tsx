@@ -1,5 +1,6 @@
 import React from 'react';
 import { Dialog } from '@base-ui/react/dialog';
+import { useAnimatedOpen } from '@/hooks/useAnimatedOpen';
 import { cn } from '@/lib/utils';
 import { Icon } from '@/components/icon/Icon';
 import { SettingsView } from './SettingsView';
@@ -29,7 +30,7 @@ export const SettingsWindow: React.FC<SettingsWindowProps> = ({ open, onOpenChan
 
   return (
     <Dialog.Root
-      open={open}
+      open={useAnimatedOpen(open)}
       onOpenChange={(next) => {
         if (!next && hasOpenFloatingMenu()) return;
         onOpenChange(next);
@@ -51,7 +52,7 @@ export const SettingsWindow: React.FC<SettingsWindowProps> = ({ open, onOpenChan
               'w-[92vw] max-w-[1120px] h-[84vh] max-h-[900px]',
               'rounded-2xl border border-border/80 shadow-2xl overflow-hidden origin-center',
               'bg-sidebar',
-              'transition-all duration-150 ease-out',
+              'transition-[opacity,scale,filter] duration-150 ease-out',
               'data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.98]',
               'data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.98]',
               // Dim this window when a nested dialog (e.g. "Add a device") opens

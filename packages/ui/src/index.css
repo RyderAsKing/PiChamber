@@ -78,8 +78,13 @@ button,
   line-height: round(1.625em, 1px);
 }
 
+/* Selection highlights inherit from the parent in Chromium, so the column is
+   enough there; other engines need the text elements named. Never select every
+   descendant (`.message-content-text ::selection`): highlighted code is
+   thousands of token spans, and styling the highlight of each one was a third
+   of all selector matching when a session opened. */
 :root.light .message-content-text::selection,
-:root.light .message-content-text ::selection {
+:root.light .message-content-text :is(p, li, td, th, h1, h2, h3, h4, h5, h6, a, strong, em, code, pre, blockquote)::selection {
   background: color-mix(in srgb, var(--interactive-border-focus) 18%, transparent);
   color: var(--surface-foreground);
 }
@@ -233,10 +238,6 @@ button,
   color: color-mix(in srgb, var(--syntax-comment) 85%, var(--syntax-foreground) 15%);
 }
 
-:root.vscode-runtime [data-chat-input="true"] .cm-placeholder {
-  color: color-mix(in srgb, var(--vscode-input-placeholderForeground, var(--muted-foreground)) 65%, transparent);
-}
-
 /* Match chat footer background to input in WebKit to avoid dual-tone hover/focus */
 div[data-chat-input-footer="true"] {
   background: transparent !important;
@@ -301,21 +302,6 @@ div[data-chat-input-footer="true"] {
     #000 var(--scroll-shadow-top-size, var(--scroll-shadow-size)),
     #000 100%
   );
-}
-
-/* Sticky-fade overlay: the crisp duplicate identity stays
-   mounted and its visibility is driven synchronously by the scroller's own
-   top-scroll data attribute — the same signal that engages the mask — so the
-   overlay appears in the exact frame the mask hides the real header (no blink).
-   ScrollShadow sets data-top-scroll when nothing is below the viewport and
-   data-top-bottom-scroll when content is both above and below. */
-.oc-sticky-fade-overlay {
-  opacity: 0;
-}
-
-.oc-sticky-fade-root:has(.oc-sticky-fade-scroller[data-top-scroll="true"]) .oc-sticky-fade-overlay,
-.oc-sticky-fade-root:has(.oc-sticky-fade-scroller[data-top-bottom-scroll="true"]) .oc-sticky-fade-overlay {
-  opacity: 1;
 }
 
 [data-scroll-shadow="true"][data-orientation="vertical"][data-bottom-scroll="true"] {
@@ -389,47 +375,6 @@ div[data-chat-input-footer="true"] {
   .group:hover > .oc-session-row-working-fade[data-clear-on-hover="true"] {
     mask-image: none;
     -webkit-mask-image: none;
-  }
-}
-
-@keyframes spin-once {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes oc-migrate-up {
-  0% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-}
-
-@keyframes gradient-shimmer {
-  0% {
-    stop-color: currentColor;
-  }
-  50% {
-    stop-color: color-mix(in srgb, currentColor 60%, white 40%);
-  }
-  100% {
-    stop-color: currentColor;
-  }
-}
-
-@keyframes shimmer-position {
-  0% {
-    x: -100%;
-  }
-  100% {
-    x: 100%;
   }
 }
 
@@ -530,26 +475,12 @@ svg.animate-spin {
   }
 }
 
-@keyframes pulse-opacity-dim {
-  0%,
-  100% {
-    opacity: 0;
-  }
-  50% {
-    opacity: 0.7;
-  }
-}
-
 .app-region-drag {
   -webkit-app-region: drag;
 }
 
 .app-region-no-drag {
   -webkit-app-region: no-drag;
-}
-
-.animate-spin-once {
-  animation: spin-once 0.5s linear forwards;
 }
 
 /* Upload shimmer: transform-only sweep, mounted only while uploading. */
@@ -693,10 +624,6 @@ html:not(.dark) .chat-scroll {
   scrollbar-gutter: auto !important;
 }
 
-.overlay-scrollbar-target--no-gutter {
-  scrollbar-gutter: unset !important;
-}
-
 .overlay-scrollbar-target::-webkit-scrollbar {
   width: 0 !important;
   height: 0 !important;
@@ -734,7 +661,6 @@ html:not(.dark) .chat-scroll {
 }
 
 .overlay-scrollbar--dense,
-.overlay-scrollbar--bottom-right,
 .overlay-scrollbar--zero,
 .overlay-scrollbar--flush {
   /* no-op: positioning handled inline */
@@ -788,7 +714,6 @@ html:not(.dark) .chat-scroll {
 
 /* Desktop: slightly smaller diff code text */
 
-
 .pierre-diff-wrapper diffs-container {
   display: block;
 }
@@ -797,15 +722,9 @@ html:not(.dark) .chat-scroll {
 :root:not(.mobile-pointer):not(.vscode-runtime) .header-tab-label {
   display: inline;
 }
-:root:not(.mobile-pointer):not(.vscode-runtime) .header-open-label {
-  display: inline;
-}
 
 @media (max-width: 940px) {
   :root:not(.mobile-pointer):not(.vscode-runtime) .header-tab-label {
-    display: none;
-  }
-  :root:not(.mobile-pointer):not(.vscode-runtime) .header-open-label {
     display: none;
   }
   :root:not(.mobile-pointer):not(.vscode-runtime) .header-tab-badge {
@@ -827,29 +746,8 @@ html:not(.dark) .chat-scroll {
   background-color: transparent !important;
 }
 
-/* VSCode: tool cards should honor semantic code sizing, even when syntax themes inject sizes. */
-:root.vscode-runtime .tool-input-surface,
-:root.vscode-runtime .tool-output-surface {
-  font-size: var(--text-code) !important;
-}
-
-:root.vscode-runtime .tool-input-surface code,
-:root.vscode-runtime .tool-input-surface pre,
-:root.vscode-runtime .tool-output-surface code,
-:root.vscode-runtime .tool-output-surface pre {
-  font-size: inherit !important;
-}
-
 /* Model/agent controls: progressively collapse labels to icon-only as the row narrows.
    Hide priority (most aggressive first → most resilient last): agent, variant, model. */
-
-/* Desktop (non-VSCode): pick thresholds that fire BEFORE the per-label `max-w-[Xpx]`
-   constraints would truncate text with an ellipsis. */
-@container model-controls (max-width: 22rem) {
-  :root:not(.vscode-runtime) .model-controls__agent-label {
-    display: none;
-  }
-}
 
 @container model-controls (max-width: 14rem) {
   :root:not(.vscode-runtime) .model-controls__variant-label {
@@ -859,32 +757,6 @@ html:not(.dark) .chat-scroll {
 
 @container model-controls (max-width: 10rem) {
   :root:not(.vscode-runtime) .model-controls__model-label {
-    display: none;
-  }
-}
-
-/* VS Code side panel: tighter thresholds since the panel is narrow and labels are smaller. */
-@container model-controls (max-width: 11rem) {
-  :root.vscode-runtime .model-controls__agent-label {
-    display: none;
-  }
-}
-
-@container model-controls (max-width: 9rem) {
-  :root.vscode-runtime .model-controls__variant-label {
-    display: none;
-  }
-}
-
-@container model-controls (max-width: 10rem) {
-  :root.vscode-runtime .model-controls__model-label {
-    display: none;
-  }
-}
-
-/* Commit actions: collapse labels when narrow. */
-@container commit-actions (max-width: 21rem) {
-  .commit-actions__label--long {
     display: none;
   }
 }
@@ -916,22 +788,13 @@ html:not(.dark) .chat-scroll {
   display: none;
 }
 
-/* Git right-sidebar header/actions collapse to icon-only when narrow. */
-@container git-header (max-width: 26rem) {
-  .git-header-label {
-    display: none;
-  }
-}
-
 /* Then the rest, once the panel is genuinely tight. */
 @container diff-toolbar (max-width: 28rem) {
   .diff-toolbar__scope-count,
-  .diff-toolbar__review-label,
   .diff-toolbar__expand-label {
     display: none;
   }
 
-  .diff-toolbar__review-button,
   .diff-toolbar__expand-button {
     padding-inline: 0.5rem;
   }
@@ -1708,11 +1571,6 @@ input[aria-label="Terminal input"] {
   }
 }
 
-/* Font loading states */
-.fonts-loading .terminal-viewport-container {
-  font-family: monospace;
-}
-
 .fonts-loaded .terminal-viewport-container {
   font-family: "JetBrainsMono Nerd Font", "FiraCode Nerd Font", "Fira Code", "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
 }
@@ -1728,21 +1586,6 @@ input[aria-label="Terminal input"] {
 
 .animate-busy-pulse {
   animation: oc-busy-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes navrail-dot-wave {
-  0%, 100% {
-    transform: scale(0.72);
-    opacity: 0.52;
-  }
-  50% {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-.animate-navrail-dot-wave {
-  animation: navrail-dot-wave 1.2s ease-in-out infinite;
 }
 
 /* Pixel-grid loader (Dots variant): per-cell opacity pulse. Opacity-only
@@ -1898,48 +1741,6 @@ input[aria-label="Terminal input"] {
   }
 }
 
-@keyframes border-glow-pulse {
-  0%, 100% {
-    border-color: var(--interactive-border);
-    outline-color: transparent;
-  }
-  12.5% {
-    border-color: color-mix(in srgb, var(--primary) 22%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 8%, transparent);
-  }
-  25% {
-    border-color: color-mix(in srgb, var(--primary) 40%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 16%, transparent);
-  }
-  37.5% {
-    border-color: color-mix(in srgb, var(--primary) 62%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 26%, transparent);
-  }
-  50% {
-    border-color: color-mix(in srgb, var(--primary) 78%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 34%, transparent);
-  }
-  62.5% {
-    border-color: color-mix(in srgb, var(--primary) 62%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 26%, transparent);
-  }
-  75% {
-    border-color: color-mix(in srgb, var(--primary) 40%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 16%, transparent);
-  }
-  87.5% {
-    border-color: color-mix(in srgb, var(--primary) 22%, var(--interactive-border));
-    outline-color: color-mix(in srgb, var(--primary) 8%, transparent);
-  }
-}
-
-.animate-border-glow-pulse {
-  outline: 1px solid transparent;
-  outline-offset: 1px;
-  will-change: border-color, outline-color;
-  animation: border-glow-pulse 3.8s linear infinite;
-}
-
 @keyframes marquee-scroll {
   0% { transform: translateX(0); }
   100% { transform: translateX(-100%); }
@@ -1967,18 +1768,12 @@ input[aria-label="Terminal input"] {
   white-space: nowrap;
 }
 
-.marquee-text--auto {
-  animation: marquee-scroll 6s linear infinite alternate;
-  will-change: transform;
-}
-
 .group:hover .marquee-text--active,
 .marquee-text--active:hover {
   animation: marquee-scroll 5s linear infinite alternate;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .marquee-text--auto,
   .open-file-name-marquee-track,
   .group:hover .marquee-text--active,
   .marquee-text--active:hover {

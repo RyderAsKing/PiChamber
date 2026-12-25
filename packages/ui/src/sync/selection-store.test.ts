@@ -83,8 +83,6 @@ mock.module('@/sync/sync-refs', () => ({
   getAllSyncSessions: () => [],
   getSyncSessionDirectory: () => null,
   getActiveSyncSessions: () => [],
-  getSyncMessages: () => [],
-  getSyncParts: () => [],
 }));
 
 mock.module('@/sync/session-ui-store', () => ({

@@ -35,7 +35,8 @@ export const GitHubLinkPicker: React.FC<{
   directory: string;
   open: boolean;
   onClose: () => void;
-}> = ({ directory, open, onClose }) => {
+  onOpenChangeComplete?: (open: boolean) => void;
+}> = ({ directory, open, onClose, onOpenChangeComplete }) => {
   const apis = useRuntimeAPIs();
   const github = apis.github ?? null;
   const scopeEntry = useGitHubScopeStore((state) => state.entriesByDirectory[directory] ?? null);
@@ -206,10 +207,8 @@ export const GitHubLinkPicker: React.FC<{
     await attach(target);
   }, [resolveDirect, attach]);
 
-  if (!open) return null;
-
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }} onOpenChangeComplete={onOpenChangeComplete}>
       <DialogContent className="max-w-md w-[calc(100vw-2rem)]">
         <DialogHeader>
           <DialogTitle>Link issue or pull request</DialogTitle>

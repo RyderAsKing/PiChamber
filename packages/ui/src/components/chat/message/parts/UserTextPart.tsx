@@ -63,8 +63,8 @@ const UserTextPart: React.FC<UserTextPartProps> = ({ part, messageId, agentMenti
             }
         };
 
-        checkTruncation();
-
+        // The observer's first report comes after layout. Measuring here would
+        // force a layout for every user message as a session opens.
         const resizeObserver = new ResizeObserver(checkTruncation);
         resizeObserver.observe(el);
 

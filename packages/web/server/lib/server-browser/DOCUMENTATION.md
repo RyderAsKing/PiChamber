@@ -264,5 +264,4 @@ history has no back/forward cache, so Back reloads the page.
 
 Frames stay JPEG. Streaming video (WebCodecs H.264 encoded in a hidden page)
 was measured and rejected: without a GPU it tied scroll mode on a LAN at more
-CPU and latency, and won only on slow links. See
-`docs/research/server-browser-video-streaming.md` before trying again.
+CPU and latency, and won only on slow links.

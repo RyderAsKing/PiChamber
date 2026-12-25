@@ -11,6 +11,7 @@ or extending these scripts. The methodology rules they enforce come from
 |---|---|
 | `bun run profile:idle` | What the app does while nobody interacts with it. |
 | `bun run profile:session` | What receiving and rendering a live assistant response costs. |
+| `bun run profile:interactions` | What the user waits for: cold load, switching sessions, scrolling, typing, opening panels and Settings. |
 | `bun run profile:animation` | What a CSS animation costs, isolated from the app. |
 | `bun run profile:browser` | A manually driven capture, for interactions that cannot be scripted. |
 
@@ -27,7 +28,7 @@ bun run build:ui && bun run build:web
 cd <a project directory> && node <repo>/packages/web/bin/cli.js serve --port 4599 --foreground
 ```
 
-`profile:idle` and `profile:session` need a running server; `profile:animation`
+`profile:idle`, `profile:session` and `profile:interactions` need a running server; `profile:animation`
 serves its own fixture and needs nothing.
 
 ## profile:idle
@@ -53,6 +54,26 @@ Scenario options reach a specific mounted state, because idle cost depends on
 what is mounted: `--session`, `--tab`, `--panel <mode>`, `--expand-projects`,
 `--expand-sessions`, and `--then-tab` (navigate away after settling, to measure
 what a surface keeps doing once the user has left it).
+
+## profile:interactions
+
+Dispatches real input over CDP and reports, per scenario, the median across
+`--rounds` of: time until the scenario's own DOM signal was painted (`ready`),
+main-thread time past 50 ms per task (`blocked`), the longest gap between
+frames, and script, layout and style time. A scenario whose signal never
+arrives throws, so a click that missed cannot report a good number.
+
+```bash
+bun run profile:interactions -- --url http://127.0.0.1:4599 --sessions <long>,<long>,<short> --output artifacts/before
+bun run profile:interactions -- --url http://127.0.0.1:4599 --sessions <long>,<long>,<short> --baseline artifacts/before
+```
+
+`--sessions` takes ids from the open project; use two long transcripts and a
+short one. `--only <scenario,...>` repeats a noisy scenario with more rounds.
+Compare only runs from the same machine with nothing else running. The switch
+scenarios count a message as ready once it is visible, also when it still shows
+its loading placeholder, so check a change to how messages first render frame
+by frame too.
 
 ## Network request volume (profile:idle)
 

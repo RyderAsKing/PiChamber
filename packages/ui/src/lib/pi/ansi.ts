@@ -68,8 +68,6 @@ export const THEME_COLORS = Object.freeze([
   'bashMode',
 ] as const);
 
-export type ThemeColorName = (typeof THEME_COLORS)[number];
-
 export const THEME_BG_COLORS = Object.freeze([
   'selectedBg',
   'searchMatchBg',
@@ -79,8 +77,6 @@ export const THEME_BG_COLORS = Object.freeze([
   'toolSuccessBg',
   'toolErrorBg',
 ] as const);
-
-export type ThemeBgName = (typeof THEME_BG_COLORS)[number];
 
 /**
  * Each colour below can be overridden by `--term-<name>` (Pi's theme names,

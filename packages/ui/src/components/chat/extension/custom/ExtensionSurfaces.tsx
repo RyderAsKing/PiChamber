@@ -45,7 +45,7 @@ import { useSurfacePointer } from './useSurfacePointer';
 import { blockRunStyle, hasBlocks, isBlockRun, splitBlockRuns } from './blockGlyphs';
 
 /**
- * Pi `ctx.ui.custom()` surfaces in the chat pane (plan: docs/plans/pi-extension-custom.md).
+ * Pi `ctx.ui.custom()` surfaces in the chat pane.
  *
  * - Inline surfaces take the composer's place, as Pi swaps its editor for the
  *   component. The chat input stays mounted, hidden, so its draft survives.

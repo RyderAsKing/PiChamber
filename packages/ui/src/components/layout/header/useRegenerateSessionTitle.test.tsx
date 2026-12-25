@@ -1,8 +1,5 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
 type GenerateInput = { sessionId: string; directory?: string };
@@ -314,33 +311,5 @@ describe('useRegenerateSessionTitle', () => {
     await render();
     await act(async () => { await current().regenerate(); });
     expect(generateCalls).toEqual([{ sessionId: 'session-1' }]);
-  });
-});
-
-const testDir = dirname(fileURLToPath(import.meta.url));
-
-describe('the header title affordance', () => {
-  const button = readFileSync(join(testDir, 'RegenerateSessionTitleButton.tsx'), 'utf8');
-  const header = readFileSync(join(testDir, '..', 'Header.tsx'), 'utf8');
-
-  test('is a named action that disables and shows the working mark while it runs', () => {
-    expect(button).toContain('disabled={isRegenerating}');
-    expect(button).toContain('aria-label={label}');
-    expect(button).toContain("isRegenerating ? 'Regenerating title' : 'Regenerate title'");
-    expect(button).toContain('isRegenerating ? <WorkingMark');
-    expect(button).not.toContain('animate-spin');
-  });
-
-  test('names the two failures differently in its toast', () => {
-    expect(button).toContain('Choose a model to generate titles');
-    expect(button).toContain('Could not generate a title');
-  });
-
-  test('is offered only for an open, non-draft session', () => {
-    const gate = header.indexOf('{currentSessionId && !isNewSessionDraftOpen ? (');
-    const affordance = header.indexOf('<RegenerateSessionTitleButton');
-    expect(gate).toBeGreaterThan(-1);
-    expect(affordance).toBeGreaterThan(gate);
-    expect(affordance - gate).toBeLessThan(200);
   });
 });

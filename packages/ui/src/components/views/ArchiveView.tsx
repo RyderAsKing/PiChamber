@@ -1,5 +1,7 @@
 import React from 'react';
 import { Dialog } from '@base-ui/react/dialog';
+import { useAnimatedOpen } from '@/hooks/useAnimatedOpen';
+import { useDialogPresence } from '@/hooks/useDialogPresence';
 import type { Session } from '@/lib/chat/types';
 import { Icon } from '@/components/icon/Icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -26,6 +28,12 @@ const PAGE_SIZE = 100;
 
 export function ArchiveView(): React.ReactNode {
   const open = useUIStore((state) => state.isArchivePageOpen);
+  const { isPresent, onOpenChangeComplete } = useDialogPresence(open);
+  return isPresent ? <ArchiveDialog onOpenChangeComplete={onOpenChangeComplete} /> : null;
+}
+
+function ArchiveDialog({ onOpenChangeComplete }: { onOpenChangeComplete: (open: boolean) => void }): React.ReactNode {
+  const open = useAnimatedOpen(useUIStore((state) => state.isArchivePageOpen));
   const setOpen = useUIStore((state) => state.setArchivePageOpen);
   const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
@@ -39,9 +47,8 @@ export function ArchiveView(): React.ReactNode {
   const normalizedQuery = query.trim().toLowerCase();
 
   const sortedSessions = React.useMemo(() => {
-    if (!open) return [];
     return [...archivedSessions].sort((a, b) => (b.time?.archived ?? 0) - (a.time?.archived ?? 0));
-  }, [archivedSessions, open]);
+  }, [archivedSessions]);
 
   const buckets = React.useMemo<DirectoryBucket[]>(() => {
     const byDirectory = new Map<string, DirectoryBucket>();
@@ -99,8 +106,6 @@ export function ArchiveView(): React.ReactNode {
     });
   }, [ unarchiveSession]);
 
-  if (!open) return null;
-
   const renderDirectoryItem = (
     key: string,
     label: string,
@@ -145,11 +150,11 @@ export function ArchiveView(): React.ReactNode {
   );
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open={open} onOpenChange={setOpen} onOpenChangeComplete={onOpenChangeComplete}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/25 dark:bg-black/40 transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 max-[640px]:p-2 pointer-events-none">
-          <Dialog.Popup className="pointer-events-auto relative flex h-[min(84vh,720px)] max-h-[calc(100dvh-2rem)] w-[min(92vw,960px)] flex-col overflow-hidden rounded-2xl border border-border/80 bg-background shadow-2xl transition-all duration-150 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 max-[640px]:h-[calc(100dvh-1rem)] max-[640px]:max-h-none max-[640px]:w-[calc(100vw-1rem)] max-[640px]:rounded-xl">
+          <Dialog.Popup className="pointer-events-auto relative flex h-[min(84vh,720px)] max-h-[calc(100dvh-2rem)] w-[min(92vw,960px)] flex-col overflow-hidden rounded-2xl border border-border/80 bg-background shadow-2xl transition-[opacity,scale] duration-150 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 max-[640px]:h-[calc(100dvh-1rem)] max-[640px]:max-h-none max-[640px]:w-[calc(100vw-1rem)] max-[640px]:rounded-xl">
             <Dialog.Title className="sr-only">{"Archived sessions"}</Dialog.Title>
             <Dialog.Description className="sr-only">
               {"Browse and restore archived sessions."}

@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 
-import { chromium } from 'playwright-core';
 
 // Chrome's first start on a fresh machine has taken 13 to 30 seconds.
 const LAUNCH_TIMEOUT_MS = 30_000;
@@ -112,6 +111,8 @@ export const launchChrome = async ({
   launchTimeoutMs = LAUNCH_TIMEOUT_MS,
 }) => {
   try {
+    // Loaded with the first Server browser page, not at server startup.
+    const { chromium } = await import('playwright-core');
     return await chromium.launchPersistentContext(userDataDir, {
       executablePath: executable,
       headless: true,

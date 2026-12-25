@@ -19,7 +19,6 @@ import {
 } from './message/partUtils';
 import { normalizeUserDisplayParts } from './message/normalizeUserDisplayParts';
 import { isHiddenUserMessage } from './message/hiddenUserMessage';
-import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import type { TurnGroupingContext } from './lib/turns/types';
 import { copyMarkdownToClipboard, copyTextToClipboard } from '@/lib/clipboard';
 import { FadeInOnReveal } from './message/FadeInOnReveal';
@@ -33,8 +32,7 @@ import { getAssistantError, extractMessageTextContent } from './message/chatMess
 import { useChatMessageModelMetadata } from './message/useChatMessageModelMetadata';
 import { useChatMessageAnimation } from './message/useChatMessageAnimation';
 import { useChatMessagePopupState } from './message/useChatMessagePopupState';
-
-const ToolOutputDialog = lazyWithChunkRecovery(() => import('./message/ToolOutputDialog'));
+import { LazyToolOutputDialog } from './message/LazyToolOutputDialog';
 
 interface ChatMessageProps {
   message: {
@@ -438,9 +436,7 @@ const ChatMessage: React.FC<ChatMessageProps> = ({
           )}
         </div>
       </div>
-      <React.Suspense fallback={null}>
-        <ToolOutputDialog popup={popupContent} onOpenChange={handlePopupChange} isMobile={isMobile} />
-      </React.Suspense>
+      <LazyToolOutputDialog popup={popupContent} onOpenChange={handlePopupChange} isMobile={isMobile} />
     </>
   );
 };

@@ -587,16 +587,16 @@ function SessionNodeItemComponent(props: SessionNodeItemProps): React.ReactNode 
                     <div
                       // Titles are the content here, so full strength in every
                       // view; grey stays for labels, times, and actions.
-                      // The open session's title is a step heavier, so the selection
-                      // reads without relying on the row tint alone.
+                      // The weight never changes with selection: a heavier title is
+                      // wider, so opening a session made its text jump and re-truncate.
+                      // The row tint marks the open session.
                       // Snoozed and archived sessions are quieter in every view:
                       // they are put away. By folder titles stay full strength
                       // too, so the work outranks the folder headers above it.
                       className={cn(
                         // One line in every view; a long title truncates.
-                        'block min-w-0 flex-1 truncate typography-ui-label',
-                        isActive ? 'font-medium text-foreground' : 'font-normal',
-                        !isActive && (isPutAway ? 'text-muted-foreground group-hover:text-foreground' : 'text-foreground'),
+                        'block min-w-0 flex-1 truncate typography-ui-label font-normal',
+                        isPutAway && !isActive ? 'text-muted-foreground group-hover:text-foreground' : 'text-foreground',
                         titleSwapClassName(shownTitle.hidden),
                       )}
                     >

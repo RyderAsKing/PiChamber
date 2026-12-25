@@ -99,7 +99,7 @@ Pure code-reading or explanation does not require implementation skills unless n
 ## Validation
 
 - Use `package.json` scripts as the command source of truth.
-- Prefer focused tests and package-scoped type-check/lint for executable source changes.
+- Prefer focused tests and package-scoped type-check/lint for executable source changes. Extend existing test cases before adding new ones; Test Design in `pichamber-change-discipline` has the rules.
 - `bun run test` runs every unit suite (web, ui, electron) and must pass before handoff. UI tests run under `bun test --isolate` (per-file isolation) because bun's `mock.module()` is process-global; keep new UI test files self-contained and avoid partial mocks of shared modules.
 - Use workspace-wide checks for cross-workspace contracts, root tooling, dependencies, or shared generated assets.
 - Run `bun run dead-code` when source files are added/deleted/renamed or exports, types, entrypoints, or import shape change; inspect its report because it is non-blocking.

@@ -6,7 +6,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { useGitBranches, useGitStore, useIsGitRepo } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
-import { buildAvailableWorktreesByProject, useWorktreeStore } from '@/stores/useWorktreeStore';
+import { buildAvailableWorktreesByProject, useWorktreeProjects } from '@/stores/useWorktreeStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { findHomeProject, isGlobalSessionDirectory } from '@/sync/global-session-directory';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -27,7 +27,7 @@ export { getProjectDisplayLabel };
 
 export function useDraftTarget(enabled: boolean) {
     const registeredProjects = useProjectsStore((state) => state.projects);
-    const worktreeProjects = useWorktreeStore((state) => state.projects);
+    const worktreeProjects = useWorktreeProjects();
     const availableWorktreesByProject = React.useMemo(
         () => buildAvailableWorktreesByProject(registeredProjects, { projects: worktreeProjects }),
         [registeredProjects, worktreeProjects],

@@ -418,7 +418,7 @@ export function MobileDraftTargetSheets(
                                         onOpenPickerChange(null);
                                     }}
                                     className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left typography-ui-label transition-colors hover:bg-[var(--interactive-hover)] ${project.kind === 'worktree' ? 'pl-7 ' : ''}${
-                                        isSelected ? 'bg-[var(--interactive-hover)] font-medium text-foreground' : 'text-foreground/80'
+                                        isSelected ? 'bg-[var(--interactive-hover)] text-foreground' : 'text-foreground/80'
                                     }`}
                                 >
                                     <ProjectLabel project={project} theme={theme} />
@@ -459,7 +459,7 @@ export function MobileDraftTargetSheets(
                                         onOpenPickerChange(null);
                                     }}
                                     className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-left typography-ui-label transition-colors hover:bg-[var(--interactive-hover)] ${
-                                        isSelected ? 'bg-[var(--interactive-hover)] font-medium text-foreground' : 'text-foreground/80'
+                                        isSelected ? 'bg-[var(--interactive-hover)] text-foreground' : 'text-foreground/80'
                                     }`}
                                 >
                                     <span className="truncate">{branch.label}</span>
