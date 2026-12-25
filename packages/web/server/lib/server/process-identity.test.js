@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 
-import { createDarwinStartReader, isRecordedProcess, parseProcessStat, parsePsLine, readProcessStart } from './process-identity.js';
+import {
+  createDarwinStartReader,
+  createOwnStartReader,
+  createWin32StartReader,
+  isRecordedProcess,
+  parseProcessStat,
+  parsePsLine,
+  parseWin32Start,
+  readProcessStart,
+} from './process-identity.js';
 
 describe('process identity', () => {
   it('reads state and start ticks past a command name holding spaces and parentheses', () => {
@@ -45,6 +54,83 @@ describe('process identity', () => {
     });
   });
 
+  it('parses Windows UTC FILETIME start ticks and exited markers', () => {
+    const startedAtMs = Date.UTC(2026, 11, 22, 17, 13, 9, 194);
+    const ticks = String((BigInt(startedAtMs) * 10_000n) + 116_444_736_000_000_000n);
+    expect(parseWin32Start(`${ticks}\r\n`)).toEqual({ id: `win32-${ticks}`, startedAtMs });
+    expect(parseWin32Start('gone\r\n')).toEqual({ gone: true });
+    expect(parseWin32Start('')).toBeNull();
+    expect(parseWin32Start('1000')).toBeNull();
+    expect(parseWin32Start('not-a-timestamp')).toBeNull();
+  });
+
+  describe('on Windows, through hidden PowerShell', () => {
+    it('reads a FILETIME start with windowsHide enabled, and exited as gone', async () => {
+      const startedAtMs = Date.UTC(2026, 11, 22, 18, 42, 48, 0);
+      const ticks = String((BigInt(startedAtMs) * 10_000n) + 116_444_736_000_000_000n);
+      let output = `${ticks}\r\n`;
+      let seenOptions = null;
+      const read = createWin32StartReader((_file, _args, options, callback) => {
+        seenOptions = options;
+        callback(null, output);
+      }, { executable: 'powershell.exe' });
+      await expect(read(3048)).resolves.toEqual({ id: `win32-${ticks}`, startedAtMs });
+      expect(seenOptions?.windowsHide).toBe(true);
+      output = 'gone\r\n';
+      await expect(read(3048)).resolves.toEqual({ gone: true });
+    });
+
+    it('reads nothing, and stops trying, when PowerShell cannot be spawned', async () => {
+      let calls = 0;
+      const read = createWin32StartReader(() => {
+        calls += 1;
+        throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT', syscall: 'spawn' });
+      }, { executable: 'powershell.exe' });
+      await expect(read(3048)).resolves.toBeNull();
+      await expect(read(3049)).resolves.toBeNull();
+      expect(calls).toBe(1);
+    });
+
+    it('reads nothing for empty output, non-zero exit, absent pid, or invalid pids', async () => {
+      const readEmpty = createWin32StartReader((_f, _a, _o, cb) => cb(null, ''));
+      await expect(readEmpty(3048)).resolves.toBeNull();
+      await expect(readEmpty(0)).resolves.toBeNull();
+      let spawned = 0;
+      const readAbsent = createWin32StartReader((_f, _a, _o, cb) => {
+        spawned += 1;
+        cb(null, '');
+      }, { isPidPresent: () => false });
+      await expect(readAbsent(3048)).resolves.toBeNull();
+      expect(spawned).toBe(0);
+      const readErr = createWin32StartReader((_f, _a, _o, cb) => cb(Object.assign(new Error('timeout'), { killed: true }), ''));
+      await expect(readErr(3048)).resolves.toBeNull();
+    });
+  });
+
+  describe('this process\'s own start', () => {
+    it('is read once, also by callers asking at the same time', async () => {
+      let calls = 0;
+      const readOwn = createOwnStartReader(async () => {
+        calls += 1;
+        return { id: 'win32-1', startedAtMs: 1 };
+      }, { retry: false });
+      await expect(Promise.all([readOwn(), readOwn()])).resolves.toEqual(Array(2).fill({ id: 'win32-1', startedAtMs: 1 }));
+      await readOwn();
+      expect(calls).toBe(1);
+    });
+
+    it.each([[true, 2], [false, 1]])('after a failed read, with retry %s, is asked for %i times', async (retry, expected) => {
+      let calls = 0;
+      const readOwn = createOwnStartReader(async () => {
+        calls += 1;
+        return null;
+      }, { retry });
+      await readOwn();
+      await readOwn();
+      expect(calls).toBe(expected);
+    });
+  });
+
   describe('isRecordedProcess', () => {
     const recordedAt = '2026-12-08T00:29:29.148Z';
     const recorded = Date.parse(recordedAt);
@@ -58,6 +144,35 @@ describe('process identity', () => {
       expect(await isRecordedProcess({ pid: 36, startId: '100@boot-a' }, { readStart: now('100') })).toBe(true);
       expect(await isRecordedProcess({ pid: 36, startId: 'darwin-1765326344' }, { readStart: now('darwin-1765326344') })).toBe(true);
       expect(await isRecordedProcess({ pid: 36, startId: 'darwin-1765326344' }, { readStart: now('darwin-1765326345') })).toBe(false);
+      expect(await isRecordedProcess({ pid: 36, startId: 'win32-134424502300433648' }, { readStart: now('win32-134424502300433648') })).toBe(true);
+      expect(await isRecordedProcess({ pid: 36, startId: 'win32-134424502300433648' }, { readStart: now('win32-134424502300433649') })).toBe(false);
+    });
+
+    it('reuses that a record holds for trustMs, and never that it is stale', async () => {
+      let calls = 0;
+      let id = 'win32-1';
+      let time = 1_000;
+      const check = (startId) => isRecordedProcess({ pid: 9_036, startId }, {
+        readStart: async () => {
+          calls += 1;
+          return { id, startedAtMs: null };
+        },
+        trustMs: 5_000,
+        now: () => time,
+      });
+      expect(await check('win32-1')).toBe(true);
+      expect(await check('win32-1')).toBe(true);
+      expect(calls).toBe(1);
+
+      // Another record naming the same pid is looked up on its own.
+      expect(await check('win32-2')).toBe(false);
+      expect(calls).toBe(2);
+
+      // The pid passes to the process that second record names.
+      id = 'win32-2';
+      expect(await check('win32-2')).toBe(true);
+      time += 5_000;
+      expect(await check('win32-1')).toBe(false);
     });
 
     it('trusts the pid when nothing can be read, and not a zombie', async () => {
@@ -80,16 +195,21 @@ describe('process identity', () => {
     });
   });
 
-  describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('on this machine', () => {
+  describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin' && process.platform !== 'win32')('on this machine', () => {
     it('names this process the same way every time, and a later process differently', async () => {
       const own = await readProcessStart(process.pid);
-      expect(own?.id).toMatch(process.platform === 'linux' ? /^\d+(@[0-9a-f-]+)?$/ : /^darwin-\d+$/);
+      const idPattern = process.platform === 'linux'
+        ? /^\d+(@[0-9a-f-]+)?$/
+        : process.platform === 'darwin'
+          ? /^darwin-\d+$/
+          : /^win32-\d+$/;
+      expect(own?.id).toMatch(idPattern);
       expect(await readProcessStart(process.pid)).toEqual(own);
       expect(own.startedAtMs).toBeLessThanOrEqual(Date.now() + 5_000);
 
       // macOS counts whole seconds.
       await new Promise((resolve) => setTimeout(resolve, process.platform === 'darwin' ? 1_100 : 30));
-      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore', windowsHide: true });
       try {
         const later = await readProcessStart(child.pid);
         expect(later?.id).not.toBe(own.id);

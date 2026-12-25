@@ -198,8 +198,13 @@ const shouldStealOperationLock = async (lockFile, processLike, readStart) => {
     } catch (error) {
       return error?.code === 'ENOENT' ? false : true;
     }
+    return true;
   }
-  return true;
+  // Checking the owner can be slow (Windows asks PowerShell), long enough for
+  // another server to steal the claim and take the lock. Only the claim that
+  // was checked may be removed.
+  const current = await readLockClaim(lockFile);
+  return current.claim?.pid === result.claim.pid && current.claim.nonce === result.claim.nonce;
 };
 
 const resolvePiSessionDaemonPaths = ({

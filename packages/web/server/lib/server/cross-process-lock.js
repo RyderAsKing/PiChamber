@@ -182,7 +182,11 @@ const contend = async (lockFile, operation, { deadline, retryDelayMs, processLik
           await wait(retryDelayMs);
           continue;
         }
-        await rm(lockFile, { force: true });
+        // Checking the owner can be slow (Windows asks PowerShell), long
+        // enough for another process to steal the claim and take the lock.
+        // Only the claim that was checked may be removed.
+        const current = await readClaim(lockFile);
+        if (current.claim?.nonce === observed.claim.nonce) await rm(lockFile, { force: true });
       } else if (observed.malformed) {
         if (await isFreshLock(lockFile)) {
           if (Date.now() >= deadline) throw new CrossProcessLockError('LOCK_TIMEOUT');

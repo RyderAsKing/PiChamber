@@ -144,5 +144,28 @@ describe('cross-process lock', () => {
       const attempt = await setup({ pid: processLike.pid, startTime: '100@boot-a', claimedAt: new Date().toISOString() });
       await expect(attempt(() => ({ id: '100@boot-a', startedAtMs: null }))).resolves.toBe('acquired');
     });
+
+    it('leaves a lock another process took over while the stale owner was being checked', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'pichamber-lock-'));
+      const lockFile = join(root, 'taken-over.lock');
+      const claimedAt = new Date().toISOString();
+      const successor = JSON.stringify({ pid: otherPid + 1, startTime: '300@boot-b', nonce: 'successor', claimedAt });
+      await writeFile(lockFile, JSON.stringify({ pid: otherPid, startTime: '100@boot-a', nonce: 'stale-owner', claimedAt }));
+
+      let ran = false;
+      await expect(withCrossProcessLock(lockFile, async () => { ran = true; }, {
+        processLike,
+        readStart: async (pid) => {
+          if (pid === otherPid + 1) return { id: '300@boot-b', startedAtMs: null };
+          if (pid === otherPid) await writeFile(lockFile, successor);
+          return { id: '200@boot-b', startedAtMs: null };
+        },
+        timeoutMs: 100,
+        retryDelayMs: 5,
+      })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+
+      expect(ran).toBe(false);
+      await expect(readFile(lockFile, 'utf8')).resolves.toBe(successor);
+    });
   });
 });

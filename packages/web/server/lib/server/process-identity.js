@@ -1,5 +1,6 @@
 import * as childProcess from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 // Linux reports process start times in USER_HZ ticks, 100 a second on every
 // architecture Node runs on.
@@ -8,6 +9,15 @@ const USER_HZ = 100;
 // room for wall-clock adjustments between the two readings.
 const RECORD_SLACK_MS = 5_000;
 const PS_TIMEOUT_MS = 2_000;
+// Windows PowerShell cold start can exceed 2 s on loaded hosts.
+const WIN32_PS_TIMEOUT_MS = 5_000;
+// Windows FILETIME ticks (100 ns intervals) between 1601-01-01 and 1970-01-01 UTC.
+const WIN32_EPOCH_OFFSET_TICKS = 116_444_736_000_000_000n;
+const WIN32_TICKS_PER_MS = 10_000n;
+// How long "still the recorded process" is reused on Windows, where every
+// lookup starts PowerShell and a caller waiting on a lock asks many times a
+// second.
+const WIN32_TRUST_MS = 5_000;
 // This process's wall-clock start, taken once when the module loads: later
 // readings of the wall clock could have been stepped since.
 const OWN_START_WALL_MS = Date.now() - process.uptime() * 1_000;
@@ -123,32 +133,133 @@ export const createDarwinStartReader = (execFileImpl = (...args) => childProcess
 
 const readDarwinStart = createDarwinStartReader();
 
-// This process's own start never changes, and every lock and lease records
-// it, so it is read once.
-let ownStart = null;
+/**
+ * Parses the stdout of the Windows process start probe: either `gone` (when
+ * the process has exited) or a 64-bit UTC FILETIME integer (100 ns ticks since
+ * 1601-01-01 UTC). Returns `{ gone: true }`, `{ id, startedAtMs }`, or null.
+ */
+export const parseWin32Start = (output) => {
+  const trimmed = String(output ?? '').trim();
+  if (!trimmed) return null;
+  if (trimmed === 'gone') return { gone: true };
+  if (!/^\d+$/.test(trimmed)) return null;
+  let ticks;
+  try {
+    ticks = BigInt(trimmed);
+  } catch {
+    return null;
+  }
+  if (ticks < WIN32_EPOCH_OFFSET_TICKS) return null;
+  const startedAtMs = Number((ticks - WIN32_EPOCH_OFFSET_TICKS) / WIN32_TICKS_PER_MS);
+  if (!Number.isSafeInteger(startedAtMs) || startedAtMs < 0) return null;
+  return { id: `win32-${trimmed}`, startedAtMs };
+};
+
+const resolveWindowsPowerShell = (env = process.env) => {
+  const systemRoot = typeof env?.SystemRoot === 'string' && env.SystemRoot.trim().length > 0
+    ? env.SystemRoot.trim()
+    : (typeof env?.windir === 'string' && env.windir.trim().length > 0 ? env.windir.trim() : '');
+  return systemRoot
+    ? path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'powershell.exe';
+};
+
+/**
+ * Reads a process's UTC FILETIME creation timestamp on Windows through a
+ * hidden PowerShell invocation (`windowsHide: true`, no console flash). If
+ * spawning PowerShell is refused or unavailable, the start is unknown and
+ * PowerShell is not tried again in this process.
+ */
+export const createWin32StartReader = (
+  execFileImpl = (...args) => childProcess.execFile(...args),
+  { executable = resolveWindowsPowerShell(), isPidPresent } = {},
+) => {
+  let refused = false;
+  return (pid) => new Promise((resolveStart) => {
+    if (refused || !Number.isInteger(pid) || pid <= 0) {
+      resolveStart(null);
+      return;
+    }
+    if (typeof isPidPresent === 'function' && !isPidPresent(pid)) {
+      resolveStart(null);
+      return;
+    }
+    const done = (error, stdout) => {
+      if (error?.code === 'ENOENT' || error?.code === 'EPERM' || error?.code === 'EACCES') {
+        refused = true;
+      }
+      resolveStart(error ? null : parseWin32Start(stdout));
+    };
+    const script = `try { $p = [System.Diagnostics.Process]::GetProcessById(${pid}); if ($p.HasExited) { 'gone' } else { $p.StartTime.ToUniversalTime().ToFileTimeUtc() } } catch { '' }`;
+    try {
+      execFileImpl(
+        executable,
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+        { timeout: WIN32_PS_TIMEOUT_MS, windowsHide: true },
+        done,
+      );
+    } catch (error) {
+      done(error);
+    }
+  });
+};
+
+const isOsPidPresent = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+};
+
+const readWin32Start = createWin32StartReader(undefined, { isPidPresent: isOsPidPresent });
+
+const readPlatformStart = async (pid) => {
+  if (process.platform === 'linux') return readLinuxStart(pid);
+  if (process.platform === 'darwin') return readDarwinStart(pid);
+  if (process.platform === 'win32') return readWin32Start(pid);
+  return null;
+};
+
+/**
+ * Reads this process's own start once: it never changes, and every lock and
+ * lease records it. Callers asking at the same time share one lookup. A
+ * failed lookup is tried again next time, unless `retry` is off (Windows,
+ * where each try may cost a PowerShell timeout; records then go without a
+ * start id and are judged by when they were made).
+ */
+export const createOwnStartReader = (readStart, { retry = process.platform !== 'win32' } = {}) => {
+  let pending = null;
+  return async () => {
+    pending ??= readStart(process.pid);
+    const start = await pending;
+    if (!start?.id && retry) pending = null;
+    return start;
+  };
+};
+
+const readOwnStart = createOwnStartReader(readPlatformStart);
 
 /**
  * Which process holds a pid now, as far as this platform can tell:
  *
- * - null: unknown (Windows, `/proc` hidden, the pid gone between reads);
- * - `{ gone: true }`: a zombie, finished but not yet reaped;
+ * - null: unknown (`/proc` hidden, access denied on another user's/elevated
+ *   Windows process, or the pid gone between reads);
+ * - `{ gone: true }`: a zombie or exited Windows process handle, finished but
+ *   not yet reaped;
  * - `{ id, startedAtMs }`: `id` names the process, `startedAtMs` is its
  *   wall-clock start, or null. On Linux the id is the start tick and the
  *   host's boot id (`<ticks>@<boot id>`); on macOS it is the start second
- *   from `ps`, so a pid reused within the same second is not told apart.
+ *   from `ps`, so a pid reused within the same second is not told apart; on
+ *   Windows it is the 100 ns UTC FILETIME (`win32-<ticks>`).
  *
- * A pid can be handed to a later process, and in a container that is the
- * rule rather than the exception: a new pid namespace numbers from 1 on every
- * start. A pid plus this id names one process.
+ * A pid can be handed to a later process, and in a container (or on Windows
+ * across restarts) that is common. A pid plus this id names one process.
  */
 export const readProcessStart = async (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  if (pid === process.pid && ownStart) return ownStart;
-  let start = null;
-  if (process.platform === 'linux') start = await readLinuxStart(pid);
-  else if (process.platform === 'darwin') start = await readDarwinStart(pid);
-  if (pid === process.pid && start?.id) ownStart = start;
-  return start;
+  return pid === process.pid ? readOwnStart() : readPlatformStart(pid);
 };
 
 const splitStartId = (id) => {
@@ -166,6 +277,19 @@ const isSameStart = (recorded, current) => {
   return a.start === b.start && (a.boot === null || b.boot === null || a.boot === b.boot);
 };
 
+const judgeRecord = async ({ pid, startId, recordedAt }, readStart) => {
+  const current = await readStart(pid);
+  if (current === null) return true;
+  if (current.gone) return false;
+  if (typeof startId === 'string' && startId.length > 0) return isSameStart(startId, current.id);
+  const recorded = typeof recordedAt === 'number' ? recordedAt : Date.parse(recordedAt);
+  if (!Number.isFinite(recorded) || !Number.isFinite(current.startedAtMs)) return true;
+  return current.startedAtMs <= recorded + RECORD_SLACK_MS;
+};
+
+// Records found to hold, by record, until when.
+const trustedRecords = new Map();
+
 /**
  * Whether a pid that answers still belongs to the process a lock, lease, or
  * state record names. Records naming this very process may need more: a
@@ -176,15 +300,27 @@ const isSameStart = (recorded, current) => {
  * stale once the pid's process started after `recordedAt`; with no
  * `recordedAt` it is judged by pid. A zombie holds nothing; a pid whose
  * process cannot be read is trusted.
+ *
+ * On Windows a record that holds is trusted for `trustMs` without another
+ * lookup. Callers check that the pid answers first, so an owner that exits is
+ * still seen at once; a pid reused in that time is noticed late, which only
+ * delays taking over the record. A record found stale is never remembered:
+ * its pid could since belong to a new, live owner.
  */
-export const isRecordedProcess = async ({ pid, startId, recordedAt }, { readStart = readProcessStart } = {}) => {
-  const current = await readStart(pid);
-  if (current === null) return true;
-  if (current.gone) return false;
-  if (typeof startId === 'string' && startId.length > 0) return isSameStart(startId, current.id);
-  const recorded = typeof recordedAt === 'number' ? recordedAt : Date.parse(recordedAt);
-  if (!Number.isFinite(recorded) || !Number.isFinite(current.startedAtMs)) return true;
-  return current.startedAtMs <= recorded + RECORD_SLACK_MS;
+export const isRecordedProcess = async (record, {
+  readStart = readProcessStart,
+  trustMs = process.platform === 'win32' && readStart === readProcessStart ? WIN32_TRUST_MS : 0,
+  now = Date.now,
+} = {}) => {
+  if (trustMs <= 0) return judgeRecord(record, readStart);
+  const key = JSON.stringify([record.pid, record.startId, record.recordedAt]);
+  for (const [known, until] of trustedRecords) {
+    if (until <= now()) trustedRecords.delete(known);
+  }
+  if (trustedRecords.has(key)) return true;
+  const holds = await judgeRecord(record, readStart);
+  if (holds) trustedRecords.set(key, now() + trustMs);
+  return holds;
 };
 
 /**
