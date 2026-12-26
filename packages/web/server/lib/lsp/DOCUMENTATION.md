@@ -87,14 +87,22 @@ rejects `invalid-directory`/missing server (400), unknown or disabled server
 
 - `spawn(command, args, { cwd: <realpath>, detached: !win32, windowsHide,
   stdio: ['pipe','pipe','pipe'], env })`; never a shell and never string
-  interpolation.
+  interpolation. On Windows the launch target is resolved through the existing
+  executable-search helpers and `windows-command.js`; `.cmd`/`.bat` shims run
+  through `cmd.exe /d /s /c` with quoted tokens and `windowsVerbatimArguments`,
+  while tokens unsafe for `cmd.exe` expansion are refused without spawning.
 - `env` is the inherited environment with the augmented `PATH` and the
   server's configured env, minus `ELECTRON_RUN_AS_NODE`, `NODE_CHANNEL_FD`,
-  `BASH_ENV`, and `ENV`.
+  `BASH_ENV`, and `ENV`. On Windows PATH/PATHEXT lookup and configured-key
+  replacement are case-insensitive, `PATH`/`Path`/`path` are normalized to the
+  same value, and the dropped keys are matched case-insensitively.
 - The directory must exist, be a directory, and is realpath'd before it is
   compared with the trusted list (case-insensitive on Windows).
-- Socket close terminates the process group: `SIGTERM`, then `SIGKILL` after
-  two seconds on POSIX; `child.kill()` on Windows.
+- Socket close terminates the process tree: on POSIX the process group gets
+  `SIGTERM`, then `SIGKILL` after two seconds; on Windows `taskkill /pid <pid>
+  /t` runs, then the forced `/f` tree kill after the same grace period. Force
+  paths (shutdown and protocol errors) skip the grace period; missing taskkill
+  launches and errors are contained and fall back safely.
 - Spawn failure closes `4500 server-start-failed`; an unexpected child exit
   closes `4501 server-exited`. The last 8 KiB of stderr is logged once on an
   abnormal exit.

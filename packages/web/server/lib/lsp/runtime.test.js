@@ -13,6 +13,8 @@ import { createLspRuntime } from './runtime.js';
 const roots = [];
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -116,6 +118,7 @@ const createFakeChild = () => {
     child.killSignals.push(signal ?? 'SIGTERM');
     return true;
   };
+  child.unref = () => {};
   return child;
 };
 
@@ -138,6 +141,75 @@ const createFakeWebSocket = () => {
   };
   socket.ping = () => {};
   return socket;
+};
+
+const WINDOWS_APPS = 'C:\\Users\\Ada\\AppData\\Local\\Microsoft\\WindowsApps';
+const WINDOWS_NORMALIZED_PATH = `C:\\Tools;C:\\More;${WINDOWS_APPS}`;
+const PRIVATE_ENV_KEYS = new Set(['ELECTRON_RUN_AS_NODE', 'NODE_CHANNEL_FD', 'BASH_ENV', 'ENV']);
+const windowsAugmentedPath = () => ' C:\\Tools ; C:\\More ;; c:\\tools ';
+
+const stubWindowsSearchEnv = () => {
+  vi.stubEnv('Path', 'C:\\Stale\\bin');
+  vi.stubEnv('PATH', 'C:\\Legacy\\bin');
+  vi.stubEnv('LOCALAPPDATA', 'C:\\Users\\Ada\\AppData\\Local');
+};
+
+const isTaskkillCommand = (command) => /(?:^|[\\/])taskkill(?:\.exe)?$/i.test(String(command ?? ''));
+
+const createSpawnRecorder = () => {
+  const child = createFakeChild();
+  const calls = [];
+  const taskkillChildren = [];
+  const spawn = (command, args, options) => {
+    calls.push({ command, args, options });
+    if (!isTaskkillCommand(command)) return child;
+    const taskkillChild = createFakeChild();
+    taskkillChild.pid = 9000 + taskkillChildren.length;
+    taskkillChildren.push(taskkillChild);
+    return taskkillChild;
+  };
+  return {
+    child,
+    spawn,
+    calls,
+    taskkillChildren,
+    languageCalls: () => calls.filter(({ command }) => !isTaskkillCommand(command)),
+    taskkillCalls: () => calls.filter(({ command }) => isTaskkillCommand(command)),
+  };
+};
+
+const expectTaskkill = (call, pid, { force = false } = {}) => {
+  expect(call).toBeDefined();
+  expect(isTaskkillCommand(call.command)).toBe(true);
+  expect(call.args).toEqual(force
+    ? ['/pid', String(pid), '/t', '/f']
+    : ['/pid', String(pid), '/t']);
+  expect(call.options).toMatchObject({ stdio: 'ignore', windowsHide: true });
+};
+
+const connectSocket = async ({
+  root,
+  config,
+  resolveExecutable = () => 'C:\\Tools\\fake-lsp.exe',
+  spawn,
+  buildAugmentedPath = () => 'C:\\Augmented\\bin',
+  ...overrides
+}) => {
+  const directory = await realpath(root);
+  const socket = createFakeWebSocket();
+  vi.spyOn(WebSocketServer.prototype, 'handleUpgrade')
+    .mockImplementation((_req, _socket, _head, callback) => callback(socket));
+  const { runtime, server } = await createRuntime({
+    root,
+    config: typeof config === 'function' ? config(directory) : config ?? configFor(directory),
+    platform: 'win32',
+    resolveExecutable,
+    spawn,
+    buildAugmentedPath,
+    ...overrides,
+  });
+  await emitUpgrade(server, wsUrl(directory));
+  return { runtime, server, directory, socket };
 };
 
 describe('LSP runtime upgrade', () => {
@@ -331,5 +403,308 @@ describe('LSP runtime upgrade', () => {
     expect(server.listenerCount('upgrade')).toBe(0);
     const terminated = kills.some(([pid]) => pid === -child.pid) || child.killSignals.length > 0;
     expect(terminated).toBe(true);
+  });
+});
+
+describe('LSP runtime on Windows', () => {
+  test.each([
+    {
+      name: 'a .cmd shim through cmd.exe with quoted arguments',
+      resolved: 'C:\\Tools\\fake-lsp.cmd',
+      args: ['--stdio', '--root', 'C:\\My Tools\\project'],
+      comspec: undefined,
+      expectedCommand: 'cmd.exe',
+      expectedArgs: ['/d', '/s', '/c', '""C:\\Tools\\fake-lsp.cmd" "--stdio" "--root" "C:\\My Tools\\project""'],
+      verbatim: true,
+    },
+    {
+      name: 'a .bat shim through the configured ComSpec',
+      resolved: 'C:\\Custom\\fake-lsp.bat',
+      args: ['--stdio'],
+      comspec: 'C:\\Windows\\System32\\cmd.exe',
+      expectedCommand: 'C:\\Windows\\System32\\cmd.exe',
+      expectedArgs: ['/d', '/s', '/c', '""C:\\Custom\\fake-lsp.bat" "--stdio""'],
+      verbatim: true,
+    },
+    {
+      name: 'an .exe directly without a shell wrapper',
+      resolved: 'C:\\Program Files\\Tools\\fake-lsp.exe',
+      args: ['--stdio', 'C:\\My Tools\\project'],
+      comspec: undefined,
+      expectedCommand: 'C:\\Program Files\\Tools\\fake-lsp.exe',
+      expectedArgs: ['--stdio', 'C:\\My Tools\\project'],
+      verbatim: undefined,
+    },
+  ])('spawns $name', async ({ resolved, args, comspec, expectedCommand, expectedArgs, verbatim }) => {
+    const root = await createRoot();
+    vi.stubEnv('ComSpec', comspec);
+    const processes = createSpawnRecorder();
+    const { runtime } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp', args })]),
+      resolveExecutable: () => resolved,
+      spawn: processes.spawn,
+    });
+
+    try {
+      expect(processes.languageCalls()).toHaveLength(1);
+      const [{ command, args: spawnedArgs, options }] = processes.languageCalls();
+      expect(command).toBe(expectedCommand);
+      expect(spawnedArgs).toEqual(expectedArgs);
+      expect(options.windowsVerbatimArguments).toBe(verbatim);
+      expect(options).toMatchObject({
+        detached: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      expect(options.shell).toBeUndefined();
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test.each([
+    ['a command token with cmd expansion', { resolved: 'C:\\Tools\\fake%PATH%.cmd', args: ['--stdio'] }],
+    ['an argument with cmd expansion', { resolved: 'C:\\Tools\\fake-lsp.cmd', args: ['--stdio', '%PATH%'] }],
+    ['an argument with delayed expansion', { resolved: 'C:\\Tools\\fake-lsp.cmd', args: ['--stdio', '!PATH!'] }],
+    ['an argument with a quote', { resolved: 'C:\\Tools\\fake-lsp.cmd', args: ['--stdio', '"'] }],
+  ])('refuses %s without spawning the shim', async (_name, { resolved, args }) => {
+    const root = await createRoot();
+    const processes = createSpawnRecorder();
+    const { runtime, socket } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp', args })]),
+      resolveExecutable: () => resolved,
+      spawn: processes.spawn,
+    });
+
+    try {
+      expect(processes.languageCalls()).toHaveLength(0);
+      expect(processes.taskkillCalls()).toHaveLength(0);
+      expect(socket.closedWith).toEqual({ code: 4500, reason: 'server-start-failed' });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('passes win32 and the normalized search environment to the executable resolver', async () => {
+    const root = await createRoot();
+    stubWindowsSearchEnv();
+    const resolverCalls = [];
+    const processes = createSpawnRecorder();
+    const { runtime } = await connectSocket({
+      root,
+      buildAugmentedPath: windowsAugmentedPath,
+      resolveExecutable: (command, options) => {
+        resolverCalls.push({ command, options });
+        return 'C:\\Tools\\fake-lsp.exe';
+      },
+      spawn: processes.spawn,
+    });
+
+    try {
+      expect(resolverCalls.length).toBeGreaterThan(0);
+      for (const call of resolverCalls) {
+        expect(call.command).toBe('typescript-language-server');
+        expect(call.options?.platform).toBe('win32');
+        expect(call.options?.env).toMatchObject({
+          PATH: WINDOWS_NORMALIZED_PATH,
+          Path: WINDOWS_NORMALIZED_PATH,
+          path: WINDOWS_NORMALIZED_PATH,
+        });
+      }
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('normalizes child PATH aliases and applies configured environment case-insensitively', async () => {
+    const root = await createRoot();
+    stubWindowsSearchEnv();
+    vi.stubEnv('lsp_mode', 'inherited');
+    vi.stubEnv('KEEP_ME', 'inherited-value');
+    vi.stubEnv('electron_run_as_node', '1');
+    vi.stubEnv('node_channel_fd', '2');
+    vi.stubEnv('bash_env', 'hook.sh');
+    vi.stubEnv('env', 'hook-env');
+    const processes = createSpawnRecorder();
+    const { runtime } = await connectSocket({
+      root,
+      buildAugmentedPath: windowsAugmentedPath,
+      config: (directory) => configFor(directory, [serverEntry({
+        command: 'fake-lsp',
+        env: {
+          LSP_MODE: 'configured',
+          CUSTOM_FLAG: 'yes',
+          Electron_Run_As_Node: 'configured',
+          Node_Channel_FD: '3',
+          Bash_Env: 'configured.sh',
+          ENV: 'configured-env',
+        },
+      })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: processes.spawn,
+    });
+
+    try {
+      expect(processes.languageCalls()).toHaveLength(1);
+      const { env } = processes.languageCalls()[0].options;
+      expect(env.PATH).toBe(WINDOWS_NORMALIZED_PATH);
+      expect(env.Path).toBe(WINDOWS_NORMALIZED_PATH);
+      expect(env.path).toBe(WINDOWS_NORMALIZED_PATH);
+      expect(env.LSP_MODE).toBe('configured');
+      expect(env.lsp_mode).toBeUndefined();
+      expect(env.CUSTOM_FLAG).toBe('yes');
+      expect(env.KEEP_ME).toBe('inherited-value');
+      expect(Object.keys(env).filter((key) => PRIVATE_ENV_KEYS.has(key.toUpperCase()))).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('kills the Windows process tree on socket close and escalates after two seconds', async () => {
+    const root = await createRoot();
+    const processes = createSpawnRecorder();
+    const { runtime, socket } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp' })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: processes.spawn,
+    });
+
+    try {
+      vi.useFakeTimers();
+      socket.emit('close');
+
+      expect(processes.taskkillCalls()).toHaveLength(1);
+      expectTaskkill(processes.taskkillCalls()[0], processes.child.pid);
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(processes.taskkillCalls()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const forced = processes.taskkillCalls().filter(({ args }) => args.includes('/f'));
+      expect(forced).toHaveLength(1);
+      expectTaskkill(forced[0], processes.child.pid, { force: true });
+      expect(processes.taskkillCalls()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+      await runtime.shutdown();
+    }
+  });
+
+  test('does not force-kill a Windows child that exits during the grace period', async () => {
+    const root = await createRoot();
+    const processes = createSpawnRecorder();
+    const { runtime, socket } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp' })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: processes.spawn,
+    });
+
+    try {
+      vi.useFakeTimers();
+      socket.emit('close');
+      expectTaskkill(processes.taskkillCalls()[0], processes.child.pid);
+
+      processes.child.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(processes.taskkillCalls()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await runtime.shutdown();
+    }
+  });
+
+  test('forces the Windows tree kill immediately on shutdown', async () => {
+    const root = await createRoot();
+    const processes = createSpawnRecorder();
+    const { runtime } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp' })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: processes.spawn,
+    });
+
+    try {
+      await runtime.shutdown();
+      const forced = processes.taskkillCalls().filter(({ args }) => args.includes('/f'));
+      expect(forced).toHaveLength(1);
+      expectTaskkill(forced[0], processes.child.pid, { force: true });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('forces the Windows tree kill immediately on a protocol error', async () => {
+    const root = await createRoot();
+    const processes = createSpawnRecorder();
+    const { runtime, socket } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp' })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: processes.spawn,
+    });
+
+    try {
+      processes.child.stdout.write('Content-Length: nope\r\n\r\n');
+      await tick();
+
+      const forced = processes.taskkillCalls().filter(({ args }) => args.includes('/f'));
+      expect(forced).toHaveLength(1);
+      expectTaskkill(forced[0], processes.child.pid, { force: true });
+      expect(socket.closedWith).toEqual({ code: 1011, reason: 'protocol-error' });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('contains a taskkill spawn throw without crashing', async () => {
+    const root = await createRoot();
+    const child = createFakeChild();
+    const calls = [];
+    const { runtime, socket } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp' })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: (command, args, options) => {
+        calls.push({ command, args, options });
+        if (isTaskkillCommand(command)) throw new Error('taskkill unavailable');
+        return child;
+      },
+    });
+
+    try {
+      expect(() => socket.emit('close')).not.toThrow();
+      await tick();
+      expect(calls.filter(({ command }) => isTaskkillCommand(command))).toHaveLength(1);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('contains a taskkill error event without crashing', async () => {
+    const root = await createRoot();
+    const processes = createSpawnRecorder();
+    const { runtime, socket } = await connectSocket({
+      root,
+      config: (directory) => configFor(directory, [serverEntry({ command: 'fake-lsp' })]),
+      resolveExecutable: () => 'C:\\Tools\\fake-lsp.exe',
+      spawn: processes.spawn,
+    });
+
+    try {
+      socket.emit('close');
+      await tick();
+
+      const [taskkillChild] = processes.taskkillChildren;
+      expect(taskkillChild).toBeDefined();
+      expect(() => taskkillChild.emit('error', new Error('taskkill failed'))).not.toThrow();
+      await tick();
+    } finally {
+      await runtime.shutdown();
+    }
   });
 });

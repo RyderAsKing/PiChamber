@@ -15,7 +15,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
 
-import { findExecutableOnPath } from '../tunnels/executable-search.js';
+import {
+  createExecutableSearchEnv,
+  findExecutableOnPath,
+  isExecutableFile,
+  resolveExecutableLaunchTarget,
+} from '../tunnels/executable-search.js';
+import { toSpawnable } from '../server/windows-command.js';
 import { createLspConfigStore } from './config-store.js';
 import { LSP_MAX_MESSAGE_BYTES, LspMessageReader, encodeLspMessage } from './framing.js';
 import { LSP_SERVER_PRESETS } from './presets.js';
@@ -79,25 +85,76 @@ export function createLspRuntime({
     ? rejectWebSocketUpgrade
     : (socket) => { try { socket.destroy(); } catch { /* already gone */ } };
 
-  const resolveCommand = resolveExecutable ?? ((command) => {
+  const isWindows = platform === 'win32';
+
+  // Windows spells its variables in any case, so a copied environment can hold
+  // several PATH aliases. Collapsing them first leaves one PATH for the search
+  // helper to normalize.
+  const envWithoutPathAliases = (source) => {
+    const env = {};
+    for (const [key, value] of Object.entries(source)) {
+      if (isWindows && key.toUpperCase() === 'PATH') continue;
+      env[key] = value;
+    }
+    return env;
+  };
+
+  const buildSearchEnv = () => {
+    const augmentedPath = buildAugmentedPath();
+    if (!isWindows) return { ...process.env, PATH: augmentedPath };
+    const env = envWithoutPathAliases(process.env);
+    if (augmentedPath) env.PATH = augmentedPath;
+    return createExecutableSearchEnv({ env, platform });
+  };
+
+  const resolveCommand = (command) => {
     const trimmed = typeof command === 'string' ? command.trim() : '';
     if (!trimmed) return null;
-    if (trimmed.includes('/') || trimmed.includes('\\')) {
-      try {
-        fs.accessSync(trimmed, fs.constants.X_OK);
-        return trimmed;
-      } catch {
-        return null;
+    try {
+      if (typeof resolveExecutable === 'function') {
+        const resolved = resolveExecutable(trimmed, { platform, env: buildSearchEnv() });
+        return typeof resolved === 'string' && resolved.trim() ? resolved : null;
       }
+      if (trimmed.includes('/') || trimmed.includes('\\')) {
+        if (!isWindows) {
+          fs.accessSync(trimmed, fs.constants.X_OK);
+          return trimmed;
+        }
+        return isExecutableFile(trimmed, { platform }) ? trimmed : null;
+      }
+      const searchEnv = buildSearchEnv();
+      // Windows resolves through PATHEXT and app execution aliases, which may
+      // launch without stat permission, so an unfound name is still attempted.
+      if (isWindows) return resolveExecutableLaunchTarget(trimmed, { platform, env: searchEnv })?.command ?? null;
+      return findExecutableOnPath(trimmed, { env: searchEnv });
+    } catch {
+      return null;
     }
-    return findExecutableOnPath(trimmed, { env: { ...process.env, PATH: buildAugmentedPath() } });
-  });
+  };
 
   const buildChildEnv = (serverEnv) => {
-    const env = { ...process.env };
     const augmentedPath = buildAugmentedPath();
+    const configured = isRecord(serverEnv) ? serverEnv : {};
+    const env = envWithoutPathAliases(process.env);
+    if (isWindows) {
+      if (augmentedPath) env.PATH = augmentedPath;
+      // A configured key replaces any inherited spelling of the same name.
+      for (const [key, value] of Object.entries(configured)) {
+        const upper = key.toUpperCase();
+        for (const existing of Object.keys(env)) {
+          if (existing !== key && existing.toUpperCase() === upper) delete env[existing];
+        }
+        env[key] = value;
+      }
+      // Applied last: a configured env entry must not reintroduce the daemon
+      // handles or shell startup hooks this child must never inherit.
+      for (const key of Object.keys(env)) {
+        if (INHERITED_ENV_KEYS_TO_DROP.includes(key.toUpperCase())) delete env[key];
+      }
+      return createExecutableSearchEnv({ env, platform });
+    }
     if (augmentedPath) env.PATH = augmentedPath;
-    for (const [key, value] of Object.entries(serverEnv ?? {})) env[key] = value;
+    for (const [key, value] of Object.entries(configured)) env[key] = value;
     // Applied last: a configured env entry must not reintroduce the daemon
     // handles or shell startup hooks this child must never inherit.
     for (const key of INHERITED_ENV_KEYS_TO_DROP) delete env[key];
@@ -228,6 +285,26 @@ export function createLspRuntime({
   let wsServer = new WebSocketServer({ noServer: true, maxPayload: LSP_MAX_MESSAGE_BYTES });
   wsServer.on('error', () => { /* a failed socket must not take the server down */ });
 
+  const terminateWindowsTree = (child, force) => {
+    const pid = child?.pid;
+    // taskkill ends the whole tree: a language server routinely starts helper
+    // processes that would outlive a plain child.kill() on Windows.
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        const killer = spawn('taskkill', ['/pid', String(pid), '/t', ...(force ? ['/f'] : [])], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        killer?.on?.('error', () => { /* the tree may already be gone */ });
+        killer?.unref?.();
+        return;
+      } catch {
+        /* fall through to the direct kill below */
+      }
+    }
+    try { child?.kill(force ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ }
+  };
+
   const terminateChild = (state, force) => {
     if (!state || state.exited) return;
     // One pending termination per child: the grace timer owns the SIGKILL.
@@ -237,8 +314,14 @@ export function createLspRuntime({
       state.killTimer = null;
     }
     const child = state.child;
-    if (platform === 'win32') {
-      try { child.kill(); } catch { /* already gone */ }
+    if (isWindows) {
+      terminateWindowsTree(child, force);
+      if (force) return;
+      state.killTimer = setTimeout(() => {
+        state.killTimer = null;
+        terminateChild(state, true);
+      }, TERMINATION_GRACE_MS);
+      state.killTimer.unref?.();
       return;
     }
     const pid = child.pid;
@@ -276,13 +359,26 @@ export function createLspRuntime({
 
     let child;
     try {
-      child = spawn(entry.command, entry.args, {
+      const childEnv = buildChildEnv(entry.env);
+      const spawnOptions = {
         cwd: directory,
-        detached: platform !== 'win32',
+        detached: !isWindows,
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: buildChildEnv(entry.env),
-      });
+        env: childEnv,
+      };
+      let launch = { command: entry.command, args: entry.args ?? [] };
+      if (isWindows) {
+        const resolved = resolveCommand(entry.command);
+        const spawnable = resolved ? toSpawnable(resolved, launch.args, { platform, env: childEnv }) : null;
+        if (!spawnable) {
+          closeSocket(4500, 'server-start-failed');
+          return;
+        }
+        launch = spawnable;
+        Object.assign(spawnOptions, spawnable.options);
+      }
+      child = spawn(launch.command, launch.args, spawnOptions);
     } catch {
       closeSocket(4500, 'server-start-failed');
       return;
@@ -320,7 +416,7 @@ export function createLspRuntime({
       try {
         bodies = reader.push(chunk);
       } catch {
-        terminateChild(state, false);
+        terminateChild(state, isWindows);
         closeSocket(1011, 'protocol-error');
         return;
       }
@@ -340,14 +436,14 @@ export function createLspRuntime({
     socket.on('message', (raw, isBinary) => {
       if (socketClosed) return;
       if (isBinary) {
-        terminateChild(state, false);
+        terminateChild(state, isWindows);
         closeSocket(1003, 'text frames required');
         return;
       }
       let body;
       try { body = toBodyString(raw); } catch { return; }
       if (Buffer.byteLength(body, 'utf8') > LSP_MAX_MESSAGE_BYTES) {
-        terminateChild(state, false);
+        terminateChild(state, isWindows);
         closeSocket(1009, 'message too large');
         return;
       }
