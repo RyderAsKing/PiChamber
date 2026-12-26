@@ -37,7 +37,7 @@ const resolveProjectDirectory = async (req) => {
 };
 
 export const registerWorkspaceIntegrations = ({
-  app, server, express, uiAuthController, dataDir, liveRevocation, security,
+  app, server, express, uiAuthController, dataDir, liveRevocation, security, sandboxForDirectory,
 }) => {
   registerGitRoutes(app);
   registerGitHubRoutes(app);
@@ -86,6 +86,7 @@ export const registerWorkspaceIntegrations = ({
     isRequestOriginAllowed: security.isRequestOriginAllowed,
     isCrossSiteRequest: security.isCrossSiteRequest,
     rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    sandboxForDirectory,
     dataDir,
     buildAugmentedPath,
   });

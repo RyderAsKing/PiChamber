@@ -8,6 +8,9 @@ export type LspServerInfo = {
   extensions: Record<string, string>;
   enabled: boolean;
   installed: boolean;
+  /** Project sandbox policy forbids spawning this server here. */
+  blocked?: boolean;
+  blockedReason?: string;
   /** Passed to the language server in the LSP initialize request. */
   initializationOptions?: Record<string, unknown>;
 };
@@ -19,7 +22,7 @@ export type LspServersResponse = {
 };
 
 /** Settings-facing server entry (environment values are never returned). */
-export type LspConfigServer = Omit<LspServerInfo, 'installed'> & {
+export type LspConfigServer = Omit<LspServerInfo, 'installed' | 'blocked' | 'blockedReason'> & {
   envKeys: string[];
   initializationOptions?: Record<string, unknown>;
 };

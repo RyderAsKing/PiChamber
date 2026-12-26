@@ -81,7 +81,31 @@ cross-site check when it is disabled; `trackLiveConnection` before
 `handleUpgrade`; and shutdown removes the upgrade handler, terminates
 clients, and closes the server with a bounded wait. Before upgrading it
 rejects `invalid-directory`/missing server (400), unknown or disabled server
-(404), untrusted directory (403), and missing executable (404).
+(404), untrusted directory (403), sandbox-blocked project (403), and missing
+executable (404).
+
+## Project sandbox policy
+
+The host resolves each project's sandbox policy (the `nono` launcher chosen by
+`piSandboxManager`) and passes a `sandboxForDirectory` callback to the runtime.
+A non-null policy result means the project is sandboxed and language servers
+must not spawn there; LSP servers are **not** executed inside `nono` in this
+phase. Policy errors (thrown or rejected) fail closed and are treated as
+blocked. A runtime created without the callback stays unsandboxed.
+
+`GET /api/lsp/servers` checks the policy against the resolved realpath
+directory and returns an explicit `blocked: true|false` on every server entry;
+blocked entries also carry `blockedReason: 'sandbox'`. A policy failure still
+answers 200 with servers blocked rather than failing the request.
+
+On WebSocket upgrade the directory trust check runs first: an untrusted
+directory is rejected with 403 `trust-required` and the sandbox policy is not
+consulted. A trusted project whose policy says sandboxed is rejected with 403
+`sandbox-blocked` before executable resolution, `handleUpgrade`, or process
+spawn; no child is created or leaked. Allowed and unsandboxed projects keep
+their existing behavior. The UI surfaces one coalesced warning toast per
+directory and blocked server-name set, naming the blocked server(s) that
+cannot be started in the sandboxed project.
 
 ## Child process contract
 

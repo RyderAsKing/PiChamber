@@ -28,6 +28,9 @@ const fetchCalls: string[] = [];
 const trustCalls: string[] = [];
 const toastCalls: Array<{ kind: 'warning' | 'error'; message: string; options?: unknown }> = [];
 const connections = new Map<string, ConnectionRecord>();
+// Every `getLspConnection` call, in order, so blocked servers can be proven
+// never to reach connection acquisition at all.
+const connectionRequests: string[] = [];
 const acquires: AcquireRecord[] = [];
 const acquireAttempts: string[] = [];
 // Model a synchronous acquisition failure for one server id with the exact error.
@@ -57,6 +60,7 @@ mock.module('./connection', () => ({
     serverId: string,
     initializationOptions?: Record<string, unknown>,
   ) => {
+    connectionRequests.push(serverId);
     const key = `${directory}\0${serverId}`;
     let record = connections.get(key);
     if (!record) {
@@ -107,7 +111,14 @@ mock.module('@/components/ui/toast', () => ({
 const { resolveLspEditorExtension } = await import('./resolveLspEditorExtension');
 const { clearLspServerCatalogCache } = await import('./serverCatalog');
 
-const createServer = (overrides: Partial<LspServerInfo> = {}): LspServerInfo => ({
+// Sandbox flags are optional on the real `LspServerInfo`; stating them here keeps
+// this file type-checking while the resolver contract lands.
+type TestServerOverrides = Partial<LspServerInfo> & {
+  blocked?: boolean;
+  blockedReason?: string;
+};
+
+const createServer = (overrides: TestServerOverrides = {}): LspServerInfo => ({
   id: 'typescript',
   name: 'TypeScript',
   command: 'typescript-language-server',
@@ -148,12 +159,23 @@ const releaseCountFor = (directory: string, serverId: string): number =>
 const refCountFor = (directory: string, serverId: string): number =>
   recordFor(directory, serverId)?.refCount ?? 0;
 
+type ToastOptions = { id?: string; description?: string; action?: unknown };
+
+const toastOptions = (call: { options?: unknown }): ToastOptions =>
+  (call.options ?? {}) as ToastOptions;
+
+const warningToasts = () => toastCalls.filter((call) => call.kind === 'warning');
+
+const sandboxToasts = () =>
+  warningToasts().filter((call) => (toastOptions(call).id ?? '').startsWith('lsp-sandbox-'));
+
 beforeEach(() => {
   catalogs.clear();
   fetchCalls.length = 0;
   trustCalls.length = 0;
   toastCalls.length = 0;
   connections.clear();
+  connectionRequests.length = 0;
   acquires.length = 0;
   acquireAttempts.length = 0;
   failingAcquireServerIds.clear();
@@ -449,5 +471,266 @@ describe('resolveLspEditorExtension', () => {
 
     handle!.release();
     expect(connectionFor(directory, 'typescript').releaseCount).toBe(1);
+  });
+});
+
+describe('resolveLspEditorExtension sandbox guard', () => {
+  test('a trusted blocked server returns null, never reaches getLspConnection, and shows one sandbox warning naming it', async () => {
+    const directory = '/repo-sandbox-single';
+    useCatalog(directory, [
+      createServer({
+        id: 'typescript',
+        name: 'TypeScript',
+        blocked: true,
+        blockedReason: 'project sandbox denies server launch',
+      }),
+    ]);
+
+    const handle = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    expect(handle).toBeNull();
+    expect(connectionRequests).toEqual([]);
+    expect(acquireAttempts).toEqual([]);
+    expect(acquires).toHaveLength(0);
+    expect(releasedServerIds).toHaveLength(0);
+
+    const warnings = sandboxToasts();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toBe('Language server blocked by project sandbox');
+    expect(toastOptions(warnings[0]!).id).toBe(`lsp-sandbox-${directory}`);
+    expect(toastOptions(warnings[0]!).description).toBe(
+      'TypeScript cannot be started in this project because the project is sandboxed.',
+    );
+  });
+
+  test('multiple blocked matching servers produce one warning naming every blocked server in catalog order', async () => {
+    const directory = '/repo-sandbox-multi';
+    useCatalog(directory, [
+      createServer({
+        id: 'typescript',
+        name: 'TypeScript',
+        extensions: { ts: 'typescript' },
+        blocked: true,
+      }),
+      createServer({
+        id: 'python',
+        name: 'Python',
+        extensions: { ts: 'python' },
+        blocked: true,
+      }),
+    ]);
+
+    const handle = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    expect(handle).toBeNull();
+    expect(connectionRequests).toEqual([]);
+    expect(acquireAttempts).toEqual([]);
+
+    const warnings = sandboxToasts();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toBe('Language server blocked by project sandbox');
+    expect(toastOptions(warnings[0]!).id).toBe(`lsp-sandbox-${directory}`);
+    expect(toastOptions(warnings[0]!).description).toBe(
+      'TypeScript and Python cannot be started in this project because the project is sandboxed.',
+    );
+  });
+
+  test('blocked server names are unique and joined without an Oxford comma', async () => {
+    const directory = '/repo-sandbox-three';
+    useCatalog(directory, [
+      createServer({ id: 'a', name: 'A', extensions: { ts: 'a' }, blocked: true }),
+      createServer({ id: 'b', name: 'B', extensions: { ts: 'b' }, blocked: true }),
+      createServer({ id: 'a-again', name: 'A', extensions: { ts: 'a' }, blocked: true }),
+      createServer({ id: 'c', name: 'C', extensions: { ts: 'c' }, blocked: true }),
+    ]);
+
+    const handle = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    expect(handle).toBeNull();
+    expect(connectionRequests).toEqual([]);
+
+    const warnings = sandboxToasts();
+    expect(warnings).toHaveLength(1);
+    expect(toastOptions(warnings[0]!).description).toBe(
+      'A, B and C cannot be started in this project because the project is sandboxed.',
+    );
+  });
+
+  test('mixed blocked and allowed servers warn only about the blocked server, acquire only allowed ones and release cleanly', async () => {
+    const directory = '/repo-sandbox-mixed';
+    useCatalog(directory, [
+      createServer({
+        id: 'typescript',
+        name: 'TypeScript',
+        extensions: { ts: 'typescript' },
+        blocked: true,
+      }),
+      createServer({
+        id: 'uninstalled-blocked',
+        name: 'Rust',
+        extensions: { ts: 'rust' },
+        installed: false,
+        blocked: true,
+      }),
+      createServer({
+        id: 'eslint',
+        name: 'ESLint',
+        extensions: { ts: 'javascript' },
+      }),
+    ]);
+
+    const handle = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    expect(handle).not.toBeNull();
+    expect(connectionRequests).toEqual(['eslint']);
+    expect(acquireAttempts).toEqual(['eslint']);
+    expect(acquires.map((call) => call.serverId)).toEqual(['eslint']);
+    expect(recordFor(directory, 'typescript')).toBeUndefined();
+
+    const warnings = sandboxToasts();
+    expect(warnings).toHaveLength(1);
+    expect(toastOptions(warnings[0]!).id).toBe(`lsp-sandbox-${directory}`);
+    expect(toastOptions(warnings[0]!).description).toBe(
+      'TypeScript cannot be started in this project because the project is sandboxed.',
+    );
+
+    expect(Array.isArray(handle!.extension)).toBe(true);
+    expect(handle!.extension).toEqual([acquires[0]?.extension]);
+
+    handle!.release();
+    expect(releasedServerIds).toEqual(['eslint']);
+    expect(releaseCountFor(directory, 'eslint')).toBe(1);
+    expect(refCountFor(directory, 'eslint')).toBe(0);
+  });
+
+  test('repeated resolves for the same directory and blocked set emit one warning, while a different directory emits its own', async () => {
+    const directory = '/repo-sandbox-coalesce';
+    const otherDirectory = '/repo-sandbox-coalesce-other';
+    useCatalog(directory, [
+      createServer({ id: 'typescript', name: 'TypeScript', blocked: true }),
+    ]);
+    useCatalog(otherDirectory, [
+      createServer({ id: 'typescript', name: 'TypeScript', blocked: true }),
+    ]);
+
+    await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+    await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/other.ts` },
+      signal(),
+    );
+
+    expect(sandboxToasts()).toHaveLength(1);
+    expect(toastOptions(sandboxToasts()[0]!).id).toBe(`lsp-sandbox-${directory}`);
+
+    await resolveLspEditorExtension(
+      { directory: otherDirectory, filePath: `${otherDirectory}/src/app.ts` },
+      signal(),
+    );
+
+    const warnings = sandboxToasts();
+    expect(warnings).toHaveLength(2);
+    expect(warnings.map((call) => toastOptions(call).id)).toEqual([
+      `lsp-sandbox-${directory}`,
+      `lsp-sandbox-${otherDirectory}`,
+    ]);
+    expect(connectionRequests).toEqual([]);
+  });
+
+  test('a different blocked server name set in the same directory emits a new warning', async () => {
+    const directory = '/repo-sandbox-set-change';
+    useCatalog(directory, [
+      createServer({
+        id: 'typescript',
+        name: 'TypeScript',
+        extensions: { ts: 'typescript' },
+        blocked: true,
+      }),
+    ]);
+
+    await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    expect(sandboxToasts()).toHaveLength(1);
+    expect(toastOptions(sandboxToasts()[0]!).description).toBe(
+      'TypeScript cannot be started in this project because the project is sandboxed.',
+    );
+
+    useCatalog(directory, [
+      createServer({
+        id: 'typescript',
+        name: 'TypeScript',
+        extensions: { ts: 'typescript' },
+        blocked: true,
+      }),
+      createServer({
+        id: 'python',
+        name: 'Python',
+        extensions: { ts: 'python' },
+        blocked: true,
+      }),
+    ]);
+    clearLspServerCatalogCache();
+
+    await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    const warnings = sandboxToasts();
+    expect(warnings).toHaveLength(2);
+    expect(toastOptions(warnings[1]!).id).toBe(`lsp-sandbox-${directory}`);
+    expect(toastOptions(warnings[1]!).description).toBe(
+      'TypeScript and Python cannot be started in this project because the project is sandboxed.',
+    );
+
+    // Still coalesced once the blocked set is stable again.
+    await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+    expect(sandboxToasts()).toHaveLength(2);
+    expect(connectionRequests).toEqual([]);
+  });
+
+  test('trust is checked before the sandbox guard: an untrusted blocked server shows only the trust toast', async () => {
+    const directory = '/repo-blocked-untrusted';
+    useCatalog(
+      directory,
+      [createServer({ id: 'typescript', name: 'TypeScript', blocked: true })],
+      false,
+    );
+
+    const handle = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    );
+
+    expect(handle).toBeNull();
+    expect(connectionRequests).toEqual([]);
+    expect(acquireAttempts).toEqual([]);
+    expect(sandboxToasts()).toHaveLength(0);
+
+    const warnings = warningToasts();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toBe('Language server needs folder trust');
+    expect(toastOptions(warnings[0]!).id).toBe(`lsp-trust-${directory}`);
+    expect(toastOptions(warnings[0]!).description ?? '').not.toContain('sandbox');
   });
 });

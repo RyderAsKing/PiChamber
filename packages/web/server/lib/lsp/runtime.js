@@ -69,6 +69,7 @@ export function createLspRuntime({
   isRequestOriginAllowed,
   isCrossSiteRequest,
   rejectWebSocketUpgrade,
+  sandboxForDirectory,
   dataDir,
   buildAugmentedPath = () => process.env.PATH ?? '',
   resolveExecutable,
@@ -191,6 +192,17 @@ export function createLspRuntime({
     }
   };
 
+  // A non-null policy result means the project runs inside nono, so a language
+  // server cannot be launched here. A policy failure fails closed.
+  const isSandboxBlocked = async (directory) => {
+    if (typeof sandboxForDirectory !== 'function') return false;
+    try {
+      return (await sandboxForDirectory(directory)) != null;
+    } catch {
+      return true;
+    }
+  };
+
   const jsonBody = typeof express?.json === 'function'
     ? express.json({ limit: '1mb' })
     : (_req, _res, next) => next?.();
@@ -230,6 +242,7 @@ export function createLspRuntime({
         return;
       }
       const config = await readConfig();
+      const blocked = await isSandboxBlocked(directory);
       const servers = await Promise.all((Array.isArray(config?.servers) ? config.servers : []).map(async (entry) => ({
         id: entry.id,
         name: entry.name,
@@ -239,6 +252,8 @@ export function createLspRuntime({
         enabled: entry.enabled,
         installed: await isInstalled(entry.command),
         initializationOptions: entry.initializationOptions,
+        blocked,
+        ...(blocked ? { blockedReason: 'sandbox' } : {}),
       })));
       res.json({
         directory,
@@ -522,6 +537,10 @@ export function createLspRuntime({
         if (!entry) { rejectUpgrade(socket, 404, 'unknown-server'); return; }
         if (!isTrustedDirectory(config.trustedDirectories, directory)) {
           rejectUpgrade(socket, 403, 'trust-required');
+          return;
+        }
+        if (await isSandboxBlocked(directory)) {
+          rejectUpgrade(socket, 403, 'sandbox-blocked');
           return;
         }
         if (!await isInstalled(entry.command)) { rejectUpgrade(socket, 404, 'executable-not-found'); return; }

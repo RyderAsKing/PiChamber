@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -94,6 +94,47 @@ const emitUpgrade = async (server, url, { origin = 'http://127.0.0.1:3001', host
   server.emit('upgrade', { method: 'GET', url, headers }, socket, Buffer.alloc(0));
   await tick();
   return socket;
+};
+
+const createAppMock = () => {
+  const routes = new Map();
+  const record = (method) => (routePath, ...handlers) => {
+    routes.set(`${method} ${routePath}`, handlers);
+  };
+  const app = {
+    get: record('GET'),
+    post: record('POST'),
+    put: record('PUT'),
+    delete: record('DELETE'),
+    use() {},
+  };
+  return { app, routes };
+};
+
+const callRoute = async (routes, method, routePath, { query = {}, body } = {}) => {
+  const handlers = routes.get(`${method} ${routePath}`);
+  if (!handlers) throw new Error(`Route not registered: ${method} ${routePath}`);
+  const req = { query, body };
+  const res = {
+    statusCode: 200,
+    payload: undefined,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.payload = payload;
+      return this;
+    },
+  };
+  let index = 0;
+  const next = async () => {
+    const handler = handlers[index++];
+    if (!handler) return;
+    await handler(req, res, next);
+  };
+  await next();
+  return res;
 };
 
 const createFakeChild = () => {
@@ -703,6 +744,398 @@ describe('LSP runtime on Windows', () => {
       expect(taskkillChild).toBeDefined();
       expect(() => taskkillChild.emit('error', new Error('taskkill failed'))).not.toThrow();
       await tick();
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+});
+
+describe('LSP runtime sandbox policy', () => {
+  const sandboxServers = () => [
+    serverEntry({
+      id: 'typescript',
+      name: 'TypeScript',
+      command: 'typescript-language-server',
+      args: ['--stdio'],
+      extensions: { ts: 'typescript' },
+      enabled: true,
+      env: { LSP_SECRET_TOKEN: 'never-return-this' },
+      initializationOptions: { workspaceRoots: ['${workspaceRoot}'] },
+    }),
+    serverEntry({
+      id: 'python',
+      name: 'Python',
+      command: 'missing-python-server',
+      args: ['--lang', 'python'],
+      extensions: { py: 'python' },
+      enabled: false,
+      env: { PY_SECRET: 'do-not-leak-either' },
+      initializationOptions: { strict: true },
+    }),
+  ];
+
+  const expectServerFields = (entry, { id, name, command, args, extensions, enabled, installed, initializationOptions }) => {
+    expect(entry).toMatchObject({
+      id,
+      name,
+      command,
+      args,
+      extensions,
+      enabled,
+      installed,
+      initializationOptions,
+    });
+  };
+
+  test('rejects upgrades with sandbox-blocked when the project policy denies sandboxing', async () => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const upgrade = vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementation(() => {});
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const processes = createSpawnRecorder();
+    const rejections = [];
+    const { runtime, server } = await createRuntime({
+      root,
+      config: configFor(directory),
+      sandboxForDirectory: () => ({ launcher: 'nono' }),
+      rejectWebSocketUpgrade: (_socket, status, reason) => rejections.push([status, reason]),
+      spawn: processes.spawn,
+    });
+
+    try {
+      await emitUpgrade(server, wsUrl(directory));
+
+      expect(rejections).toEqual([[403, 'sandbox-blocked']]);
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(processes.calls).toHaveLength(0);
+
+      await runtime.shutdown();
+      expect(kill).not.toHaveBeenCalled();
+      expect(server.listenerCount('upgrade')).toBe(0);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('checks directory trust before consulting the sandbox policy for every server', async () => {
+    const trustedRoot = await createRoot();
+    const untrustedRoot = await createRoot();
+    const trustedDirectory = await realpath(trustedRoot);
+    const untrustedDirectory = await realpath(untrustedRoot);
+    const upgrade = vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementation(() => {});
+    const processes = createSpawnRecorder();
+    const rejections = [];
+    const sandboxCalls = [];
+    const { runtime, server } = await createRuntime({
+      root: trustedRoot,
+      config: {
+        version: 1,
+        servers: [
+          serverEntry({ id: 'typescript', name: 'TypeScript' }),
+          serverEntry({ id: 'python', name: 'Python', command: 'typescript-language-server' }),
+        ],
+        trustedDirectories: [trustedDirectory],
+      },
+      sandboxForDirectory: (value) => {
+        sandboxCalls.push(value);
+        return { launcher: 'nono' };
+      },
+      rejectWebSocketUpgrade: (_socket, status, reason) => rejections.push([status, reason]),
+      spawn: processes.spawn,
+    });
+
+    try {
+      await emitUpgrade(server, wsUrl(untrustedDirectory, 'typescript'));
+      await emitUpgrade(server, wsUrl(untrustedDirectory, 'python'));
+
+      expect(rejections).toEqual([[403, 'trust-required'], [403, 'trust-required']]);
+      expect(sandboxCalls).toEqual([]);
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(processes.calls).toHaveLength(0);
+
+      await emitUpgrade(server, wsUrl(trustedDirectory, 'typescript'));
+
+      expect(sandboxCalls.length).toBeGreaterThan(0);
+      expect(sandboxCalls.every((value) => value === trustedDirectory)).toBe(true);
+      expect(rejections).toEqual([
+        [403, 'trust-required'],
+        [403, 'trust-required'],
+        [403, 'sandbox-blocked'],
+      ]);
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(processes.calls).toHaveLength(0);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('allows upgrades unchanged when the sandbox policy returns null', async () => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const processes = createSpawnRecorder();
+    const socket = createFakeWebSocket();
+    const sandboxCalls = [];
+    const handleUpgrade = vi.spyOn(WebSocketServer.prototype, 'handleUpgrade')
+      .mockImplementation((_req, _socket, _head, callback) => callback(socket));
+    const kills = [];
+    vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      kills.push([pid, signal]);
+      if (pid === -processes.child.pid) queueMicrotask(() => processes.child.emit('exit', null, signal));
+      return true;
+    });
+    const { runtime, server } = await createRuntime({
+      root,
+      config: configFor(directory),
+      sandboxForDirectory: (value) => {
+        sandboxCalls.push(value);
+        return null;
+      },
+      spawn: processes.spawn,
+    });
+
+    try {
+      await emitUpgrade(server, wsUrl(directory));
+
+      expect(sandboxCalls.length).toBeGreaterThan(0);
+      expect(sandboxCalls.every((value) => value === directory)).toBe(true);
+      expect(handleUpgrade).toHaveBeenCalledTimes(1);
+      expect(processes.languageCalls()).toHaveLength(1);
+      const [{ command, args, options }] = processes.languageCalls();
+      expect(command).toBe('typescript-language-server');
+      expect(args).toEqual(['--stdio']);
+      expect(options).toMatchObject({ cwd: directory });
+      expect(socket.closedWith).toBeUndefined();
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test.each([
+    ['synchronously throws', () => { throw new Error('sandbox policy unavailable'); }],
+    ['rejects asynchronously', async () => { throw new Error('sandbox policy unavailable'); }],
+  ])('rejects upgrades with sandbox-blocked when the sandbox policy %s', async (_name, sandboxForDirectory) => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const upgrade = vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementation(() => {});
+    const processes = createSpawnRecorder();
+    const rejections = [];
+    const { runtime, server } = await createRuntime({
+      root,
+      config: configFor(directory),
+      sandboxForDirectory,
+      rejectWebSocketUpgrade: (_socket, status, reason) => rejections.push([status, reason]),
+      spawn: processes.spawn,
+    });
+
+    try {
+      await emitUpgrade(server, wsUrl(directory));
+
+      expect(rejections).toEqual([[403, 'sandbox-blocked']]);
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(processes.calls).toHaveLength(0);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('GET /api/lsp/servers reports allowed servers with resolved directory and blocked false', async () => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const linkDirectory = path.join(directory, 'project-link');
+    await symlink(directory, linkDirectory);
+    const { app, routes } = createAppMock();
+    const sandboxCalls = [];
+    const { runtime } = await createRuntime({
+      root,
+      config: configFor(directory, sandboxServers()),
+      app,
+      sandboxForDirectory: async (value) => {
+        sandboxCalls.push(value);
+        return null;
+      },
+    });
+
+    try {
+      const res = await callRoute(routes, 'GET', '/api/lsp/servers', { query: { directory: linkDirectory } });
+
+      expect(res.statusCode).toBe(200);
+      expect(sandboxCalls.length).toBeGreaterThan(0);
+      expect(sandboxCalls.every((value) => value === directory)).toBe(true);
+      expect(res.payload.directory).toBe(directory);
+      expect(res.payload.trusted).toBe(true);
+      expect(res.payload.servers).toHaveLength(2);
+
+      const byId = Object.fromEntries(res.payload.servers.map((entry) => [entry.id, entry]));
+      expectServerFields(byId.typescript, {
+        id: 'typescript',
+        name: 'TypeScript',
+        command: 'typescript-language-server',
+        args: ['--stdio'],
+        extensions: { ts: 'typescript' },
+        enabled: true,
+        installed: true,
+        initializationOptions: { workspaceRoots: ['${workspaceRoot}'] },
+      });
+      expectServerFields(byId.python, {
+        id: 'python',
+        name: 'Python',
+        command: 'missing-python-server',
+        args: ['--lang', 'python'],
+        extensions: { py: 'python' },
+        enabled: false,
+        installed: false,
+        initializationOptions: { strict: true },
+      });
+      for (const entry of res.payload.servers) {
+        expect(entry.blocked).toBe(false);
+        expect(entry.blockedReason ?? null).toBeNull();
+        expect(entry).not.toHaveProperty('env');
+      }
+      const serialized = JSON.stringify(res.payload);
+      expect(serialized).not.toContain('never-return-this');
+      expect(serialized).not.toContain('do-not-leak-either');
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('GET /api/lsp/servers marks every server blocked when the policy denies sandboxing', async () => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const linkDirectory = path.join(directory, 'project-link');
+    await symlink(directory, linkDirectory);
+    const { app, routes } = createAppMock();
+    const sandboxCalls = [];
+    const { runtime } = await createRuntime({
+      root,
+      config: configFor(directory, sandboxServers()),
+      app,
+      sandboxForDirectory: async (value) => {
+        sandboxCalls.push(value);
+        return { launcher: 'nono' };
+      },
+    });
+
+    try {
+      const res = await callRoute(routes, 'GET', '/api/lsp/servers', { query: { directory: linkDirectory } });
+
+      expect(res.statusCode).toBe(200);
+      expect(sandboxCalls.length).toBeGreaterThan(0);
+      expect(sandboxCalls.every((value) => value === directory)).toBe(true);
+      expect(res.payload.directory).toBe(directory);
+      expect(res.payload.servers).toHaveLength(2);
+
+      const byId = Object.fromEntries(res.payload.servers.map((entry) => [entry.id, entry]));
+      expectServerFields(byId.typescript, {
+        id: 'typescript',
+        name: 'TypeScript',
+        command: 'typescript-language-server',
+        args: ['--stdio'],
+        extensions: { ts: 'typescript' },
+        enabled: true,
+        installed: true,
+        initializationOptions: { workspaceRoots: ['${workspaceRoot}'] },
+      });
+      expectServerFields(byId.python, {
+        id: 'python',
+        name: 'Python',
+        command: 'missing-python-server',
+        args: ['--lang', 'python'],
+        extensions: { py: 'python' },
+        enabled: false,
+        installed: false,
+        initializationOptions: { strict: true },
+      });
+      for (const entry of res.payload.servers) {
+        expect(entry.blocked).toBe(true);
+        expect(entry.blockedReason).toBe('sandbox');
+        expect(entry).not.toHaveProperty('env');
+      }
+      const serialized = JSON.stringify(res.payload);
+      expect(serialized).not.toContain('never-return-this');
+      expect(serialized).not.toContain('do-not-leak-either');
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test.each([
+    ['synchronously throws', () => { throw new Error('sandbox policy unavailable'); }],
+    ['rejects asynchronously', async () => { throw new Error('sandbox policy unavailable'); }],
+  ])('GET /api/lsp/servers marks servers blocked when the sandbox policy %s', async (_name, sandboxForDirectory) => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const { app, routes } = createAppMock();
+    const sandboxCalls = [];
+    const { runtime } = await createRuntime({
+      root,
+      config: configFor(directory, sandboxServers()),
+      app,
+      sandboxForDirectory: (value) => {
+        sandboxCalls.push(value);
+        return sandboxForDirectory();
+      },
+    });
+
+    try {
+      const res = await callRoute(routes, 'GET', '/api/lsp/servers', { query: { directory } });
+
+      expect(res.statusCode).toBe(200);
+      expect(sandboxCalls.length).toBeGreaterThan(0);
+      expect(sandboxCalls.every((value) => value === directory)).toBe(true);
+      expect(res.payload.servers).toHaveLength(2);
+      for (const entry of res.payload.servers) {
+        expect(entry.blocked).toBe(true);
+        expect(entry.blockedReason).toBe('sandbox');
+      }
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  test('blocks every configured server and leaves no process behind when sandboxing is denied', async () => {
+    const root = await createRoot();
+    const directory = await realpath(root);
+    const { app, routes } = createAppMock();
+    const upgrade = vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementation(() => {});
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const processes = createSpawnRecorder();
+    const rejections = [];
+    const servers = [
+      serverEntry({ id: 'typescript', name: 'TypeScript' }),
+      serverEntry({ id: 'python', name: 'Python', command: 'typescript-language-server' }),
+    ];
+    const { runtime, server } = await createRuntime({
+      root,
+      config: configFor(directory, servers),
+      app,
+      sandboxForDirectory: () => ({ launcher: 'nono' }),
+      rejectWebSocketUpgrade: (_socket, status, reason) => rejections.push([status, reason]),
+      spawn: processes.spawn,
+    });
+
+    try {
+      const res = await callRoute(routes, 'GET', '/api/lsp/servers', { query: { directory } });
+      expect(res.statusCode).toBe(200);
+      expect(res.payload.servers).toHaveLength(2);
+      for (const entry of res.payload.servers) {
+        expect(entry.blocked).toBe(true);
+        expect(entry.blockedReason).toBe('sandbox');
+      }
+
+      await emitUpgrade(server, wsUrl(directory, 'typescript'));
+      await emitUpgrade(server, wsUrl(directory, 'python'));
+
+      expect(rejections).toEqual([
+        [403, 'sandbox-blocked'],
+        [403, 'sandbox-blocked'],
+      ]);
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(processes.calls).toHaveLength(0);
+
+      await runtime.shutdown();
+      expect(kill).not.toHaveBeenCalled();
+      expect(server.listenerCount('upgrade')).toBe(0);
     } finally {
       await runtime.shutdown();
     }

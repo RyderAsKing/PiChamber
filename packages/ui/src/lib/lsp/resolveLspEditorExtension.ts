@@ -15,11 +15,29 @@ type LspEditorExtensionHandle = {
 
 const trustToastsShown = new Set<string>();
 const errorToastsShown = new Set<string>();
+const sandboxToastsShown = new Set<string>();
 
 export const showErrorOnce = (key: string, message: string): void => {
   if (errorToastsShown.has(key)) return;
   errorToastsShown.add(key);
   toast.error(message, { id: `lsp-error-${key}` });
+};
+
+const joinServerNames = (names: string[]): string => {
+  if (names.length <= 1) return names[0] ?? '';
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+};
+
+const showSandboxToastOnce = (directory: string, names: string[]): void => {
+  const key = `${directory}\0${[...names].sort().join('\0')}`;
+  if (sandboxToastsShown.has(key)) return;
+  sandboxToastsShown.add(key);
+
+  toast.warning('Language server blocked by project sandbox', {
+    id: `lsp-sandbox-${directory}`,
+    description: `${joinServerNames(names)} cannot be started in this project because the project is sandboxed.`,
+  });
 };
 
 const showTrustToastOnce = (directory: string): void => {
@@ -51,9 +69,10 @@ const showTrustToastOnce = (directory: string): void => {
 
 /**
  * Testable core of the hook: resolve the installed servers that match a file,
- * acquire a connection for each of them, and return their plugin extensions
- * plus a release function. Resolves `null` when there is nothing to attach
- * (no installed match, untrusted folder, or the work was cancelled).
+ * acquire a connection for each allowed one, and return their plugin
+ * extensions plus a release function. Resolves `null` when there is nothing
+ * to attach (no installed match, untrusted folder, every match blocked by the
+ * project sandbox, or the work was cancelled).
  */
 export const resolveLspEditorExtension = async (
   options: { directory: string; filePath: string },
@@ -72,19 +91,30 @@ export const resolveLspEditorExtension = async (
     return null;
   }
 
+  const blockedMatches = matches.filter((match) => match.server.blocked === true);
+  const allowedMatches = matches.filter((match) => match.server.blocked !== true);
+  if (blockedMatches.length > 0) {
+    const names: string[] = [];
+    for (const match of blockedMatches) {
+      if (!names.includes(match.server.name)) names.push(match.server.name);
+    }
+    showSandboxToastOnce(options.directory, names);
+  }
+  if (allowedMatches.length === 0) return null;
+
   const fileUri = pathToFileUri(options.filePath);
   // Catalog order is the tie-break order: the first match gets the highest
   // priority, so it wins single-owner LSP features.
   const acquired: Array<{ extension: Extension; release: () => void }> = [];
   try {
-    for (const [index, match] of matches.entries()) {
+    for (const [index, match] of allowedMatches.entries()) {
       const connection = getLspConnection(
         options.directory,
         match.server.id,
         match.server.initializationOptions,
       );
       const extension = connection.acquire(fileUri, match.languageId, {
-        priority: matches.length - index,
+        priority: allowedMatches.length - index,
       });
       acquired.push({ extension, release: () => connection.release() });
     }
