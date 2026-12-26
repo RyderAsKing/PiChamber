@@ -915,6 +915,34 @@ describe('offline mode update routes', () => {
     expect(marketResponse.status).toBe(503);
     await expect(marketResponse.json()).resolves.toEqual({ error: { code: 'MARKETPLACE_OFFLINE' } });
 
+    const pkgInstallResponse = await fetch(`${origin}/api/pi/extensions/packages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '@acme/pi-btw', scope: 'user' }),
+    });
+    expect(pkgInstallResponse.status).toBe(409);
+    await expect(pkgInstallResponse.json()).resolves.toEqual({ error: { code: 'OFFLINE_MODE' } });
+
     expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  it('refuses npm package installs and forwards offline flag on package updates', async () => {
+    const pkgId = 'a'.repeat(43);
+    const daemon = fakeDaemon({
+      'extensions.packages.update': daemonError('OFFLINE_MODE'),
+    });
+    const call = await startRoutes(daemon, { offlineMode: true });
+
+    expect(await call('POST', '/extensions/packages', { name: '@acme/pi-btw', scope: 'user' })).toEqual({
+      status: 409,
+      body: { error: { code: 'OFFLINE_MODE' } },
+    });
+    expect(daemon.calls).toEqual([]);
+
+    expect(await call('POST', `/extensions/packages/${pkgId}/update?directory=/work`)).toEqual({
+      status: 409,
+      body: { error: { code: 'OFFLINE_MODE' } },
+    });
+    expect(daemon.sent('extensions.packages.update')).toEqual([{ id: pkgId, directory: '/work', offline: true }]);
   });
 });

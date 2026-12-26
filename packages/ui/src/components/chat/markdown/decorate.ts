@@ -1,6 +1,7 @@
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { saveOrShareFile } from '@/lib/nativeFileSave';
 import { getExternalFaviconUrl, isExternalHttpUrl, isLoopbackHttpUrl } from '@/lib/url';
+import { ensureOfflineModeResolved, getKnownOfflineMode } from '@/lib/system-info';
 import { dropdownMenuItemClass, dropdownMenuPopupClass } from '@/components/ui/dropdown-menu.styles';
 import type { IconName } from '@/components/icon/icons';
 import { getMermaidViewerController } from './mermaidViewer';
@@ -414,7 +415,9 @@ const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
     if (!isExternalHttpUrl(href)) continue;
     anchor.setAttribute('data-md-link-decorated', 'true');
 
-    const faviconUrl = getExternalFaviconUrl(href);
+    const offlineMode = getKnownOfflineMode();
+    if (offlineMode === null) ensureOfflineModeResolved();
+    const faviconUrl = offlineMode === false ? getExternalFaviconUrl(href) : null;
     if (faviconUrl) {
       const favWrap = document.createElement('span');
       favWrap.className =

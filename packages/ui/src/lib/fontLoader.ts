@@ -1,4 +1,5 @@
 import { CODE_FONT_OPTION_MAP, UI_FONT_OPTION_MAP, type FontFaceSource, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
+import { fetchSystemInfo, getKnownOfflineMode } from '@/lib/system-info';
 
 const loadedFaces = new Set<string>();
 const pendingFaces = new Map<string, Promise<void>>();
@@ -46,14 +47,34 @@ const loadFace = (source: FontFaceSource, weight: number) => {
   return promise;
 };
 
-const loadSource = (source: FontFaceSource | undefined) => {
-  if (!source) {
-    return Promise.resolve();
+const isOfflineForFonts = async (): Promise<boolean> => {
+  const known = getKnownOfflineMode();
+  if (known !== null) return known;
+  try {
+    return (await fetchSystemInfo()).offlineMode === true;
+  } catch {
+    // Fail closed so offline/air-gapped hosts never hit jsDelivr or stall startup.
+    return true;
+  }
+};
+
+const loadSource = async (source: FontFaceSource | undefined) => {
+  if (!source || typeof document === 'undefined' || typeof FontFace === 'undefined' || !document.fonts) {
+    return;
+  }
+  if (await isOfflineForFonts()) {
+    return;
   }
 
-  return Promise.all(source.weights.map((weight) => loadFace(source, weight))).then(() => undefined);
+  await Promise.all(source.weights.map((weight) => loadFace(source, weight)));
 };
 
 export const loadUiFont = (font: UiFontOption) => loadSource(UI_FONT_OPTION_MAP[font]?.source);
 
 export const loadMonoFont = (font: MonoFontOption) => loadSource(CODE_FONT_OPTION_MAP[font]?.source);
+
+/** Test-only: clear loaded/in-flight face tracking between cases. */
+export const resetFontLoaderForTests = (): void => {
+  loadedFaces.clear();
+  pendingFaces.clear();
+};

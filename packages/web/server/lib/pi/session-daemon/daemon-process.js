@@ -12,6 +12,8 @@ import { readProcessStart } from '../../server/process-identity.js';
 import { onShutdownSignal } from '../../server/shutdown-signals.js';
 
 const DAEMON_ENTRYPOINT = fileURLToPath(import.meta.url);
+const isPiOfflineEnv = (value) => typeof value === 'string' && ['1', 'true', 'yes'].includes(value.trim().toLowerCase());
+const piOffline = isPiOfflineEnv(process.env.PI_OFFLINE);
 
 const argument = (name) => {
   const index = process.argv.indexOf(`--${name}`);
@@ -64,7 +66,7 @@ const writeState = async (state) => {
   await rename(temporaryPath, stateFile);
 };
 
-const writeReadyState = (owner) => writeState({ entrypoint: DAEMON_ENTRYPOINT, startedAt, ...owner });
+const writeReadyState = (owner) => writeState({ entrypoint: DAEMON_ENTRYPOINT, piOffline, startedAt, ...owner });
 
 const removeOwnState = async () => {
   try {

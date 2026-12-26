@@ -50,6 +50,7 @@ describe('the server report', () => {
         pichamberVersion: '1.1.3',
         piVersion: '1.9.0',
         deploymentKind: 'docker',
+        offlineMode: false,
         platform: 'linux',
         arch: 'x64',
         distribution: 'debian',
@@ -99,6 +100,11 @@ describe('the server report', () => {
     expect(report.windows).toMatchObject({ longPaths: { status: 'ok', value: 'unset' }, autocrlf: { status: 'error', code: 'PROBE_FAILED' } });
     expect(ran[0]).toMatchObject({ line: expect.stringMatching(/^cmd\.exe .*git\.cmd/), spawnOptions: { windowsVerbatimArguments: true } });
     expect((await collect({}, { platform: 'win32' })).report.windows.longPaths).toEqual({ status: 'error', code: 'GIT_MISSING' });
+  });
+
+  it('reports offlineMode when enabled', async () => {
+    const { report } = await collect({}, { offlineMode: true });
+    expect(report.server.offlineMode).toBe(true);
   });
 
   it('keeps nono quiet, and says when its limits were not accepted', async () => {

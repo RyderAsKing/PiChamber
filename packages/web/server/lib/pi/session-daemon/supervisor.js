@@ -77,6 +77,14 @@ const SANDBOX_KEPT_PICHAMBER_ENV = new Set(['PICHAMBER_DATA_DIR', 'PICHAMBER_PI_
 const sandboxDaemonEnv = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => (
   !name.toUpperCase().startsWith('PICHAMBER_') || SANDBOX_KEPT_PICHAMBER_ENV.has(name)
 )));
+const isEnvFlagEnabled = (value) => value === true || value === 1
+  || (typeof value === 'string' && ['1', 'true'].includes(value.trim().toLowerCase()));
+const isPiOfflineEnv = (value) => typeof value === 'string'
+  && ['1', 'true', 'yes'].includes(value.trim().toLowerCase());
+const isDaemonBusy = (health) => (typeof health?.busySessions === 'number'
+  ? health.busySessions > 0
+  : (health?.residentSessions ?? 0) > 0);
+const DEFAULT_IDLE_REPLACE_POLL_MS = 1_000;
 
 const chmodIfPossible = async (filePath, mode) => {
   try {
@@ -114,6 +122,8 @@ export const createPiSessionDaemonSupervisor = ({
   port,
   runtime,
   version,
+  offline = false,
+  idleReplacePollMs = DEFAULT_IDLE_REPLACE_POLL_MS,
   profile = resolveServerProfile({ env, port, runtime, version }),
   // Starts the daemon command through a sandbox. Such a daemon can forge
   // everything it writes itself (see daemon-paths.js).
@@ -130,12 +140,25 @@ export const createPiSessionDaemonSupervisor = ({
 } = {}) => {
   const paths = resolvePiSessionDaemonPaths({ env, dataDir, platform, profile, runtimeName, isLaunched: Boolean(launch) });
   if (!isLocalSessionDaemonEndpoint(paths.endpoint, platform)) throw new PiSessionDaemonUnavailableError('INVALID_DAEMON_ENDPOINT');
+  const offlineMode = offline === true || isEnvFlagEnabled(env?.PICHAMBER_OFFLINE);
+  const daemonOffline = offlineMode || isPiOfflineEnv(env?.PI_OFFLINE);
   const launcher = createLauncherRecord({ file: paths.launcherFile, profileKey: paths.profileKey, readProcessIdentity });
   let startPromise = null;
   let intentionallyStopped = false;
+  let pendingOfflineReplace = false;
+  let offlineReplaceTimer = null;
+  let offlineReplaceInFlight = null;
   // 'none', then 'running', then 'over', also when a daemon turns out to be ready without one.
   let firstStart = 'none';
   const firstStartBegan = Promise.withResolvers();
+
+  const clearOfflineReplace = () => {
+    pendingOfflineReplace = false;
+    if (offlineReplaceTimer) {
+      clearInterval(offlineReplaceTimer);
+      offlineReplaceTimer = null;
+    }
+  };
 
   const isPidAlive = (pid) => {
     try {
@@ -241,9 +264,11 @@ export const createPiSessionDaemonSupervisor = ({
   // Whether a daemon runs this server's code. A development server also never
   // reuses the daemon of an earlier server instance. Claiming a daemon
   // rewrites its state, so this is asked of the state from before.
-  const isCurrentBuild = ({ state }) => state.entrypoint === DAEMON_ENTRYPOINT
+  const isCodeBuildMatch = ({ state }) => state.entrypoint === DAEMON_ENTRYPOINT
     && state.buildId === profile.buildId
     && (!profile.development || state.serverInstanceId === paths.serverInstanceId);
+  const isOfflineModeMatch = ({ state }) => Boolean(state.piOffline) === daemonOffline;
+  const isCurrentBuild = (info) => isCodeBuildMatch(info) && isOfflineModeMatch(info);
 
   // Stopping.
 
@@ -333,7 +358,17 @@ export const createPiSessionDaemonSupervisor = ({
     try {
       const existing = await probe(credential);
       await claimDaemon(credential);
-      if (isCurrentBuild(existing)) return await probe(credential);
+      if (isCurrentBuild(existing)) {
+        clearOfflineReplace();
+        return await probe(credential);
+      }
+      // If only the PI_OFFLINE setting differs and sessions are actively working,
+      // keep serving the claimed daemon and replace it once it becomes idle.
+      if (isCodeBuildMatch(existing) && !isOfflineModeMatch(existing) && isDaemonBusy(existing.health)) {
+        scheduleOfflineReplace();
+        return await probe(credential);
+      }
+      clearOfflineReplace();
       await shutDown(existing.state, credential);
     } catch (error) {
       allowUnavailable(error);
@@ -405,7 +440,11 @@ export const createPiSessionDaemonSupervisor = ({
     let target = {
       command: processLike.execPath,
       args: daemonArguments(),
-      env: { ...env, ...(processLike.versions?.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+      env: {
+        ...env,
+        ...(offlineMode ? { PI_OFFLINE: '1' } : {}),
+        ...(processLike.versions?.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      },
     };
     if (launch) {
       try {
@@ -498,6 +537,47 @@ export const createPiSessionDaemonSupervisor = ({
     }
   };
 
+  const replaceWhenIdle = () => {
+    if (!pendingOfflineReplace || intentionallyStopped || offlineReplaceInFlight) return offlineReplaceInFlight;
+    offlineReplaceInFlight = (async () => {
+      try {
+        const credential = await readCredential();
+        const current = await probe(credential);
+        if (!isCodeBuildMatch(current) || isOfflineModeMatch(current)) {
+          clearOfflineReplace();
+          return;
+        }
+        if (isDaemonBusy(current.health)) return;
+        await withOperationLock(async () => {
+          if (intentionallyStopped) return;
+          const lockedCredential = await readCredential();
+          const locked = await probe(lockedCredential);
+          if (!isCodeBuildMatch(locked) || isOfflineModeMatch(locked)) {
+            clearOfflineReplace();
+            return;
+          }
+          // Re-check under the lock in case a new turn started before we got it.
+          if (isDaemonBusy(locked.health)) return;
+          await shutDown(locked.state, lockedCredential);
+          clearOfflineReplace();
+          await startDaemon();
+        });
+      } catch {
+        // The next poll or caller request will recover if the daemon disappeared.
+      }
+    })().finally(() => { offlineReplaceInFlight = null; });
+    return offlineReplaceInFlight;
+  };
+
+  const scheduleOfflineReplace = () => {
+    pendingOfflineReplace = true;
+    if (offlineReplaceTimer || intentionallyStopped) return;
+    offlineReplaceTimer = setInterval(() => {
+      void replaceWhenIdle();
+    }, idleReplacePollMs);
+    offlineReplaceTimer.unref?.();
+  };
+
   // Using it.
 
   /** The daemon, started if it is not there. A daemon that was stopped on purpose stays stopped. */
@@ -506,7 +586,9 @@ export const createPiSessionDaemonSupervisor = ({
     let ready = await probe(credential).catch((error) => {
       if (!intentionallyStopped && PERMANENT_FAILURES.has(error.code)) throw error;
     });
-    if (ready && isCurrentBuild(ready)) {
+    const deferOfflineSwap = Boolean(ready) && isCodeBuildMatch(ready) && !isOfflineModeMatch(ready) && isDaemonBusy(ready.health);
+    if (ready && (isCurrentBuild(ready) || deferOfflineSwap)) {
+      if (deferOfflineSwap) scheduleOfflineReplace();
       if (firstStart === 'none') firstStart = 'over';
     } else {
       if (intentionallyStopped) throw new PiSessionDaemonUnavailableError();
@@ -603,7 +685,9 @@ export const createPiSessionDaemonSupervisor = ({
 
   const stop = async () => {
     intentionallyStopped = true;
+    clearOfflineReplace();
     await startPromise?.catch(() => {});
+    await offlineReplaceInFlight?.catch(() => {});
     await withOperationLock(stopDaemon);
     return { state: 'stopped' };
   };
@@ -631,6 +715,7 @@ export const createSandboxedPiSessionDaemonSupervisor = async ({
   port,
   runtime,
   version,
+  offline = false,
   ...options
 }) => {
   const probe = await launcher.probe();
@@ -639,9 +724,11 @@ export const createSandboxedPiSessionDaemonSupervisor = async ({
   const identity = launcher.identity({ grants, network });
   const base = resolveServerProfile({ env, port, runtime, version });
   const profileKey = `${base.profileKey}-sbx-${sandbox.projectKey}-${identity}`;
+  const offlineMode = offline === true || isEnvFlagEnabled(env?.PICHAMBER_OFFLINE);
   const supervisor = createPiSessionDaemonSupervisor({
     daemonReadyTimeoutMs: SANDBOX_DAEMON_READY_TIMEOUT_MS,
     ...options,
+    offline: offlineMode,
     env: { ...sandboxDaemonEnv(env), PICHAMBER_PI_AGENT_DIR: sandbox.agentDir },
     cwd: sandbox.cwd,
     profile: { ...base, profileKey },

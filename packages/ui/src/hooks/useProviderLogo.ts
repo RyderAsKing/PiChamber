@@ -1,6 +1,5 @@
-import { useState, useCallback, useEffect } from 'react';
-
-type LogoSource = 'local' | 'remote' | 'none';
+import { useState, useCallback, useEffect, useSyncExternalStore } from 'react';
+import { ensureOfflineModeResolved, getKnownOfflineMode, subscribeOfflineMode } from '@/lib/system-info';
 
 interface UseProviderLogoReturn {
     src: string | null;
@@ -8,10 +7,19 @@ interface UseProviderLogoReturn {
     hasLogo: boolean;
 }
 
-const localLogoModules = import.meta.glob<string>('../assets/provider-logos/*.svg', {
-    eager: true,
-    import: 'default',
-});
+const loadLocalLogoModules = (): Record<string, string> => {
+    try {
+        return import.meta.glob<string>('../assets/provider-logos/*.svg', {
+            eager: true,
+            import: 'default',
+        });
+    } catch {
+        // Running outside Vite (for example Bun unit tests without the glob transform).
+        return {};
+    }
+};
+
+const localLogoModules = loadLocalLogoModules();
 
 const LOCAL_PROVIDER_LOGO_MAP = new Map<string, string>();
 
@@ -69,28 +77,46 @@ for (const [path, url] of Object.entries(localLogoModules)) {
     }
 }
 
+/** Test-only: register a bundled logo entry when running outside Vite's glob transform. */
+export const setLocalProviderLogoForTests = (providerId: string, src: string | null): void => {
+    const key = providerId.toLowerCase();
+    if (src === null) LOCAL_PROVIDER_LOGO_MAP.delete(key);
+    else LOCAL_PROVIDER_LOGO_MAP.set(key, src);
+};
+
 export function useProviderLogo(providerId: string | null | undefined): UseProviderLogoReturn {
     const candidates = buildLogoCandidates(providerId);
     const localResolvedId = candidates.find((candidate) => LOCAL_PROVIDER_LOGO_MAP.has(candidate)) ?? null;
     const remoteResolvedId = candidates[0] ?? null;
-    const hasLocalLogo = Boolean(localResolvedId);
     const localLogoSrc = localResolvedId ? LOCAL_PROVIDER_LOGO_MAP.get(localResolvedId) ?? null : null;
 
-    const [source, setSource] = useState<LogoSource>(hasLocalLogo ? 'local' : 'remote');
+    const [localFailed, setLocalFailed] = useState(false);
+    const [remoteFailed, setRemoteFailed] = useState(false);
 
     useEffect(() => {
-        setSource(hasLocalLogo ? 'local' : 'remote');
-    }, [hasLocalLogo, localResolvedId, remoteResolvedId]);
+        setLocalFailed(false);
+        setRemoteFailed(false);
+    }, [localResolvedId, remoteResolvedId]);
+
+    const offlineMode = useSyncExternalStore(subscribeOfflineMode, getKnownOfflineMode, () => null);
+    const useLocal = Boolean(localLogoSrc) && !localFailed;
+    const wantsRemote = !useLocal && Boolean(remoteResolvedId) && !remoteFailed;
+
+    useEffect(() => {
+        if (wantsRemote && offlineMode === null) {
+            ensureOfflineModeResolved();
+        }
+    }, [wantsRemote, offlineMode]);
 
     const handleError = useCallback(() => {
-        setSource((current) => (current === 'local' && hasLocalLogo ? 'remote' : 'none'));
-    }, [hasLocalLogo]);
+        if (useLocal) {
+            setLocalFailed(true);
+            return;
+        }
+        setRemoteFailed(true);
+    }, [useLocal]);
 
-    if (!localResolvedId && !remoteResolvedId) {
-        return { src: null, onError: handleError, hasLogo: false };
-    }
-
-    if (source === 'local' && localLogoSrc) {
+    if (useLocal && localLogoSrc) {
         return {
             src: localLogoSrc,
             onError: handleError,
@@ -98,7 +124,9 @@ export function useProviderLogo(providerId: string | null | undefined): UseProvi
         };
     }
 
-    if (source === 'remote' && remoteResolvedId) {
+    // Fail closed until `/api/system/info` affirmatively reports online mode so
+    // offline runtimes never issue `models.dev/logos/*` requests on first paint.
+    if (wantsRemote && offlineMode === false && remoteResolvedId) {
         return {
             src: `https://models.dev/logos/${remoteResolvedId}.svg`,
             onError: handleError,

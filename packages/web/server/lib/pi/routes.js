@@ -95,7 +95,7 @@ export const registerPiRuntimeRoutes = (app, {
     const OPEN_WHILE_UNKNOWN = /^\/(?:ui-settings|sandbox(?:\/|$)|events(?:\/|$))/;
     const OPEN_WHEN_OFFLINE = /^\/(?:update-check(?:\/|$)|update-install(?:\/|$)|marketplace(?:\/|$))/;
     app.use('/api/pi', async (req, res, next) => {
-      if (offlineMode && OPEN_WHEN_OFFLINE.test(req.path)) return next();
+      if (offlineMode && (OPEN_WHEN_OFFLINE.test(req.path) || (req.method === 'POST' && req.path === '/extensions/packages'))) return next();
       if (!sandboxManager.needsReconcile()) return next();
       try {
         await sandboxManager.reconcile();
@@ -120,7 +120,7 @@ export const registerPiRuntimeRoutes = (app, {
     heartbeatMs: eventHeartbeatMs, maxBufferedBytes: eventStreamMaxBufferedBytes, retryBaseMs: eventStreamRetryBaseMs,
   });
   registerSessionRoutes(route, { daemonPool, sandboxManager, routing, archiveStore, sessionShelfStore, attachmentStore, onSessionDeleted });
-  registerExtensionRoutes(route, { daemonPool, sandboxManager, routing });
+  registerExtensionRoutes(route, { daemonPool, sandboxManager, routing, offlineMode });
 
   route('post', '/attachments', async (req, res) => {
     const attachment = pickAll(req.is('application/octet-stream')

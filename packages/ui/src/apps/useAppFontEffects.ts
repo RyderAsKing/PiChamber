@@ -2,9 +2,11 @@ import React from 'react';
 import { useFontPreferences } from '@/hooks/useFontPreferences';
 import { CODE_FONT_OPTION_MAP, DEFAULT_MONO_FONT, DEFAULT_UI_FONT, UI_FONT_OPTION_MAP } from '@/lib/fontOptions';
 import { loadMonoFont, loadUiFont } from '@/lib/fontLoader';
+import { getKnownOfflineMode, subscribeOfflineMode } from '@/lib/system-info';
 
 export function useAppFontEffects() {
   const { uiFont, monoFont } = useFontPreferences();
+  const offlineMode = React.useSyncExternalStore(subscribeOfflineMode, getKnownOfflineMode, () => null);
 
   React.useEffect(() => {
     const root = document.documentElement;
@@ -21,5 +23,5 @@ export function useAppFontEffects() {
     root.style.setProperty('--ui-regular-font-weight', '400');
 
     document.body.style.fontFamily = uiStack;
-  }, [uiFont, monoFont]);
+  }, [uiFont, monoFont, offlineMode]);
 }

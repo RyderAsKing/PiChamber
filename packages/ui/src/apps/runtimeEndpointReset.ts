@@ -59,6 +59,7 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   usePluginSessionStore.getState().resetForRuntimeSwitch();
   useExtensionConfigStore.getState().resetForRuntimeSwitch();
   useMarketplaceStore.getState().resetForRuntimeSwitch();
+  useConfigStore.getState().invalidateModelMetadataCache();
   useConfigStore.setState({
     providers: [],
     isConnected: false,

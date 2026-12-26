@@ -344,6 +344,9 @@ export function createSessionDaemon({
     streamEpoch: stream.epoch,
     // A server stops an idle project daemon only when this is zero.
     residentSessions: residency.size,
+    // A server replaces a leftover daemon whose PI_OFFLINE mode changed only
+    // once this is zero, so working turns are never cut off.
+    busySessions: residency.busyCount,
     capabilities: ['events.streamEpoch', ...Object.keys(commands).filter((command) => command !== 'runtime.health')],
     ...healthMetadata,
     ...(profileKey ? { profileKey } : {}),

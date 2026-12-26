@@ -315,6 +315,7 @@ export async function startWebUiServer(options = {}) {
       pichamberVersion: PICHAMBER_VERSION,
       piVersion: PI_SDK_VERSION,
       deploymentKind,
+      offlineMode,
       platform: process.platform,
       arch: process.arch,
       distribution: serverDistribution,
@@ -373,6 +374,7 @@ export async function startWebUiServer(options = {}) {
     supervisorOptions: ({ roots } = {}) => ({
       port: boundPort() ?? port,
       version: PICHAMBER_VERSION,
+      offline: offlineMode,
       onDaemonReady: combineDaemonReadyHooks(
         pluginDaemonSync.onDaemonReadyFor({ roots }),
         titleDaemonSync.onDaemonReady,
@@ -442,6 +444,7 @@ export async function startWebUiServer(options = {}) {
     dataDir: PICHAMBER_DATA_DIR,
     port: typeof resolvedPort === 'number' ? resolvedPort : port,
     version: PICHAMBER_VERSION,
+    offline: offlineMode,
     onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
   });
   if (typeof resolvedPort === 'number') {

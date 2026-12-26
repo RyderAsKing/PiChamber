@@ -1165,3 +1165,16 @@ html.desktop-runtime .markdown-content [data-pichamber-file-link="true"] {
     animation-duration: 1ms;
   }
 }
+
+/* Fallback mark for unbundled/offline provider logos (same 1-char tinted square
+   aesthetic as ProjectIcon, drawn via ::before so button/row textContent stays clean). */
+.provider-logo-mark {
+  container-type: size;
+}
+
+.provider-logo-mark::before {
+  content: attr(data-provider-mark);
+  font-size: 66cqmin;
+  font-weight: 700;
+  line-height: 1;
+}
