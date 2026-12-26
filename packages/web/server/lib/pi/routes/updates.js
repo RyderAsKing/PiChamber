@@ -2,10 +2,11 @@ import { pick, string } from '../public-fields.js';
 import { failWith } from './http.js';
 
 /** Checking for a newer PiChamber, and installing it on this server. */
-export const registerUpdateRoutes = (route, { updates, updateJobs, uiSettingsStore }) => {
+export const registerUpdateRoutes = (route, { updates, updateJobs, uiSettingsStore, offlineMode = false }) => {
   const readServerUpdateChannel = async () => updates.normalizeServerUpdateChannel((await uiSettingsStore.read()).serverUpdateChannel);
 
   route('get', '/update-check', async (req) => {
+    if (offlineMode) return { offline: true };
     const device = pick(req.query, {
       currentVersion: string, appType: string, deviceClass: string, arch: string, platform: string, instanceMode: string,
     });
@@ -22,6 +23,9 @@ export const registerUpdateRoutes = (route, { updates, updateJobs, uiSettingsSto
       res.status(status);
       return { success: false, ...answer };
     };
+    if (offlineMode) {
+      return refuse(409, { code: 'OFFLINE_MODE', error: 'Updates are disabled in offline mode.', commands: [] });
+    }
     const capability = await updates.getUpdateCapability({ serverProcess: true });
     if (!capability.supported) {
       return refuse(409, { code: capability.code, error: capability.error, commands: capability.commands || [] });

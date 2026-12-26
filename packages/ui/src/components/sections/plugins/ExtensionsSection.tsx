@@ -392,6 +392,7 @@ export function ExtensionsSection({
   const untrusted = view === 'project' && config !== null && !config.project.trusted;
 
   // Ask npm which installed packages have a newer version, once per name.
+  // When offline, the server refuses with MARKETPLACE_OFFLINE without touching npm.
   const loadVersions = useMarketplaceStore((state) => state.loadVersions);
   const updatable = (config?.packages ?? [])
     .filter((pkg) => pkg.installed && !pkg.pinned && pkg.version)

@@ -91,6 +91,7 @@ export function MarketplacePackagePage({
   onInstall: (name: string) => void;
 }) {
   const detail = useMarketplaceStore((state) => state.details[name]);
+  const featuredOffline = useMarketplaceStore((state) => state.featured.offline === true);
   const latest = useMarketplaceStore((state) => state.latest);
   const loadDetail = useMarketplaceStore((state) => state.loadDetail);
   const pending = useExtensionConfigStore((state) => state.pending);
@@ -101,6 +102,8 @@ export function MarketplacePackagePage({
   React.useEffect(() => {
     void loadDetail(name);
   }, [name, loadDetail]);
+
+  const isOffline = detail?.offline === true || (detail?.status !== 'ready' && featuredOffline);
 
   const installed = installedByName([
     { config: globalConfig, view: 'global' },
@@ -134,7 +137,7 @@ export function MarketplacePackagePage({
         {updating ? 'Updating…' : `Update to ${update}`}
       </Button>
     );
-  } else if (!installed) {
+  } else if (!installed && !isOffline) {
     action = <Button variant="solid" size="sm" onClick={() => onInstall(name)}>{'Install'}</Button>;
   }
 
@@ -149,7 +152,13 @@ export function MarketplacePackagePage({
   }
 
   let body: React.ReactNode;
-  if (!data && detail?.status === 'error') {
+  if (!data && isOffline) {
+    body = (
+      <SettingsCallout title="Offline mode">
+        {'Package details from npm are unavailable while the server is in offline mode. Local folder extension installs still work.'}
+      </SettingsCallout>
+    );
+  } else if (!data && detail?.status === 'error') {
     body = (
       <SettingsCallout
         title="Could not load this package from npm"

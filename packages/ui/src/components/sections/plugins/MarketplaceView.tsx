@@ -51,22 +51,28 @@ function PackageRow({
   pkg,
   installed,
   installing,
+  offline = false,
   onOpen,
   onInstall,
 }: {
   pkg: PiMarketplacePackage;
   installed?: InstalledPackage;
   installing: boolean;
+  offline?: boolean;
   onOpen: () => void;
   onInstall: () => void;
 }) {
-  const facts = pkg.unavailable ? 'npm did not answer for this package' : packageFacts(pkg);
+  const facts = pkg.unavailable
+    ? (offline ? 'Unavailable in offline mode' : 'npm did not answer for this package')
+    : packageFacts(pkg);
   const text = pkg.note ?? pkg.description;
   let trailing: React.ReactNode;
   if (installing) {
     trailing = <Button variant="outline" size="xs" disabled className="relative z-10">{'Installing…'}</Button>;
   } else if (installed) {
     trailing = <span className={cn(SETTINGS_LIST_DETAIL_CLASS, 'shrink-0')}>{installedLabel(installed, pkg.version)}</span>;
+  } else if (offline && pkg.unavailable) {
+    trailing = null;
   } else {
     trailing = (
       <Button variant="outline" size="xs" className="relative z-10" aria-label={`Install ${pkg.name}`} onClick={onInstall}>
@@ -107,11 +113,13 @@ function PackageRow({
 function PackageList({
   packages,
   installed,
+  offline = false,
   onOpenPackage,
   onInstall,
 }: {
   packages: PiMarketplacePackage[];
   installed: Map<string, InstalledPackage>;
+  offline?: boolean;
   onOpenPackage: (name: string) => void;
   onInstall: (name: string) => void;
 }) {
@@ -124,6 +132,7 @@ function PackageList({
           pkg={pkg}
           installed={installed.get(pkg.name)}
           installing={pending[installKey(pkg.name)] === true}
+          offline={offline}
           onOpen={() => onOpenPackage(pkg.name)}
           onInstall={() => onInstall(pkg.name)}
         />
@@ -182,6 +191,8 @@ export function MarketplaceView({
   const search = useMarketplaceStore((state) => state.search);
   const results = useMarketplaceStore((state) => state.searches[searchKey(settledQuery, pichamberOnly)]);
 
+  const isOffline = results?.offline === true || (results?.status !== 'ready' && featured.offline === true);
+
   // Installed in every project, and in this folder (which also lists the global ones).
   const globalConfig = useExtensionConfig(null)?.config;
   const projectConfig = useExtensionConfig(directory)?.config;
@@ -204,7 +215,13 @@ export function MarketplaceView({
   const listed = (results?.packages ?? []).filter((pkg) => !featuredNames.has(pkg.name));
 
   let resultsBody: React.ReactNode;
-  if (!results || (results.status === 'loading' && results.packages.length === 0)) {
+  if (isOffline) {
+    resultsBody = (
+      <SettingsCallout title="Offline mode">
+        {'Marketplace lookups are disabled while the server is in offline mode. Local folder extension installs still work.'}
+      </SettingsCallout>
+    );
+  } else if (!results || (results.status === 'loading' && results.packages.length === 0)) {
     resultsBody = <p className={SETTINGS_HELPER_CLASS}>{settledQuery ? 'Searching npm…' : 'Loading packages from npm…'}</p>;
   } else if (results.status === 'error' && results.packages.length === 0) {
     resultsBody = (
@@ -338,9 +355,12 @@ export function MarketplaceView({
             <PackageList
               packages={featured.data.packages}
               installed={installed}
+              offline={isOffline}
               onOpenPackage={onOpenPackage}
               onInstall={onInstall}
             />
+          ) : isOffline ? (
+            <p className={SETTINGS_HELPER_CLASS}>{'No featured packages are cached locally.'}</p>
           ) : featured.status === 'error' ? (
             <p className={SETTINGS_HELPER_CLASS}>{'Could not load the featured packages.'}</p>
           ) : featured.data ? (

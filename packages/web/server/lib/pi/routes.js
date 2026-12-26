@@ -64,6 +64,7 @@ export const registerPiRuntimeRoutes = (app, {
   listCustomThemes = listPiCustomThemes,
   updates = packageUpdates,
   updateJobs = createUpdateJobStore(),
+  offlineMode = false,
   smallModelGenerator = async (input) => (await import('./small-model-generation.js')).generateWithSmallModel(input),
   eventHeartbeatMs = 15_000,
   eventStreamMaxBufferedBytes = DEFAULT_EVENT_STREAM_MAX_BUFFERED_BYTES,
@@ -92,7 +93,9 @@ export const registerPiRuntimeRoutes = (app, {
   // and so does the event stream, which starts nothing.
   if (sandboxManager) {
     const OPEN_WHILE_UNKNOWN = /^\/(?:ui-settings|sandbox(?:\/|$)|events(?:\/|$))/;
+    const OPEN_WHEN_OFFLINE = /^\/(?:update-check(?:\/|$)|update-install(?:\/|$)|marketplace(?:\/|$))/;
     app.use('/api/pi', async (req, res, next) => {
+      if (offlineMode && OPEN_WHEN_OFFLINE.test(req.path)) return next();
       if (!sandboxManager.needsReconcile()) return next();
       try {
         await sandboxManager.reconcile();
@@ -109,7 +112,7 @@ export const registerPiRuntimeRoutes = (app, {
   registerSettingsRoutes(route, {
     mainDaemon, piConfigChanged, sandboxManager, trustAsk, settingsStore, uiSettingsStore, listCustomThemes, smallModelGenerator, onPiChamberSettingsChanged,
   });
-  registerUpdateRoutes(route, { updates, updateJobs, uiSettingsStore });
+  registerUpdateRoutes(route, { updates, updateJobs, uiSettingsStore, offlineMode });
   registerProviderRoutes(route, { mainDaemon, piConfigChanged });
   registerResourceRoutes(route, { mainDaemon, daemonForClientDirectory: routing.daemonForClientDirectory, snippetsStore });
   registerEventRoute(app, {

@@ -128,6 +128,8 @@ export interface PiMarketplaceFeaturedResponse {
   packages: PiMarketplacePackage[];
   updated: string | null;
   source: 'remote' | 'builtin';
+  /** True when the server is running with `PICHAMBER_OFFLINE=1` and skipped npm. */
+  offline?: boolean;
 }
 
 /** A package's own page: what its latest manifest says. */

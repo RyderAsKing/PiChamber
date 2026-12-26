@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 const requestedUrls: string[] = [];
 let localDesktop = false;
 let capacitorApp = false;
+let desktopCheckCalls = 0;
+let desktopOffline = false;
+let serverOffline = false;
 // When set, fetches wait on it, so a test can hold one check in flight.
 let fetchGate: Promise<void> | null = null;
 
@@ -17,10 +20,20 @@ mock.module('@/lib/platform', () => ({
 }));
 
 mock.module('@/lib/desktop', () => ({
-  checkForDesktopUpdates: async () => ({
-    available: false,
-    currentVersion: '1.2.0',
-  }),
+  checkForDesktopUpdates: async () => {
+    desktopCheckCalls += 1;
+    if (desktopOffline) {
+      return {
+        available: false,
+        offline: true,
+        currentVersion: '1.2.0',
+      };
+    }
+    return {
+      available: false,
+      currentVersion: '1.2.0',
+    };
+  },
   downloadDesktopUpdate: async () => true,
   restartDesktopApp: async () => true,
   isDesktopLocalOriginActive: () => localDesktop,
@@ -42,6 +55,9 @@ mock.module('@/lib/runtime-fetch', () => ({
     requestedUrls.push(url);
     const gate = fetchGate;
     if (gate) await gate;
+    if (serverOffline) {
+      return new Response(JSON.stringify({ offline: true }), { status: 200 });
+    }
     const isMobileAppCheck = url.includes('appType=mobile-capacitor');
     const isRcAppCheck = isMobileAppCheck && url.includes('channel=rc');
     return new Response(JSON.stringify({
@@ -61,6 +77,9 @@ describe('useUpdateStore remote Electron checks', () => {
     requestedUrls.length = 0;
     localDesktop = false;
     capacitorApp = false;
+    desktopCheckCalls = 0;
+    desktopOffline = false;
+    serverOffline = false;
     useUpdateStore.getState().reset();
   });
 
@@ -163,6 +182,9 @@ describe('useUpdateStore server switches', () => {
     requestedUrls.length = 0;
     localDesktop = false;
     capacitorApp = false;
+    desktopCheckCalls = 0;
+    desktopOffline = false;
+    serverOffline = false;
     useUpdateStore.getState().reset();
   });
 
@@ -192,5 +214,73 @@ describe('useUpdateStore server switches', () => {
     await useUpdateStore.getState().checkForUpdates();
     runtimeChanged?.({ runtimeKey: 'server-a', previousRuntimeKey: 'server-a' });
     expect(useUpdateStore.getState().serverInfo).not.toBeNull();
+  });
+});
+
+describe('useUpdateStore offline mode', () => {
+  beforeEach(() => {
+    requestedUrls.length = 0;
+    desktopCheckCalls = 0;
+    desktopOffline = false;
+    localDesktop = false;
+    capacitorApp = false;
+    serverOffline = true;
+    fetchGate = null;
+    useUpdateStore.getState().reset();
+  });
+
+  test('starts desktop check in parallel with server check on online local desktop', async () => {
+    localDesktop = true;
+    serverOffline = false;
+    let releaseFetch!: () => void;
+    fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+
+    const pending = useUpdateStore.getState().checkForUpdates();
+    await Promise.resolve();
+    expect(desktopCheckCalls).toBe(1);
+
+    releaseFetch();
+    await pending;
+    const state = useUpdateStore.getState();
+    expect(state.info).toMatchObject({ available: false, currentVersion: '1.2.0' });
+    expect(state.serverInfo).toBeNull();
+  });
+
+  test('marks local desktop update check offline when Electron or local server reports offline mode', async () => {
+    localDesktop = true;
+    desktopOffline = true;
+
+    await useUpdateStore.getState().checkForUpdates();
+
+    const state = useUpdateStore.getState();
+    expect(desktopCheckCalls).toBe(1);
+    expect(state.info).toMatchObject({ available: false, offline: true });
+    expect(state.serverInfo).toBeNull();
+  });
+
+  test('keeps serverInfo offline on remote desktop while allowing client check', async () => {
+    localDesktop = false;
+
+    await useUpdateStore.getState().checkForUpdates();
+
+    const state = useUpdateStore.getState();
+    expect(desktopCheckCalls).toBe(1);
+    expect(state.info).toMatchObject({ available: false, currentVersion: '1.2.0' });
+    expect(state.serverInfo).toMatchObject({ available: false, offline: true });
+  });
+
+  test('clears a stale local desktop offline result when switching to a remote endpoint', async () => {
+    localDesktop = true;
+    await useUpdateStore.getState().checkForUpdates();
+    expect(useUpdateStore.getState().info).toMatchObject({ available: false, offline: true });
+
+    runtimeChanged?.({ runtimeKey: 'remote-server', previousRuntimeKey: 'local-server' });
+
+    const state = useUpdateStore.getState();
+    expect(state.info).toBeNull();
+    expect(state.available).toBe(false);
+    expect(state.serverInfo).toBeNull();
   });
 });

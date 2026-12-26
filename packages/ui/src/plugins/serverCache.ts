@@ -26,6 +26,8 @@ interface CacheRead<E extends CacheEntry, Answer> {
   read: (runtimeKey: string) => Promise<Answer>;
   /** What the answer changes. `overtakenBy` holds the keys written since the read began. */
   merge: (answer: Answer, current: E, overtakenBy: string[]) => Partial<E>;
+  /** Extra entry fields recorded when `read` rejects. */
+  onError?: (error: unknown) => Partial<E>;
   maxAgeMs: number;
   force?: boolean;
 }
@@ -70,7 +72,7 @@ export const createServerCache = () => {
     },
     isLatestWrite: (key: string, write: number) => lastWrite.get(key) === write,
     /** Read one entry unless it is fresh. A failure keeps its data and says so. */
-    load: <E extends CacheEntry, Answer>({ key, empty, get, put, read, merge, maxAgeMs, force }: CacheRead<E, Answer>): Promise<void> => {
+    load: <E extends CacheEntry, Answer>({ key, empty, get, put, read, merge, onError, maxAgeMs, force }: CacheRead<E, Answer>): Promise<void> => {
       const entry = get();
       if (!force && entry?.status === 'ready' && Date.now() - entry.loadedAt < maxAgeMs) return Promise.resolve();
       return once(key, async ({ runtimeKey, isCurrent }) => {
@@ -83,7 +85,14 @@ export const createServerCache = () => {
           const overtakenBy = [...lastWrite].flatMap(([written, write]) => (write > writesBefore ? [written] : []));
           put({ ...now(), status: 'ready', error: null, loadedAt: Date.now(), ...merge(answer, now(), overtakenBy) });
         } catch (error) {
-          if (isCurrent()) put({ ...now(), status: 'error', error: describeSandboxSendError(error) ?? errorMessage(error, 'Could not reach the server.') });
+          if (isCurrent()) {
+            put({
+              ...now(),
+              status: 'error',
+              error: describeSandboxSendError(error) ?? errorMessage(error, 'Could not reach the server.'),
+              ...onError?.(error),
+            });
+          }
         }
       });
     },

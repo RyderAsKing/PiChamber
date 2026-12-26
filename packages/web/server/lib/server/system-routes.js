@@ -36,7 +36,7 @@ const allocateLoopbackPort = () => new Promise((resolve, reject) => {
  * and 'host' otherwise; `serverDistribution` is the Linux distribution id or
  * undefined.
  */
-export const registerServerStatusRoutes = (app, { origin, apiOnly, serverStartedAt, getServerPort, getServerId, gracefulShutdown, requireApiAuth }) => {
+export const registerServerStatusRoutes = (app, { origin, apiOnly, offlineMode = false, serverStartedAt, getServerPort, getServerId, gracefulShutdown, requireApiAuth }) => {
   // The server's identity is a hash of its public signing key, not a secret. A
   // client checks with it that an address it learned belongs to the server it
   // knows, before it sends its bearer token there. A failure to read it never
@@ -56,7 +56,7 @@ export const registerServerStatusRoutes = (app, { origin, apiOnly, serverStarted
   });
 
   app.get('/api/system/info', (_req, res) => {
-    res.json({ ...origin, pid: process.pid, startedAt: serverStartedAt, port: getServerPort(), tunnelUrl: null });
+    res.json({ ...origin, offlineMode: Boolean(offlineMode), pid: process.pid, startedAt: serverStartedAt, port: getServerPort(), tunnelUrl: null });
   });
 
   // A hint only: another process can take the port before the caller binds it.
