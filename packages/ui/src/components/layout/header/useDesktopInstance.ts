@@ -66,6 +66,7 @@ const readRemoteUpdate = async (): Promise<UpdateInfo> => {
     packageManager: data.packageManager,
     updateCommand: data.updateCommand,
     channel: data.channel === 'rc' ? 'rc' : 'stable',
+    ...(data.offline === true ? { offline: true } : {}),
   };
 };
 

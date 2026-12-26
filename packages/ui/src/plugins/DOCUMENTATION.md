@@ -124,7 +124,12 @@ access and asks where to load it. The server side is
   `latest` (newest version per npm name, from any answer that carried one,
   and from `loadVersions`). Answers stay fresh for 5 minutes. A failed first
   search is `status: 'error'`, not empty; a failed further page keeps the
-  pages before it (`moreFailed`). A runtime switch clears it.
+  pages before it (`moreFailed`). When the server answers with `offline: true`
+  or `MARKETPLACE_OFFLINE` (refused before contacting npm), `MarketplaceView`
+  and `MarketplacePackagePage` show an explicit "Offline mode" state (instead
+  of a network error), `loadVersions` avoids re-querying until a runtime
+  switch, and local folder extension installs remain unaffected. A runtime
+  switch clears it.
 - `marketplace.ts` holds the pure rules: `npmNameOf(pkg)`,
   `installedByName` (a project's package wins over the same name globally),
   `availableUpdate` (installed, unpinned npm packages whose version is

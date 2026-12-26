@@ -15,6 +15,7 @@ export interface StartWebUiServerOptions {
   attachSignals?: boolean;
   exitOnShutdown?: boolean;
   uiPassword?: string | null;
+  offline?: boolean;
 }
 
 export declare function startWebUiServer(

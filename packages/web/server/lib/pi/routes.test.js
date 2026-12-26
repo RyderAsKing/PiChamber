@@ -852,3 +852,69 @@ describe('extension config answers', () => {
     expect(await list(answer)).toEqual({ status: 503, body: { error: { code: 'DAEMON_PROTOCOL_MISMATCH' } } });
   });
 });
+
+describe('offline mode update routes', () => {
+  it('skips update checks and refuses update installs when offlineMode is enabled', async () => {
+    const updates = {
+      normalizeServerUpdateChannel,
+      checkForUpdates: vi.fn(() => { throw new Error('must not run'); }),
+      launchUpdateCommand: vi.fn(() => { throw new Error('must not run'); }),
+      getUpdateCapability: vi.fn(() => { throw new Error('must not run'); }),
+      getCurrentVersion: vi.fn(() => '1.1.4'),
+    };
+    const call = await startRoutes(fakeDaemon(), { offlineMode: true, updates });
+
+    expect(await call('GET', '/update-check?appType=web')).toEqual({
+      status: 200,
+      body: { offline: true },
+    });
+    expect(await call('POST', '/update-install')).toEqual({
+      status: 409,
+      body: {
+        success: false,
+        code: 'OFFLINE_MODE',
+        error: 'Updates are disabled in offline mode.',
+        commands: [],
+      },
+    });
+    expect(updates.checkForUpdates).not.toHaveBeenCalled();
+    expect(updates.launchUpdateCommand).not.toHaveBeenCalled();
+    expect(updates.getUpdateCapability).not.toHaveBeenCalled();
+  });
+
+  it('serves offline responses even when sandbox settings fail to reconcile', async () => {
+    const reconcile = vi.fn(async () => {
+      throw Object.assign(new Error('unreadable settings'), { code: 'EACCES' });
+    });
+    const app = express();
+    app.use(express.json());
+    registerPiRuntimeRoutes(app, {
+      getPiSessionDaemonRuntime: () => fakeDaemon(),
+      offlineMode: true,
+      sandboxManager: {
+        needsReconcile: () => true,
+        reconcile,
+        routeDirectory: async (directory) => directory,
+        configChanged: async () => {},
+      },
+    });
+    app.get('/api/pi/marketplace/search', (_req, res) => {
+      res.status(503).json({ error: { code: 'MARKETPLACE_OFFLINE' } });
+    });
+    const origin = await serve(app);
+
+    const checkResponse = await fetch(`${origin}/api/pi/update-check?appType=web`);
+    expect(checkResponse.status).toBe(200);
+    await expect(checkResponse.json()).resolves.toEqual({ offline: true });
+
+    const installResponse = await fetch(`${origin}/api/pi/update-install`, { method: 'POST' });
+    expect(installResponse.status).toBe(409);
+    await expect(installResponse.json()).resolves.toMatchObject({ code: 'OFFLINE_MODE' });
+
+    const marketResponse = await fetch(`${origin}/api/pi/marketplace/search?q=test`);
+    expect(marketResponse.status).toBe(503);
+    await expect(marketResponse.json()).resolves.toEqual({ error: { code: 'MARKETPLACE_OFFLINE' } });
+
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+});

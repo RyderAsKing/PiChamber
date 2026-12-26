@@ -31,9 +31,13 @@ const UpdateButton: React.FC = () => {
   const show = async () => {
     if (!update.info) {
       await update.checkForUpdates();
-      const { available, error } = useUpdateStore.getState();
+      const { available, error, info, serverInfo } = useUpdateStore.getState();
       if (error) {
         toast.error('Failed to check for updates', { description: error });
+        return;
+      }
+      if (info?.offline || serverInfo?.offline) {
+        toast.info('Offline mode is enabled');
         return;
       }
       if (!available) {

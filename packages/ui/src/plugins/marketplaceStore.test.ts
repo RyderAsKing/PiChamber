@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import type {
   PiMarketplaceFeaturedResponse,
   PiMarketplacePackage,
+  PiMarketplacePackageDetail,
   PiMarketplaceSearchResponse,
 } from '@/lib/pi/protocol';
 
@@ -17,15 +18,16 @@ let featuredImpl: () => Promise<PiMarketplaceFeaturedResponse> = async () => {
 let versionsImpl: (names: string[]) => Promise<{ versions: Record<string, string> }> = async () => {
   throw new Error('unset');
 };
+let detailImpl: (name: string) => Promise<PiMarketplacePackageDetail> = async () => {
+  throw new Error('unset');
+};
 let runtimeKey = 'runtime-1';
 
 mock.module('@/lib/pi/client', () => ({
   piClient: {
     searchMarketplace: (input: SearchInput) => searchImpl(input),
     getMarketplaceFeatured: () => featuredImpl(),
-    getMarketplacePackage: async () => {
-      throw new Error('unset');
-    },
+    getMarketplacePackage: (name: string) => detailImpl(name),
     getMarketplaceVersions: (names: string[]) => versionsImpl(names),
   },
 }));
@@ -142,5 +144,57 @@ describe('useMarketplaceStore', () => {
     await search;
     expect(store().searches).toEqual({});
     expect(store().latest).toEqual({});
+  });
+
+  test('records offline state for MARKETPLACE_OFFLINE errors and offline featured responses', async () => {
+    const offlineError = Object.assign(new Error('offline'), { code: 'MARKETPLACE_OFFLINE' });
+    searchImpl = async () => {
+      throw offlineError;
+    };
+    detailImpl = async () => {
+      throw offlineError;
+    };
+    featuredImpl = async () => ({
+      packages: [{
+        name: 'pi-first',
+        keywords: [],
+        pichamberKeyword: false,
+        links: { npm: 'https://www.npmjs.com/package/pi-first' },
+        unavailable: true,
+      }],
+      source: 'builtin',
+      updated: '2026-11-18',
+      offline: true,
+    });
+
+    await store().search('lens', false);
+    await store().loadDetail('pi-first');
+    await store().loadFeatured();
+
+    expect(store().searches[searchKey('lens', false)]).toMatchObject({ status: 'error', offline: true });
+    expect(store().details['pi-first']).toMatchObject({ status: 'error', offline: true });
+    expect(store().featured).toMatchObject({ status: 'ready', offline: true });
+  });
+
+  test('does not re-query versions after MARKETPLACE_OFFLINE until runtime switch', async () => {
+    const asked: string[][] = [];
+    const offlineError = Object.assign(new Error('offline'), { code: 'MARKETPLACE_OFFLINE' });
+    versionsImpl = async (names) => {
+      asked.push(names);
+      throw offlineError;
+    };
+
+    await store().loadVersions(['a', 'b']);
+    await store().loadVersions(['a', 'b']);
+    expect(asked).toEqual([['a', 'b']]);
+
+    store().resetForRuntimeSwitch();
+    versionsImpl = async (names) => {
+      asked.push(names);
+      return { versions: { a: '2.0.0' } };
+    };
+    await store().loadVersions(['a']);
+    expect(asked).toEqual([['a', 'b'], ['a']]);
+    expect(store().latest).toEqual({ a: '2.0.0' });
   });
 });
