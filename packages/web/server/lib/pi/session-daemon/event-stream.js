@@ -5,11 +5,12 @@ import { randomUUID } from 'node:crypto';
 import { SESSION_DAEMON_PROTOCOL_VERSION, SessionDaemonProtocolError } from './ipc-protocol.js';
 import { createSessionReplayLog } from './session-replay.js';
 
+export const serializeFrame = (frame) => `${JSON.stringify({ protocolVersion: SESSION_DAEMON_PROTOCOL_VERSION, ...frame })}\n`;
 export const writeLine = (socket, line) => {
-  if (!socket.destroyed) socket.write(line);
+  if (!socket.destroyed && !socket.writableEnded) socket.write(line);
 };
 export const writeFrame = (socket, frame) => {
-  writeLine(socket, `${JSON.stringify({ protocolVersion: SESSION_DAEMON_PROTOCOL_VERSION, ...frame })}\n`);
+  writeLine(socket, serializeFrame(frame));
 };
 
 /**
@@ -75,6 +76,7 @@ export const createEventStream = ({ isDraft, defaultSessionId, defaultDirectory,
       clients.add(socket);
       const detach = () => clients.delete(socket);
       socket.on('close', detach);
+      socket.on('finish', detach);
       socket.on('error', detach);
       writeFrame(socket, { kind: 'authenticated' });
       const text = (value) => (typeof value === 'string' && value.length > 0 ? value : undefined);
