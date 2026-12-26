@@ -17,6 +17,10 @@ type ConnectionRecord = {
   serverId: string;
   initializationOptions?: Record<string, unknown>;
   releaseCount: number;
+  /** Successful `acquire` calls for this connection. */
+  acquireCount: number;
+  /** Acquired successes minus releases: the connection's live refcount. */
+  refCount: number;
 };
 
 const catalogs = new Map<string, LspServersResponse | Error>();
@@ -25,6 +29,9 @@ const trustCalls: string[] = [];
 const toastCalls: Array<{ kind: 'warning' | 'error'; message: string; options?: unknown }> = [];
 const connections = new Map<string, ConnectionRecord>();
 const acquires: AcquireRecord[] = [];
+const acquireAttempts: string[] = [];
+// Model a synchronous acquisition failure for one server id with the exact error.
+const failingAcquireServerIds = new Map<string, Error>();
 const releasedServerIds: string[] = [];
 let extensionSeq = 0;
 
@@ -36,6 +43,7 @@ mock.module('./api', () => ({
     if (!catalog) throw new Error(`Missing test catalog for ${directory}`);
     return catalog;
   },
+  saveLspConfig: async () => ({ servers: [], trustedDirectories: [] }),
   trustLspDirectory: async (directory: string) => {
     trustCalls.push(directory);
     return [directory];
@@ -43,6 +51,7 @@ mock.module('./api', () => ({
 }));
 
 mock.module('./connection', () => ({
+  resetLspConnections: () => {},
   getLspConnection: (
     directory: string,
     serverId: string,
@@ -51,20 +60,33 @@ mock.module('./connection', () => ({
     const key = `${directory}\0${serverId}`;
     let record = connections.get(key);
     if (!record) {
-      record = { directory, serverId, initializationOptions, releaseCount: 0 };
+      record = {
+        directory,
+        serverId,
+        initializationOptions,
+        releaseCount: 0,
+        acquireCount: 0,
+        refCount: 0,
+      };
       connections.set(key, record);
     }
     const connectionRecord = record;
 
     return {
       acquire: (fileUri: string, languageId?: string, options?: PluginOptions) => {
+        acquireAttempts.push(serverId);
+        const failure = failingAcquireServerIds.get(serverId);
+        if (failure) throw failure;
         extensionSeq += 1;
         const extension = { plugin: serverId, seq: extensionSeq } as unknown as Extension;
+        connectionRecord.acquireCount += 1;
+        connectionRecord.refCount = connectionRecord.acquireCount - connectionRecord.releaseCount;
         acquires.push({ serverId, fileUri, languageId, options, extension });
         return extension;
       },
       release: () => {
         connectionRecord.releaseCount += 1;
+        connectionRecord.refCount = connectionRecord.acquireCount - connectionRecord.releaseCount;
         releasedServerIds.push(serverId);
       },
     };
@@ -82,7 +104,8 @@ mock.module('@/components/ui/toast', () => ({
   },
 }));
 
-const { resolveLspEditorExtension, clearLspServerCatalogCache } = await import('./useLspEditorExtension');
+const { resolveLspEditorExtension } = await import('./resolveLspEditorExtension');
+const { clearLspServerCatalogCache } = await import('./serverCatalog');
 
 const createServer = (overrides: Partial<LspServerInfo> = {}): LspServerInfo => ({
   id: 'typescript',
@@ -113,6 +136,18 @@ const connectionFor = (directory: string, serverId: string): ConnectionRecord =>
   return record;
 };
 
+const recordFor = (directory: string, serverId: string): ConnectionRecord | undefined =>
+  connections.get(`${directory}\0${serverId}`);
+
+const acquireCountFor = (directory: string, serverId: string): number =>
+  recordFor(directory, serverId)?.acquireCount ?? 0;
+
+const releaseCountFor = (directory: string, serverId: string): number =>
+  recordFor(directory, serverId)?.releaseCount ?? 0;
+
+const refCountFor = (directory: string, serverId: string): number =>
+  recordFor(directory, serverId)?.refCount ?? 0;
+
 beforeEach(() => {
   catalogs.clear();
   fetchCalls.length = 0;
@@ -120,6 +155,8 @@ beforeEach(() => {
   toastCalls.length = 0;
   connections.clear();
   acquires.length = 0;
+  acquireAttempts.length = 0;
+  failingAcquireServerIds.clear();
   releasedServerIds.length = 0;
   extensionSeq = 0;
   clearLspServerCatalogCache();
@@ -320,6 +357,73 @@ describe('resolveLspEditorExtension', () => {
     expect(connectionFor(directory, 'one').releaseCount).toBe(1);
     expect(connectionFor(directory, 'two').releaseCount).toBe(1);
     expect(connectionFor(directory, 'three').releaseCount).toBe(1);
+  });
+
+  test('rolls back the first acquisition and leaves no handle when the second server acquire throws', async () => {
+    const directory = '/repo-rollback-second';
+    const failure = new Error('could not create the second plugin');
+    useCatalog(directory, [
+      createServer({ id: 'one', extensions: { ts: 'typescript' } }),
+      createServer({ id: 'two', extensions: { ts: 'typescriptreact' } }),
+      createServer({ id: 'three', extensions: { ts: 'javascript' } }),
+    ]);
+    failingAcquireServerIds.set('two', failure);
+
+    const outcome = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    ).then(
+      (handle) => ({ kind: 'resolved' as const, handle }),
+      (error: unknown) => ({ kind: 'rejected' as const, error }),
+    );
+
+    expect(outcome.kind).toBe('rejected');
+    if (outcome.kind !== 'rejected') return;
+    expect(outcome.error).toBe(failure);
+    // The third server is never reached after the synchronous failure.
+    expect(acquireAttempts).toEqual(['one', 'two']);
+    expect(acquires.map((call) => call.serverId)).toEqual(['one']);
+    expect(acquireCountFor(directory, 'three')).toBe(0);
+    expect(releasedServerIds).toEqual(['one']);
+    expect(releaseCountFor(directory, 'one')).toBe(1);
+    expect(releaseCountFor(directory, 'two')).toBe(0);
+    expect(releaseCountFor(directory, 'three')).toBe(0);
+    expect(refCountFor(directory, 'one')).toBe(0);
+    expect(refCountFor(directory, 'two')).toBe(0);
+    expect(refCountFor(directory, 'three')).toBe(0);
+  });
+
+  test('rolls back both earlier acquisitions and leaves no handle when the third server acquire throws', async () => {
+    const directory = '/repo-rollback-third';
+    const failure = new Error('could not create the third plugin');
+    useCatalog(directory, [
+      createServer({ id: 'one', extensions: { ts: 'typescript' } }),
+      createServer({ id: 'two', extensions: { ts: 'typescriptreact' } }),
+      createServer({ id: 'three', extensions: { ts: 'javascript' } }),
+    ]);
+    failingAcquireServerIds.set('three', failure);
+
+    const outcome = await resolveLspEditorExtension(
+      { directory, filePath: `${directory}/src/app.ts` },
+      signal(),
+    ).then(
+      (handle) => ({ kind: 'resolved' as const, handle }),
+      (error: unknown) => ({ kind: 'rejected' as const, error }),
+    );
+
+    expect(outcome.kind).toBe('rejected');
+    if (outcome.kind !== 'rejected') return;
+    expect(outcome.error).toBe(failure);
+    expect(acquireAttempts).toEqual(['one', 'two', 'three']);
+    expect(acquires.map((call) => call.serverId)).toEqual(['one', 'two']);
+    expect([...releasedServerIds].sort()).toEqual(['one', 'two']);
+    expect(releasedServerIds).toHaveLength(2);
+    expect(releaseCountFor(directory, 'one')).toBe(1);
+    expect(releaseCountFor(directory, 'two')).toBe(1);
+    expect(releaseCountFor(directory, 'three')).toBe(0);
+    expect(refCountFor(directory, 'one')).toBe(0);
+    expect(refCountFor(directory, 'two')).toBe(0);
+    expect(refCountFor(directory, 'three')).toBe(0);
   });
 
   test('keeps single-server behavior: acquires the one match and releases it once', async () => {

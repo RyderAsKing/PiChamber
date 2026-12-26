@@ -360,7 +360,7 @@ describe('LspConnection', () => {
 
   test('revives a connection disposed by the idle close when it is acquired again', async () => {
     const harness = createHarness();
-    harness.connection.acquire('file:///repo/a.ts', 'typescript');
+    const firstExtension = harness.connection.acquire('file:///repo/a.ts', 'typescript');
     await flush();
     harness.connectCalls[0].deferred.resolve(undefined);
     await flush();
@@ -372,7 +372,7 @@ describe('LspConnection', () => {
     expect(harness.connection.state).toBe('disposed');
     expect(harness.openTransportCalls()).toBe(1);
 
-    harness.connection.acquire('file:///repo/a.ts', 'typescript');
+    const revivedExtension = harness.connection.acquire('file:///repo/a.ts', 'typescript');
     await flush();
 
     expect(harness.connection.refs).toBe(1);
@@ -380,6 +380,13 @@ describe('LspConnection', () => {
     expect(harness.openTransportCalls()).toBe(2);
     expect(harness.connectCalls).toHaveLength(2);
     expect(harness.handles).toHaveLength(2);
+    // The revived connection starts a fresh connect cycle, not a stale state.
+    expect(harness.connection.state).toBe('connecting');
+    // The revived connection resolves a workspace file through a new client
+    // and hands out the new plugin extension rather than reusing the old one.
+    expect(harness.createClientCalls()).toBe(2);
+    expect(revivedExtension).toBe(harness.pluginCalls[1].extension);
+    expect(revivedExtension).not.toBe(firstExtension);
 
     harness.connectCalls[1].deferred.resolve(undefined);
     await flush();

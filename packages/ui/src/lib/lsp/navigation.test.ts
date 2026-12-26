@@ -2,16 +2,22 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import { keymap, type EditorView } from '@codemirror/view';
 import type { LspPosition, LspRange } from './codeLens';
-import type { LspLocation, NavigationDecision } from './navigation';
+import type { LspLocation, NavigationDecision, RevealLocation } from './navigation';
 
 // This suite runs without a DOM. It covers the pure contract helpers and drives
 // `navigateSymbol` / `navigationExtension` through a fake CodeMirror view plus a
 // mocked `@acode.app/lsp-client` module, so request ordering, the reference vs
-// definition decision, and the stale-response guard are observable here.
+// definition decision, the workspace fallback and the stale-response guard are
+// observable here. The mocked `jumpToDefinition` command models the library's
+// second `textDocument/definition` request so the old duplicate-request flow
+// would still be detected.
 //
 // Left to real-app verification: actual key/mouse delivery by CodeMirror and
 // the browser, `view.posAtCoords` geometry, selection scrolling/focus, the real
-// LSP servers' `textDocument/definition` responses, and the reference panel UI.
+// LSP servers' `textDocument/definition` responses, the reference panel UI, and
+// which files a real workspace's `displayFile` can show.
+
+type DisplayFileStub = (uri: string) => Promise<unknown>;
 
 type FakeLspPlugin = {
   uri: string;
@@ -22,11 +28,17 @@ type FakeLspPlugin = {
   reportError: (message: string, error: unknown) => void;
   clear: () => void;
   client: {
-    hasCapability: (capability: string) => boolean;
+    /** Absent when a test models a client without the capability probe. */
+    hasCapability?: (capability: string) => boolean | null;
     sync: () => void;
     request: (method: string, params: unknown) => Promise<unknown>;
+    /** Absent when a test models a client without a workspace. */
+    workspace?: { displayFile: (uri: string) => Promise<unknown> };
   };
 };
+
+/** `owner` is the plugin whose client asked for the view, so routing is observable. */
+type DisplayFileCall = { uri: string; owner: string };
 
 type DefinitionRequest = {
   method: string;
@@ -46,12 +58,13 @@ const lookups: Array<{ view: unknown; feature: string }> = [];
 const events: string[] = [];
 const definitionRequests: DefinitionRequest[] = [];
 const commandCalls: CommandCall[] = [];
+const displayFileCalls: DisplayFileCall[] = [];
 let pluginsByFeature: Record<string, FakeLspPlugin | null> = {};
 let syncCalls = 0;
 // The real `jumpToDefinition(view)` issues its own `textDocument/definition`
-// request. Tests that care about the request count turn this on so the mock
-// models that second request; the default keeps older tests unchanged.
-let jumpToDefinitionRequestsDefinition = false;
+// request. The mock models that second request so a regression back to the
+// library command shows up as an extra definition request.
+let jumpToDefinitionRequestsDefinition = true;
 
 // Plugins attached to one specific view, in descending priority order, so a test
 // can model several servers on one editor or one server per editor.
@@ -139,18 +152,34 @@ const createFakePlugin = (
     supportsDefinition?: boolean;
     /** Whether this plugin's own options enable the `references` feature. */
     supportsReferences?: boolean;
-    /** Whether the server advertises `definitionProvider`. */
-    definitionProvider?: boolean;
-    /** Whether the server advertises `referencesProvider`. */
-    referencesProvider?: boolean;
+    /**
+     * Whether the server advertises `definitionProvider`; `null` models the
+     * library's uninitialized answer while `serverCapabilities` is unset.
+     */
+    definitionProvider?: boolean | null;
+    /** Same as `definitionProvider` for `referencesProvider`. */
+    referencesProvider?: boolean | null;
+    /** Set to false to model a client that exposes no capability probe. */
+    hasCapabilityProbe?: boolean;
+    /** Answer for the owning client's workspace; resolves null (no view) by default. */
+    displayFile?: DisplayFileStub;
+    /** Set to false to model a client without a workspace. */
+    hasWorkspace?: boolean;
   } = {},
 ): FakeLspPlugin => {
   const supportsDefinition = options.supportsDefinition ?? true;
   const supportsReferences = options.supportsReferences ?? true;
-  const capabilities: Record<string, boolean> = {
-    definitionProvider: options.definitionProvider ?? true,
-    referencesProvider: options.referencesProvider ?? true,
+  const capabilities: Record<string, boolean | null> = {
+    definitionProvider: options.definitionProvider === undefined ? true : options.definitionProvider,
+    referencesProvider: options.referencesProvider === undefined ? true : options.referencesProvider,
   };
+  const hasCapabilityProbe = options.hasCapabilityProbe ?? true;
+  const capabilityValue = (capability: string): boolean | null => {
+    const value = capabilities[capability];
+    return value === undefined ? true : value;
+  };
+  const hasWorkspace = options.hasWorkspace ?? true;
+  const displayFile = options.displayFile ?? (() => Promise.resolve(null));
   const uri = options.uri ?? 'file:///workspace/demo.ts';
   return {
     uri,
@@ -167,7 +196,7 @@ const createFakePlugin = (
       events.push('clear');
     },
     client: {
-      hasCapability: (capability: string) => capabilities[capability] ?? true,
+      ...(hasCapabilityProbe ? { hasCapability: capabilityValue } : {}),
       sync: () => {
         syncCalls += 1;
         events.push('sync');
@@ -178,6 +207,16 @@ const createFakePlugin = (
           definitionRequests.push({ method, params, uri, resolve, reject });
         });
       },
+      ...(hasWorkspace
+        ? {
+            workspace: {
+              displayFile: (targetUri: string) => {
+                displayFileCalls.push({ uri: targetUri, owner: uri });
+                return displayFile(targetUri);
+              },
+            },
+          }
+        : {}),
     },
   };
 };
@@ -186,9 +225,9 @@ const DOCUMENT = 'const x = 1;\nfoo();\n';
 /** Offset of the `o` in `foo()` on the second line. */
 const CURSOR_OFFSET = 15;
 
-const createFakeView = (options: { head?: number; posAtCoords?: number | null } = {}) => {
+const createFakeView = (options: { head?: number; posAtCoords?: number | null; doc?: string } = {}) => {
   let state = EditorState.create({
-    doc: DOCUMENT,
+    doc: options.doc ?? DOCUMENT,
     selection: { anchor: options.head ?? 0 },
   });
   const dispatches: unknown[] = [];
@@ -210,6 +249,22 @@ const createFakeView = (options: { head?: number; posAtCoords?: number | null } 
 /** Let chained promise callbacks settle without touching real timers. */
 const settle = async (): Promise<void> => {
   for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+};
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+};
+
+const createDeferred = <T,>(): Deferred<T> => {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 };
 
 const createMouseEvent = (
@@ -277,10 +332,11 @@ beforeEach(() => {
   events.length = 0;
   definitionRequests.length = 0;
   commandCalls.length = 0;
+  displayFileCalls.length = 0;
   pluginsByFeature = {};
   attachedByView.clear();
   syncCalls = 0;
-  jumpToDefinitionRequestsDefinition = false;
+  jumpToDefinitionRequestsDefinition = true;
 });
 
 describe('rangeContainsPosition', () => {
@@ -655,10 +711,10 @@ describe('navigateSymbol', () => {
     );
   });
 
-  test('jumps to the definition when the server points at another document', async () => {
+  test('hands another-document definition to the owning workspace instead of jumping', async () => {
     const plugin = createFakePlugin();
     pluginsByFeature = { definition: plugin };
-    const { view } = createFakeView({ head: CURSOR_OFFSET });
+    const { view, dispatches } = createFakeView({ head: CURSOR_OFFSET });
 
     expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
     await settle();
@@ -667,8 +723,10 @@ describe('navigateSymbol', () => {
     ]);
     await settle();
 
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
-    expect(commandCalls[0]?.view).toBe(view);
+    expect(displayFileCalls).toEqual([{ uri: 'file:///workspace/other.ts', owner: plugin.uri }]);
+    expect(dispatches).toHaveLength(0);
+    expect(commandCalls).toHaveLength(0);
+    expectSingleDefinitionRequest();
   });
 
   test('shows references when the server returns the declaration under the cursor', async () => {
@@ -709,7 +767,9 @@ describe('navigateSymbol', () => {
     for (const value of [null, undefined, [], 'not-a-location']) {
       definitionRequests.length = 0;
       commandCalls.length = 0;
-      const { view } = createFakeView({ head: CURSOR_OFFSET });
+      displayFileCalls.length = 0;
+      events.length = 0;
+      const { view, dispatches } = createFakeView({ head: CURSOR_OFFSET });
 
       expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
       await settle();
@@ -717,7 +777,10 @@ describe('navigateSymbol', () => {
       definitionRequests[0].resolve(value);
       await settle();
 
+      expect(dispatches).toHaveLength(0);
+      expect(displayFileCalls).toHaveLength(0);
       expect(commandCalls).toHaveLength(0);
+      expectSingleDefinitionRequest();
     }
   });
 
@@ -738,7 +801,7 @@ describe('navigateSymbol', () => {
   test('ignores a stale definition response from an earlier navigation', async () => {
     const plugin = createFakePlugin();
     pluginsByFeature = { definition: plugin };
-    const { view } = createFakeView({ head: CURSOR_OFFSET });
+    const { view, dispatches, currentState } = createFakeView({ head: CURSOR_OFFSET });
 
     expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
     await settle();
@@ -747,29 +810,31 @@ describe('navigateSymbol', () => {
     expect(definitionRequests).toHaveLength(2);
 
     // The newer navigation resolves first and wins.
-    definitionRequests[1].resolve([
-      location('file:///workspace/other.ts', span(pos(0, 0), pos(0, 3))),
-    ]);
+    definitionRequests[1].resolve([location(plugin.uri, span(pos(0, 3), pos(0, 5)))]);
     await settle();
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
+    expect(currentState().selection.main.head).toBe(3);
 
     // The older response would have chosen references; it must be dropped.
     definitionRequests[0].resolve([location(plugin.uri, span(pos(0, 10), pos(0, 20)))]);
     await settle();
 
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
+    expect(currentState().selection.main.head).toBe(3);
+    expect(dispatches).toHaveLength(1);
+    expect(commandCalls).toHaveLength(0);
   });
 
   test('contains a rejected definition request without running a command', async () => {
     const plugin = createFakePlugin();
     pluginsByFeature = { definition: plugin };
-    const { view } = createFakeView({ head: CURSOR_OFFSET });
+    const { view, dispatches } = createFakeView({ head: CURSOR_OFFSET });
 
     expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
     await settle();
     definitionRequests[0].reject(new Error('server unavailable'));
     await settle();
 
+    expect(dispatches).toHaveLength(0);
+    expect(displayFileCalls).toHaveLength(0);
     expect(commandCalls).toHaveLength(0);
   });
 });
@@ -883,8 +948,9 @@ describe('navigateSymbol plugin selection', () => {
     ]);
     await settle();
 
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
-    expect(commandCalls[0]?.view).toBe(view);
+    // The fallback must ask the plugin that served the request, not another server.
+    expect(displayFileCalls).toEqual([{ uri: 'file:///workspace/other.ts', owner: capable.uri }]);
+    expect(commandCalls).toHaveLength(0);
   });
 
   test('does not consume the gesture when no attached plugin can serve definition or references', () => {
@@ -923,6 +989,65 @@ describe('navigateSymbol plugin selection', () => {
     expect(commandCalls.map((call) => call.command)).toEqual(['findReferences']);
     expect(commandCalls[0]?.view).toBe(view);
   });
+
+  test('skips a higher-priority plugin whose definition capability is not yet known', async () => {
+    // The library answers `null` while the server's capabilities are unset. The
+    // uninitialized server must not steal the gesture from a ready server.
+    const uninitialized = createFakePlugin({
+      uri: 'file:///workspace/uninitialized.ts',
+      definitionProvider: null,
+      referencesProvider: null,
+    });
+    const ready = createFakePlugin({ uri: 'file:///workspace/ready.ts' });
+    const { view } = createFakeView({ head: CURSOR_OFFSET });
+    attachPlugins(view, [uninitialized, ready]);
+
+    expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
+    await settle();
+
+    expect(definitionRequests).toHaveLength(1);
+    expect(definitionRequests[0].uri).toBe(ready.uri);
+    expect(definitionRequests[0].uri).not.toBe(uninitialized.uri);
+    expect(definitionRequests[0].method).toBe('textDocument/definition');
+    expect(definitionRequests[0].params).toEqual({
+      textDocument: { uri: ready.uri },
+      position: { line: 0, character: CURSOR_OFFSET },
+    });
+  });
+
+  test('does not consume the gesture when every attached plugin answers null for both capabilities', () => {
+    const uninitializedDefinition = createFakePlugin({
+      uri: 'file:///workspace/uninitialized-a.ts',
+      definitionProvider: null,
+      referencesProvider: null,
+    });
+    const uninitializedReferences = createFakePlugin({
+      uri: 'file:///workspace/uninitialized-b.ts',
+      definitionProvider: null,
+      referencesProvider: null,
+    });
+    const { view } = createFakeView({ head: CURSOR_OFFSET });
+    attachPlugins(view, [uninitializedDefinition, uninitializedReferences]);
+
+    expect(navigateSymbol(view as unknown as EditorView)).toBe(false);
+    expect(definitionRequests).toHaveLength(0);
+    expect(commandCalls).toHaveLength(0);
+  });
+
+  test('keeps permissive navigation for a client without a capability probe', async () => {
+    const legacy = createFakePlugin({
+      uri: 'file:///workspace/legacy.ts',
+      hasCapabilityProbe: false,
+    });
+    const { view } = createFakeView({ head: CURSOR_OFFSET });
+    attachPlugins(view, [legacy]);
+
+    expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
+    await settle();
+
+    expect(definitionRequests).toHaveLength(1);
+    expect(definitionRequests[0].uri).toBe(legacy.uri);
+  });
 });
 
 describe('navigateSymbol per-view staleness scope', () => {
@@ -945,56 +1070,66 @@ describe('navigateSymbol per-view staleness scope', () => {
     const requestB = definitionRequests.find((request) => request.uri === pluginB.uri);
     if (!requestA || !requestB) throw new Error('each view must have requested a definition');
 
-    requestA.resolve([location('file:///workspace/other.ts', span(pos(0, 0), pos(0, 3)))]);
+    requestA.resolve([location(pluginA.uri, span(pos(0, 3), pos(0, 5)))]);
     await settle();
 
     // View B's navigation must not supersede view A's in-flight request.
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
-    expect(commandCalls[0]?.view).toBe(viewA.view);
+    expect(viewA.currentState().selection.main.head).toBe(3);
+    expect(viewB.currentState().selection.main.head).toBe(CURSOR_OFFSET);
 
     // View B's own response still applies once it resolves.
-    requestB.resolve([location('file:///workspace/other.ts', span(pos(0, 0), pos(0, 3)))]);
+    requestB.resolve([location(pluginB.uri, span(pos(0, 3), pos(0, 5)))]);
     await settle();
 
-    expect(commandCalls.map((call) => call.command)).toEqual([
-      'jumpToDefinition',
-      'jumpToDefinition',
-    ]);
-    expect(commandCalls[1]?.view).toBe(viewB.view);
+    expect(viewA.currentState().selection.main.head).toBe(3);
+    expect(viewB.currentState().selection.main.head).toBe(3);
+    expect(commandCalls).toHaveLength(0);
   });
 });
-
-// `navigationExtension` grows an optional `revealLocation` hook. The current
-// signature does not declare it, so the tests call the same function through a
-// narrow cast; the behavior they assert is the public contract.
-type RevealLocation = (uri: string, position: LspPosition) => boolean;
 
 const definitionRequestEvents = (): number =>
   events.filter((event) => event === 'request:textDocument/definition').length;
 
-const runGesture = async (options: {
-  revealLocation?: RevealLocation;
-  resolve: (plugin: FakeLspPlugin) => unknown;
-}): Promise<{
+/**
+ * One gesture, one `textDocument/definition` request. The mocked
+ * `jumpToDefinition` command is armed to issue a second request (see the module
+ * mock), so a regression that reaches it makes the event count disagree with the
+ * request count.
+ */
+const expectSingleDefinitionRequest = (): void => {
+  expect(definitionRequests).toHaveLength(1);
+  expect(definitionRequestEvents()).toBe(1);
+};
+
+type GestureStarted = {
   plugin: FakeLspPlugin;
   view: unknown;
   dispatches: unknown[];
   currentState: () => EditorState;
-}> => {
-  const plugin = createFakePlugin();
+  /** Dispatches the gesture itself produced; a result must not add any. */
+  gestureDispatchCount: number;
+};
+
+/** Run a Ctrl+click gesture and leave its definition request pending. */
+const startGesture = async (options: {
+  revealLocation?: RevealLocation;
+  displayFile?: DisplayFileStub;
+  hasWorkspace?: boolean;
+  doc?: string;
+} = {}): Promise<GestureStarted> => {
+  const plugin = createFakePlugin({
+    displayFile: options.displayFile,
+    hasWorkspace: options.hasWorkspace,
+  });
   pluginsByFeature = { definition: plugin };
   const { view, dispatches, currentState } = createFakeView({
     head: CURSOR_OFFSET,
     posAtCoords: CURSOR_OFFSET,
+    doc: options.doc,
   });
-  const extensionOptions = options.revealLocation
-    ? { revealLocation: options.revealLocation }
-    : undefined;
-  const extension = (
-    navigationExtension as unknown as (options?: {
-      revealLocation?: RevealLocation;
-    }) => unknown
-  )(extensionOptions);
+  const extension = navigationExtension(
+    options.revealLocation ? { revealLocation: options.revealLocation } : undefined,
+  );
   const handler = findMousedownHandler(extension);
   if (!handler) throw new Error('navigationExtension() has no mousedown handler');
   const { event } = createMouseEvent({ button: 0, ctrlKey: true });
@@ -1002,63 +1137,83 @@ const runGesture = async (options: {
   expect(handler(event, view)).toBe(true);
   await settle();
   expect(definitionRequests).toHaveLength(1);
-  definitionRequests[0].resolve(options.resolve(plugin));
-  await settle();
+  return { plugin, view, dispatches, currentState, gestureDispatchCount: dispatches.length };
+};
 
-  return { plugin, view, dispatches, currentState };
+/** Run a gesture and resolve its definition request with the given result. */
+const runGesture = async (options: {
+  revealLocation?: RevealLocation;
+  displayFile?: DisplayFileStub;
+  hasWorkspace?: boolean;
+  doc?: string;
+  resolve: (plugin: FakeLspPlugin) => unknown;
+}): Promise<GestureStarted> => {
+  const started = await startGesture(options);
+  definitionRequests[0].resolve(options.resolve(started.plugin));
+  await settle();
+  return started;
 };
 
 describe('navigationExtension revealLocation', () => {
   test('reveals the first location in another file instead of jumping', async () => {
-    // Model the library: `jumpToDefinition(view)` would request definition again.
-    jumpToDefinitionRequestsDefinition = true;
     const revealCalls: Array<{ uri: string; position: LspPosition }> = [];
     const revealLocation: RevealLocation = (uri, position) => {
       revealCalls.push({ uri, position });
       return true;
     };
     const target = location('file:///workspace/other.ts', span(pos(2, 3), pos(2, 6)));
+    const later = location('file:///workspace/third.ts', span(pos(0, 0), pos(0, 2)));
 
-    await runGesture({ revealLocation, resolve: () => [target] });
+    const { dispatches, gestureDispatchCount } = await runGesture({
+      revealLocation,
+      resolve: () => [target, later],
+    });
 
     expect(revealCalls).toEqual([{ uri: target.uri, position: target.range.start }]);
+    expect(dispatches).toHaveLength(gestureDispatchCount);
+    expect(displayFileCalls).toHaveLength(0);
     expect(commandCalls).toHaveLength(0);
-    expect(definitionRequestEvents()).toBe(1);
+    expectSingleDefinitionRequest();
   });
 
-  test('falls back to jumpToDefinition when revealLocation returns false', async () => {
+  test("falls back to the owning client's workspace when revealLocation returns false", async () => {
     const revealCalls: Array<{ uri: string; position: LspPosition }> = [];
     const revealLocation: RevealLocation = (uri, position) => {
       revealCalls.push({ uri, position });
       return false;
     };
-    const target = location('file:///workspace/other.ts', span(pos(2, 3), pos(2, 6)));
+    // The target document is much shorter than the server's position, so the
+    // clamp applied to the returned view is observable.
+    const targetView = createFakeView({ doc: 'alpha\nbeta' });
+    const target = location('file:///workspace/other.ts', span(pos(9, 40), pos(9, 44)));
+    const later = location('file:///workspace/third.ts', span(pos(0, 0), pos(0, 2)));
 
-    const { view } = await runGesture({ revealLocation, resolve: () => [target] });
+    const { plugin, dispatches, gestureDispatchCount } = await runGesture({
+      revealLocation,
+      displayFile: () => Promise.resolve(targetView.view),
+      resolve: () => [target, later],
+    });
 
     expect(revealCalls).toEqual([{ uri: target.uri, position: target.range.start }]);
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
-    expect(commandCalls[0]?.view).toBe(view);
-  });
-
-  test('keeps the previous jumpToDefinition behavior without revealLocation', async () => {
-    const target = location('file:///workspace/other.ts', span(pos(2, 3), pos(2, 6)));
-
-    const { view } = await runGesture({ resolve: () => [target] });
-
-    expect(commandCalls.map((call) => call.command)).toEqual(['jumpToDefinition']);
-    expect(commandCalls[0]?.view).toBe(view);
+    expect(displayFileCalls).toEqual([{ uri: target.uri, owner: plugin.uri }]);
+    expect(dispatches).toHaveLength(gestureDispatchCount);
+    // `pos(9, 40)` clamps onto the end of the target document's last line.
+    expect(targetView.currentState().selection.main.head).toBe(10);
+    expect(targetView.dispatches).toHaveLength(1);
+    const [selectionSpec] = targetView.dispatches as Array<{ scrollIntoView?: boolean }>;
+    expect(selectionSpec.scrollIntoView).toBe(true);
+    expect(commandCalls).toHaveLength(0);
+    expectSingleDefinitionRequest();
   });
 
   test('moves the selection for a definition in the same file instead of jumping', async () => {
-    jumpToDefinitionRequestsDefinition = true;
     const revealCalls: Array<{ uri: string; position: LspPosition }> = [];
     const revealLocation: RevealLocation = (uri, position) => {
       revealCalls.push({ uri, position });
       return true;
     };
 
-    const { dispatches, currentState } = await runGesture({
+    const { dispatches, currentState, gestureDispatchCount } = await runGesture({
       revealLocation,
       // Same document, but the range does not contain the cursor, so this is a
       // definition jump rather than a references request.
@@ -1067,7 +1222,9 @@ describe('navigationExtension revealLocation', () => {
 
     expect(revealCalls).toHaveLength(0);
     expect(commandCalls).toHaveLength(0);
-    expect(definitionRequestEvents()).toBe(1);
+    expect(displayFileCalls).toHaveLength(0);
+    expectSingleDefinitionRequest();
+    expect(dispatches).toHaveLength(gestureDispatchCount + 1);
     // The fake plugin maps a position to its character offset.
     expect(currentState().selection.main.head).toBe(3);
     const lastDispatch = dispatches[dispatches.length - 1] as { scrollIntoView?: boolean };
@@ -1088,5 +1245,148 @@ describe('navigationExtension revealLocation', () => {
 
     expect(revealCalls).toHaveLength(0);
     expect(commandCalls.map((call) => call.command)).toEqual(['findReferences']);
+  });
+});
+
+describe('definition fallback without a reveal hook', () => {
+  test('clamps a same-file definition onto the current document', async () => {
+    const plugin = createFakePlugin();
+    pluginsByFeature = { definition: plugin };
+    const cases: Array<{ start: LspPosition; expectedHead: number }> = [
+      // A character past the end of line 2 (`foo();`, length 6) clamps to it.
+      { start: pos(1, 99), expectedHead: 19 },
+      // A line past the end of the document lands on the last (empty) line.
+      { start: pos(50, 3), expectedHead: 20 },
+    ];
+
+    for (const { start, expectedHead } of cases) {
+      definitionRequests.length = 0;
+      commandCalls.length = 0;
+      displayFileCalls.length = 0;
+      events.length = 0;
+      const { view, dispatches, currentState } = createFakeView({ head: CURSOR_OFFSET });
+
+      expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
+      await settle();
+      expect(definitionRequests).toHaveLength(1);
+      definitionRequests[0].resolve([
+        location(plugin.uri, span(start, pos(start.line, start.character + 2))),
+      ]);
+      await settle();
+
+      expect(currentState().selection.main.head).toBe(expectedHead);
+      expect(dispatches).toHaveLength(1);
+      const [spec] = dispatches as Array<{ scrollIntoView?: boolean }>;
+      expect(spec.scrollIntoView).toBe(true);
+      expect(displayFileCalls).toHaveLength(0);
+      expect(commandCalls).toHaveLength(0);
+      expectSingleDefinitionRequest();
+    }
+  });
+
+  test('does nothing for another-file definition when no view can be displayed', async () => {
+    const target = location('file:///workspace/other.ts', span(pos(2, 3), pos(2, 6)));
+    const unavailable: Array<{
+      displayFile?: DisplayFileStub;
+      hasWorkspace?: boolean;
+      expectDisplayFile: boolean;
+    }> = [
+      { displayFile: () => Promise.resolve(null), expectDisplayFile: true },
+      { hasWorkspace: false, expectDisplayFile: false },
+    ];
+
+    for (const { displayFile, hasWorkspace, expectDisplayFile } of unavailable) {
+      definitionRequests.length = 0;
+      commandCalls.length = 0;
+      displayFileCalls.length = 0;
+      events.length = 0;
+
+      const { plugin, dispatches, gestureDispatchCount } = await runGesture({
+        displayFile,
+        hasWorkspace,
+        resolve: () => [target],
+      });
+
+      expect(dispatches).toHaveLength(gestureDispatchCount);
+      expect(displayFileCalls).toEqual(
+        expectDisplayFile ? [{ uri: target.uri, owner: plugin.uri }] : [],
+      );
+      expect(commandCalls).toHaveLength(0);
+      expectSingleDefinitionRequest();
+    }
+  });
+
+  test('drops a workspace fallback that resolves after a newer gesture superseded it', async () => {
+    const pendingDisplayFile = createDeferred<unknown>();
+    const targetView = createFakeView({ doc: 'alpha\nbeta' });
+
+    const { view, plugin, dispatches, currentState, gestureDispatchCount } = await startGesture({
+      displayFile: () => pendingDisplayFile.promise,
+    });
+    definitionRequests[0].resolve([
+      location('file:///workspace/other.ts', span(pos(1, 2), pos(1, 4))),
+    ]);
+    await settle();
+    expect(displayFileCalls).toHaveLength(1);
+    expect(targetView.dispatches).toHaveLength(0);
+
+    // A second gesture in the same view supersedes the pending fallback.
+    expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
+    await settle();
+    expect(definitionRequests).toHaveLength(2);
+
+    pendingDisplayFile.resolve(targetView.view);
+    await settle();
+
+    expect(targetView.dispatches).toHaveLength(0);
+    expect(dispatches).toHaveLength(gestureDispatchCount);
+    expect(commandCalls).toHaveLength(0);
+
+    // The newer gesture still applies its own definition.
+    definitionRequests[1].resolve([location(plugin.uri, span(pos(0, 3), pos(0, 5)))]);
+    await settle();
+    expect(currentState().selection.main.head).toBe(3);
+  });
+
+  test('contains a rejected or throwing workspace displayFile', async () => {
+    const target = location('file:///workspace/other.ts', span(pos(2, 3), pos(2, 6)));
+    const failures: Array<{ displayFile: DisplayFileStub }> = [
+      { displayFile: () => Promise.reject(new Error('workspace unavailable')) },
+      {
+        displayFile: () => {
+          throw new Error('workspace unavailable');
+        },
+      },
+    ];
+
+    for (const { displayFile } of failures) {
+      definitionRequests.length = 0;
+      commandCalls.length = 0;
+      displayFileCalls.length = 0;
+      events.length = 0;
+
+      const unhandled: unknown[] = [];
+      const note = (error: unknown) => unhandled.push(error);
+      process.on('unhandledRejection', note);
+      const { plugin, view, dispatches, currentState, gestureDispatchCount } = await runGesture({
+        displayFile,
+        resolve: () => [target],
+      });
+      await settle();
+      process.off('unhandledRejection', note);
+
+      expect(unhandled).toEqual([]);
+      expect(displayFileCalls).toEqual([{ uri: target.uri, owner: plugin.uri }]);
+      expect(dispatches).toHaveLength(gestureDispatchCount);
+      expect(commandCalls).toHaveLength(0);
+      expectSingleDefinitionRequest();
+
+      // The editor stays usable: a later gesture still navigates.
+      expect(navigateSymbol(view as unknown as EditorView)).toBe(true);
+      await settle();
+      definitionRequests[1].resolve([location(plugin.uri, span(pos(0, 3), pos(0, 5)))]);
+      await settle();
+      expect(currentState().selection.main.head).toBe(3);
+    }
   });
 });

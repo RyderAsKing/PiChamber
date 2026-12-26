@@ -1,14 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { EditorState, type Extension, type TransactionSpec } from '@codemirror/state';
-import { type EditorView, type ViewUpdate } from '@codemirror/view';
+import { EditorState, StateEffect, type Extension, type TransactionSpec } from '@codemirror/state';
+import { EditorView, showPanel, type ViewUpdate } from '@codemirror/view';
 import {
   codeLensAction,
   codeLensExtension,
-  groupCodeLensesByLine,
+  runCodeLensAction,
   type LspCodeLens,
   type LspPosition,
   type LspRange,
 } from './codeLens';
+import type { LspLocation } from './navigation';
 
 // codeLensExtension() renders block widgets and drives debounced per-plugin
 // requests through CodeMirror's view lifecycle. This suite runs without a DOM:
@@ -35,14 +36,6 @@ const lensOnLine = (line: number, character: number, command?: string): LspCodeL
   range: rangeAt(pos(line, character), pos(line, character + 1)),
   ...(command === undefined ? {} : { command: { title: command, command } }),
 });
-
-const freezeLens = (lens: LspCodeLens): LspCodeLens => {
-  Object.freeze(lens.range.start);
-  Object.freeze(lens.range.end);
-  Object.freeze(lens.range);
-  if (lens.command) Object.freeze(lens.command);
-  return Object.freeze(lens);
-};
 
 describe('codeLensAction', () => {
   test('returns null when the lens has no command', () => {
@@ -79,7 +72,7 @@ describe('codeLensAction', () => {
     expect(() => codeLensAction(lens)).not.toThrow();
   });
 
-  test('extracts the resolved position from editor.action.showReferences arguments', () => {
+  test('extracts target uri, position and arguments for editor.action.showReferences', () => {
     const lens = lensWithArguments('editor.action.showReferences', [
       'file:///workspace/demo.php',
       { line: 12, character: 7 },
@@ -88,7 +81,10 @@ describe('codeLensAction', () => {
 
     expect(codeLensAction(lens)).toEqual({
       kind: 'references',
+      uri: 'file:///workspace/demo.php',
       position: { line: 12, character: 7 },
+      arguments: ['file:///workspace/demo.php', { line: 12, character: 7 }, null],
+      locations: null,
     });
   });
 
@@ -101,7 +97,10 @@ describe('codeLensAction', () => {
 
     expect(codeLensAction(lens)).toEqual({
       kind: 'references',
+      uri: 'file:///workspace/demo.php',
       position: { line: 0, character: 0 },
+      arguments: ['file:///workspace/demo.php', { line: 0, character: 0 }, null],
+      locations: null,
     });
   });
 
@@ -113,12 +112,15 @@ describe('codeLensAction', () => {
 
     expect(codeLensAction(lens)).toEqual({
       kind: 'references',
+      uri: '',
       position: { line: 3, character: 4 },
+      arguments: [],
+      locations: null,
     });
   });
 
   test('falls back to range.start when editor.action.showReferences position is invalid', () => {
-    const invalidArguments: unknown[] = [
+    const invalidArguments: unknown[][] = [
       [],
       ['file:///workspace/demo.php'],
       ['file:///workspace/demo.php', null, null],
@@ -138,9 +140,17 @@ describe('codeLensAction', () => {
     for (const args of invalidArguments) {
       const lens = lensWithArguments('editor.action.showReferences', args);
       const result = codeLensAction(lens);
+      const expectedUri =
+        typeof args[0] === 'string' && args[0].length > 0 ? args[0] : '';
       expect({ args, result }).toEqual({
         args,
-        result: { kind: 'references', position: { line: 3, character: 4 } },
+        result: {
+          kind: 'references',
+          uri: expectedUri,
+          position: { line: 3, character: 4 },
+          arguments: args,
+          locations: null,
+        },
       });
     }
   });
@@ -152,7 +162,133 @@ describe('codeLensAction', () => {
       const lens = lensWithArguments('editor.action.showReferences', args);
       expect(codeLensAction(lens)).toEqual({
         kind: 'references',
+        uri: '',
         position: { line: 3, character: 4 },
+        arguments: [],
+        locations: null,
+      });
+    }
+  });
+
+  test('keeps the original editor.action.showReferences arguments array by identity', () => {
+    const args: unknown[] = ['file:///workspace/demo.php', { line: 2, character: 3 }, null];
+    const lens = lensWithArguments('editor.action.showReferences', args);
+
+    const action = codeLensAction(lens, 'file:///workspace/owner.ts');
+    expect(action?.kind).toBe('references');
+    if (action?.kind !== 'references') throw new Error('expected a references action');
+    expect(action.arguments).toBe(args);
+    expect(args).toEqual(['file:///workspace/demo.php', { line: 2, character: 3 }, null]);
+  });
+
+  test('uses the owner uri when editor.action.showReferences argument 0 is not a non-empty string', () => {
+    const ownerUri = 'file:///workspace/owner.ts';
+    const argumentSets: unknown[][] = [
+      [undefined, { line: 2, character: 3 }, null],
+      ['', { line: 2, character: 3 }, null],
+      [null, { line: 2, character: 3 }, null],
+      [42, { line: 2, character: 3 }, null],
+      [{ uri: 'file:///workspace/demo.php' }, { line: 2, character: 3 }, null],
+    ];
+
+    for (const args of argumentSets) {
+      const lens = lensWithArguments('editor.action.showReferences', args);
+      expect(codeLensAction(lens, ownerUri)).toEqual({
+        kind: 'references',
+        uri: ownerUri,
+        position: { line: 2, character: 3 },
+        arguments: args,
+        locations: null,
+      });
+    }
+  });
+
+  test('returns null when editor.action.showReferences has no derivable position', () => {
+    const lenses: unknown[] = [
+      {
+        range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } },
+        command: {
+          title: '1 reference',
+          command: 'editor.action.showReferences',
+          arguments: ['file:///workspace/demo.php', null, null],
+        },
+      },
+      {
+        range: null,
+        command: {
+          title: '1 reference',
+          command: 'editor.action.showReferences',
+          arguments: ['file:///workspace/demo.php', { line: -1, character: 0 }, null],
+        },
+      },
+      {
+        command: { title: '1 reference', command: 'editor.action.showReferences' },
+      },
+    ];
+
+    for (const lens of lenses) {
+      expect(() =>
+        codeLensAction(lens as LspCodeLens, 'file:///workspace/owner.ts'),
+      ).not.toThrow();
+      expect(codeLensAction(lens as LspCodeLens, 'file:///workspace/owner.ts')).toBeNull();
+    }
+  });
+
+  test('normalizes valid editor.action.showReferences argument-2 locations', () => {
+    const location = {
+      uri: 'file:///workspace/owner.ts',
+      range: rangeAt(pos(1, 2), pos(1, 6)),
+    };
+    const selection = rangeAt(pos(4, 3), pos(4, 7));
+    const args: unknown[] = [
+      'file:///workspace/demo.php',
+      { line: 2, character: 3 },
+      [
+        location,
+        {
+          targetUri: 'file:///workspace/other.ts',
+          targetRange: rangeAt(pos(4, 0), pos(4, 9)),
+          targetSelectionRange: selection,
+        },
+        null,
+        { uri: 'file:///workspace/broken.ts', range: 'not-a-range' },
+      ],
+    ];
+    const lens = lensWithArguments('editor.action.showReferences', args);
+
+    expect(codeLensAction(lens, 'file:///workspace/owner.ts')).toEqual({
+      kind: 'references',
+      uri: 'file:///workspace/demo.php',
+      position: { line: 2, character: 3 },
+      arguments: args,
+      locations: [location, { uri: 'file:///workspace/other.ts', range: selection }],
+    });
+  });
+
+  test('returns null locations when editor.action.showReferences argument-2 is empty or malformed', () => {
+    const malformedLocations: unknown[] = [
+      null,
+      [],
+      'not-a-location-list',
+      { uri: '', range: rangeAt(pos(0, 0), pos(0, 1)) },
+      7,
+      [
+        null,
+        42,
+        { uri: '', range: rangeAt(pos(0, 0), pos(0, 1)) },
+        { uri: 'file:///x.ts' },
+      ],
+    ];
+
+    for (const locations of malformedLocations) {
+      const args = ['file:///workspace/demo.php', { line: 2, character: 3 }, locations];
+      const lens = lensWithArguments('editor.action.showReferences', args);
+      expect(codeLensAction(lens, 'file:///workspace/owner.ts')).toEqual({
+        kind: 'references',
+        uri: 'file:///workspace/demo.php',
+        position: { line: 2, character: 3 },
+        arguments: args,
+        locations: null,
       });
     }
   });
@@ -184,13 +320,17 @@ describe('codeLensAction', () => {
   });
 
   test('returns a command action preserving explicit arguments', () => {
-    const lens = lensWithArguments('phpunit.runTest', [{ file: 'a.php' }, 1, null]);
+    const args = [{ file: 'a.php' }, 1, null];
+    const lens = lensWithArguments('phpunit.runTest', args);
 
-    expect(codeLensAction(lens)).toEqual({
+    const action = codeLensAction(lens);
+    expect(action).toEqual({
       kind: 'command',
       command: 'phpunit.runTest',
-      arguments: [{ file: 'a.php' }, 1, null],
+      arguments: args,
     });
+    if (action?.kind !== 'command') throw new Error('expected a command action');
+    expect(action.arguments).toBe(args);
   });
 
   test('treats command names that only resemble editor.action.showReferences as plain commands', () => {
@@ -222,60 +362,6 @@ describe('codeLensAction', () => {
   });
 });
 
-describe('groupCodeLensesByLine', () => {
-  test('returns an empty Map when there are no lenses', () => {
-    const grouped = groupCodeLensesByLine([]);
-    expect(grouped).toBeInstanceOf(Map);
-    expect(grouped.size).toBe(0);
-  });
-
-  test('groups lenses by range.start.line and preserves input order within a line', () => {
-    const first = lensOnLine(5, 2, 'first');
-    const second = lensOnLine(1, 0, 'second');
-    const third = lensOnLine(5, 0, 'third');
-    const fourth = lensOnLine(1, 9, 'fourth');
-    const noCommand = lensOnLine(5, 4);
-
-    const grouped = groupCodeLensesByLine([first, second, third, fourth, noCommand]);
-
-    expect(grouped.size).toBe(2);
-    expect(grouped.get(5)).toEqual([first, third, noCommand]);
-    expect(grouped.get(1)).toEqual([second, fourth]);
-    expect(grouped.has(0)).toBe(false);
-  });
-
-  test('keeps repeated lenses on the same line in input order', () => {
-    const a = lensOnLine(0, 8, 'a');
-    const b = lensOnLine(0, 2, 'b');
-    const c = lensOnLine(0, 5, 'c');
-
-    const grouped = groupCodeLensesByLine([a, b, c]);
-
-    expect(grouped.size).toBe(1);
-    const line0 = grouped.get(0) ?? [];
-    expect(line0).toEqual([a, b, c]);
-    expect(line0[0]).toBe(a);
-    expect(line0[1]).toBe(b);
-    expect(line0[2]).toBe(c);
-  });
-
-  test('does not mutate the input array or its lenses', () => {
-    const input = Object.freeze([
-      freezeLens(lensOnLine(2, 0, 'a')),
-      freezeLens(lensOnLine(1, 0, 'b')),
-      freezeLens(lensOnLine(2, 1, 'c')),
-    ]);
-    const snapshot = input.slice();
-
-    const grouped = groupCodeLensesByLine(input);
-
-    expect(input).toEqual(snapshot);
-    expect(input).toHaveLength(3);
-    expect(grouped.get(2)).toEqual([input[0], input[2]]);
-    expect(grouped.get(1)).toEqual([input[1]]);
-  });
-});
-
 describe('codeLensExtension', () => {
   test('returns an extension accepted by EditorState', () => {
     const extension: Extension = codeLensExtension();
@@ -294,17 +380,23 @@ type CodeLensRequest = {
   reject: (reason: unknown) => void;
 };
 
+type FakeCodeLensProvider = { resolveProvider?: boolean };
+
 type FakeLspPlugin = {
   uri: string;
   client: {
     connected: boolean;
-    serverCapabilities: { codeLensProvider: Record<string, never> };
+    serverCapabilities: { codeLensProvider: FakeCodeLensProvider };
     sync: () => void;
     request: (method: string, params: unknown) => Promise<unknown>;
   };
 };
 
-type RenderedLine = { entries: Array<{ lens: LspCodeLens }> };
+type RenderedLine = {
+  lineNumber: number;
+  from: number;
+  entries: Array<{ lens: LspCodeLens }>;
+};
 
 type CodeLensInstance = {
   update: (update: ViewUpdate) => void;
@@ -312,6 +404,30 @@ type CodeLensInstance = {
 };
 
 const FAKE_URI = 'file:///workspace/demo.ts';
+
+/**
+ * Read the block decorations actually present in an EditorState from the same
+ * `EditorView.decorations` facet the editor renders. Function-valued providers
+ * are evaluated with a minimal view carrying just the state.
+ */
+const renderedLensDecorationRanges = (
+  state: EditorState,
+): Array<{ from: number; block: boolean }> => {
+  const ranges: Array<{ from: number; block: boolean }> = [];
+  const stubView = { state } as unknown as EditorView;
+  for (const entry of state.facet(EditorView.decorations)) {
+    const decorations = typeof entry === 'function' ? entry(stubView) : entry;
+    for (let cursor = decorations.iter(); cursor.value; cursor.next()) {
+      if (cursor.value.spec?.block === true) {
+        ranges.push({ from: cursor.from, block: true });
+      }
+    }
+  }
+  return ranges;
+};
+
+const renderedLensDecorationCount = (state: EditorState): number =>
+  renderedLensDecorationRanges(state).length;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -329,8 +445,14 @@ const waitFor = async (
   }
 };
 
-const createCodeLensHarness = (initialDoc: string) => {
-  let state = EditorState.create({ doc: initialDoc });
+const createCodeLensHarness = (
+  initialDoc: string,
+  codeLensProvider: FakeCodeLensProvider = {},
+) => {
+  // Mount the extension on the state so the code-lens StateField (which owns
+  // the rendered decorations) is active in every transaction the harness makes.
+  const extensions = codeLensExtension();
+  let state = EditorState.create({ doc: initialDoc, extensions });
   const requests: CodeLensRequest[] = [];
   const dispatches: TransactionSpec[] = [];
 
@@ -338,7 +460,7 @@ const createCodeLensHarness = (initialDoc: string) => {
     uri: FAKE_URI,
     client: {
       connected: true,
-      serverCapabilities: { codeLensProvider: {} },
+      serverCapabilities: { codeLensProvider },
       sync: () => undefined,
       request: (method, params) =>
         new Promise((resolve, reject) => {
@@ -360,10 +482,9 @@ const createCodeLensHarness = (initialDoc: string) => {
 
   // The lens rendering lives in a StateField (block decorations may not come
   // from a ViewPlugin), so the extension is a tuple: pick its ViewPlugin.
-  const lensExtension = codeLensExtension();
   // Both the StateField and the ViewPlugin expose `create`; the plugin is the
   // last entry of the tuple.
-  const lensPlugin = (Array.isArray(lensExtension) ? lensExtension : [lensExtension])
+  const lensPlugin = (Array.isArray(extensions) ? extensions : [extensions])
     .filter((entry) => typeof (entry as { create?: unknown }).create === 'function')
     .pop() as unknown as { create(view: EditorView): CodeLensInstance } | undefined;
   if (!lensPlugin) throw new Error('code lens view plugin was not found in the extension');
@@ -379,10 +500,27 @@ const createCodeLensHarness = (initialDoc: string) => {
     } as unknown as ViewUpdate);
   };
 
+  // Reconfigure the root extensions with the same code-lens extension so the
+  // update models a real CodeMirror reconfiguration (transaction.reconfigured)
+  // while the StateField stays active afterwards.
+  const applyReconfigure = (): void => {
+    const transaction = state.update({
+      effects: StateEffect.reconfigure.of(extensions),
+    });
+    state = transaction.state;
+    instance.update({
+      docChanged: false,
+      changes: transaction.changes,
+      transactions: [transaction],
+    } as unknown as ViewUpdate);
+  };
+
+  const renderedDecorationCount = (): number => renderedLensDecorationCount(state);
+
   // CodeLensView publishes what it renders by dispatching its line model to
-  // the view; read the latest such dispatch instead of private plugin fields.
-  const renderedTitles = (): string[] => {
-    let latest: RenderedLine[] | null = null;
+  // the view; read the published models from dispatch history.
+  const renderedLineDispatches = (): RenderedLine[][] => {
+    const models: RenderedLine[][] = [];
     for (const spec of dispatches) {
       const effects =
         spec.effects === undefined
@@ -399,17 +537,298 @@ const createCodeLensHarness = (initialDoc: string) => {
             line !== null &&
             Array.isArray((line as { entries?: unknown }).entries),
         );
-        if (looksLikeLines) latest = value as RenderedLine[];
+        if (looksLikeLines) models.push(value as RenderedLine[]);
       }
     }
+    return models;
+  };
+
+  const renderedTitles = (): string[] => {
+    const models = renderedLineDispatches();
+    const latest = models.length > 0 ? models[models.length - 1] : null;
     if (!latest) return [];
     return latest.flatMap((line) =>
       line.entries.map((entry) => entry.lens.command?.title ?? ''),
     );
   };
 
-  return { requests, instance, applyDocEdit, renderedTitles };
+  const renderedLineModels = (): Array<{
+    lineNumber: number;
+    from: number;
+    titles: string[];
+    characters: number[];
+  }> => {
+    const models = renderedLineDispatches();
+    const latest = models.length > 0 ? models[models.length - 1] : [];
+    return latest.map((line) => ({
+      lineNumber: line.lineNumber,
+      from: line.from,
+      titles: line.entries.map((entry) => entry.lens.command?.title ?? ''),
+      characters: line.entries.map((entry) => entry.lens.range.start.character),
+    }));
+  };
+
+  const renderedDecorationPositions = (): number[] =>
+    renderedLensDecorationRanges(state).map((range) => range.from);
+
+  const renderPublishCount = (): number => renderedLineDispatches().length;
+
+  return {
+    requests,
+    instance,
+    applyDocEdit,
+    applyReconfigure,
+    renderedDecorationCount,
+    renderedDecorationPositions,
+    renderedLineModels,
+    renderedTitles,
+    renderPublishCount,
+  };
 };
+
+describe('codeLensExtension rendering freshness', () => {
+  test('drops rendered lenses on edit and renders only the fresh title after the debounced request', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n');
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      initial.resolve([
+        {
+          range: rangeAt(pos(0, 0), pos(0, 5)),
+          command: { title: 'old lens', command: 'demo.old' },
+        },
+      ]);
+      await waitFor(
+        () =>
+          harness.renderedDecorationCount() > 0 &&
+          harness.renderedTitles().includes('old lens'),
+        500,
+        'the initial lens to render',
+      );
+      expect(harness.renderedDecorationCount()).toBeGreaterThan(0);
+      expect(harness.renderedTitles()).toEqual(['old lens']);
+
+      harness.applyDocEdit('edited\n');
+      // No stale lens may stay clickable while the debounced refresh waits for
+      // fresh positions; assert synchronously in the edit's update window.
+      expect(harness.renderedDecorationCount()).toBe(0);
+
+      await waitFor(
+        () => harness.requests.length >= 2,
+        2000,
+        'the debounced post-edit codeLens request',
+      );
+      const postEdit = harness.requests[1];
+      if (!postEdit) throw new Error('post-edit codeLens request was not issued');
+      expect(postEdit.method).toBe('textDocument/codeLens');
+
+      postEdit.resolve([
+        {
+          range: rangeAt(pos(1, 0), pos(1, 5)),
+          command: { title: 'fresh lens', command: 'demo.fresh' },
+        },
+      ]);
+      await waitFor(
+        () =>
+          harness.renderedDecorationCount() > 0 &&
+          harness.renderedTitles().includes('fresh lens'),
+        500,
+        'the fresh post-edit lens to render',
+      );
+      expect(harness.renderedDecorationCount()).toBeGreaterThan(0);
+      expect(harness.renderedTitles()).toEqual(['fresh lens']);
+      expect(harness.renderedTitles()).not.toContain('old lens');
+      expect(harness.requests).toHaveLength(2);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('drops rendered lenses immediately on reconfigure and re-renders the identical fresh result', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n');
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      initial.resolve([
+        {
+          range: rangeAt(pos(0, 0), pos(0, 5)),
+          command: { title: 'same lens', command: 'demo.same' },
+        },
+      ]);
+      await waitFor(
+        () =>
+          harness.renderedDecorationCount() > 0 &&
+          harness.renderedTitles().includes('same lens'),
+        500,
+        'the pre-reconfigure lens to render',
+      );
+      expect(harness.renderedDecorationCount()).toBeGreaterThan(0);
+
+      harness.applyReconfigure();
+      expect(harness.renderedDecorationCount()).toBe(0);
+
+      // Reconfiguration schedules refresh at 0ms, unlike the 500ms edit debounce.
+      await waitFor(
+        () => harness.requests.length >= 2,
+        300,
+        'the immediate post-reconfigure codeLens request',
+      );
+      expect(harness.requests).toHaveLength(2);
+      const postReconfigure = harness.requests[1];
+      if (!postReconfigure) {
+        throw new Error('post-reconfigure codeLens request was not issued');
+      }
+      expect(postReconfigure.method).toBe('textDocument/codeLens');
+
+      postReconfigure.resolve([
+        {
+          range: rangeAt(pos(0, 0), pos(0, 5)),
+          command: { title: 'same lens', command: 'demo.same' },
+        },
+      ]);
+      await waitFor(
+        () =>
+          harness.renderedDecorationCount() > 0 &&
+          harness.renderedTitles().includes('same lens'),
+        500,
+        'the identical post-reconfigure lens to re-render',
+      );
+      expect(harness.renderedDecorationCount()).toBeGreaterThan(0);
+      expect(harness.renderedTitles()).toEqual(['same lens']);
+      expect(harness.requests).toHaveLength(2);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('publishes a fresh render for an identical lens after reconfiguration', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n');
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      const lens: LspCodeLens = {
+        range: rangeAt(pos(0, 0), pos(0, 5)),
+        command: { title: 'same lens', command: 'demo.same' },
+      };
+      initial.resolve([lens]);
+      await waitFor(
+        () =>
+          harness.renderedDecorationCount() > 0 &&
+          harness.renderedTitles().includes('same lens'),
+        500,
+        'the initial lens to render',
+      );
+      const publishesBefore = harness.renderPublishCount();
+
+      harness.applyReconfigure();
+      await waitFor(
+        () => harness.requests.length >= 2,
+        300,
+        'the immediate post-reconfigure codeLens request',
+      );
+      const postReconfigure = harness.requests[1];
+      if (!postReconfigure) {
+        throw new Error('post-reconfigure codeLens request was not issued');
+      }
+
+      // Give the server an equal-valued but freshly parsed lens object.
+      postReconfigure.resolve([
+        {
+          range: rangeAt(pos(0, 0), pos(0, 5)),
+          command: { title: 'same lens', command: 'demo.same' },
+        },
+      ]);
+      await waitFor(
+        () => harness.renderPublishCount() > publishesBefore,
+        500,
+        'the identical fresh lens to re-render after reconfigure',
+      );
+      expect(harness.renderPublishCount()).toBeGreaterThan(publishesBefore);
+      expect(harness.renderedDecorationCount()).toBeGreaterThan(0);
+      expect(harness.renderedTitles()).toEqual(['same lens']);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('ignores an in-flight codeLens response superseded by reconfiguration', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n');
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      harness.applyReconfigure();
+      initial.resolve([
+        {
+          range: rangeAt(pos(0, 0), pos(0, 5)),
+          command: { title: 'stale reconfigure lens', command: 'demo.stale' },
+        },
+      ]);
+      await sleep(50);
+      expect(harness.renderedDecorationCount()).toBe(0);
+      expect(harness.renderedTitles()).not.toContain('stale reconfigure lens');
+
+      await waitFor(
+        () => harness.requests.length >= 2,
+        300,
+        'the post-reconfigure codeLens request',
+      );
+      expect(harness.requests).toHaveLength(2);
+      const postReconfigure = harness.requests[1];
+      if (!postReconfigure) {
+        throw new Error('post-reconfigure codeLens request was not issued');
+      }
+      expect(postReconfigure.method).toBe('textDocument/codeLens');
+
+      postReconfigure.resolve([
+        {
+          range: rangeAt(pos(1, 0), pos(1, 5)),
+          command: { title: 'fresh reconfigure lens', command: 'demo.fresh' },
+        },
+      ]);
+      await waitFor(
+        () =>
+          harness.renderedDecorationCount() > 0 &&
+          harness.renderedTitles().includes('fresh reconfigure lens'),
+        500,
+        'the post-reconfigure lens to render',
+      );
+      expect(harness.renderedDecorationCount()).toBeGreaterThan(0);
+      expect(harness.renderedTitles()).toEqual(['fresh reconfigure lens']);
+      expect(harness.renderedTitles()).not.toContain('stale reconfigure lens');
+      expect(harness.requests).toHaveLength(2);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+});
 
 describe('codeLensExtension request lifecycle', () => {
   test('requests fresh lenses after an edit while a codeLens request is in flight', async () => {
@@ -600,4 +1019,854 @@ describe('codeLensExtension request lifecycle', () => {
       harness.instance.destroy();
     }
   }, 10000);
+});
+
+describe('codeLensExtension resolveProvider contract', () => {
+  test('does not resolve a command-less lens when resolveProvider is omitted', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n', {});
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      initial.resolve([{ range: rangeAt(pos(0, 0), pos(0, 1)) }]);
+
+      // An omitted resolveProvider means the server cannot resolve lenses.
+      await sleep(150);
+      expect(harness.requests.map((request) => request.method)).toEqual([
+        'textDocument/codeLens',
+      ]);
+      expect(harness.renderedTitles()).toEqual([]);
+      expect(harness.renderedDecorationCount()).toBe(0);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('does not resolve a command-less lens when resolveProvider is false', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n', { resolveProvider: false });
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      initial.resolve([{ range: rangeAt(pos(0, 0), pos(0, 1)) }]);
+
+      await sleep(150);
+      expect(harness.requests.map((request) => request.method)).toEqual([
+        'textDocument/codeLens',
+      ]);
+      expect(harness.renderedTitles()).toEqual([]);
+      expect(harness.renderedDecorationCount()).toBe(0);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('resolves a command-less lens exactly once when resolveProvider is true', async () => {
+    const harness = createCodeLensHarness('line0\nline1\n', { resolveProvider: true });
+    try {
+      await waitFor(
+        () => harness.requests.length >= 1,
+        1000,
+        'the initial codeLens request',
+      );
+      const initial = harness.requests[0];
+      if (!initial) throw new Error('initial codeLens request was not issued');
+      expect(initial.method).toBe('textDocument/codeLens');
+
+      const lensWithoutCommand: LspCodeLens = { range: rangeAt(pos(0, 0), pos(0, 1)) };
+      initial.resolve([lensWithoutCommand]);
+
+      await waitFor(
+        () => harness.requests.length >= 2,
+        1000,
+        'the codeLens/resolve request',
+      );
+      expect(harness.requests.map((request) => request.method)).toEqual([
+        'textDocument/codeLens',
+        'codeLens/resolve',
+      ]);
+      const resolveRequest = harness.requests[1];
+      if (!resolveRequest) throw new Error('codeLens/resolve request was not issued');
+      expect(resolveRequest.params).toEqual(lensWithoutCommand);
+
+      resolveRequest.resolve({
+        range: lensWithoutCommand.range,
+        command: { title: 'resolved lens', command: 'demo.resolved' },
+      });
+      await waitFor(
+        () => harness.renderedTitles().includes('resolved lens'),
+        500,
+        'the resolved command to render',
+      );
+      expect(harness.renderedTitles()).toEqual(['resolved lens']);
+      await sleep(100);
+      expect(harness.requests).toHaveLength(2);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('never resolves a lens that already carries a command', async () => {
+    const providers: FakeCodeLensProvider[] = [
+      {},
+      { resolveProvider: true },
+      { resolveProvider: false },
+    ];
+    for (const codeLensProvider of providers) {
+      const harness = createCodeLensHarness('line0\nline1\n', codeLensProvider);
+      try {
+        await waitFor(
+          () => harness.requests.length >= 1,
+          1000,
+          'the initial codeLens request',
+        );
+        const initial = harness.requests[0];
+        if (!initial) throw new Error('initial codeLens request was not issued');
+        expect(initial.method).toBe('textDocument/codeLens');
+
+        initial.resolve([
+          {
+            range: rangeAt(pos(0, 0), pos(0, 1)),
+            command: { title: 'existing lens', command: 'demo.existing' },
+          },
+        ]);
+
+        await waitFor(
+          () => harness.renderedTitles().includes('existing lens'),
+          500,
+          'the existing command to render',
+        );
+        await sleep(100);
+        expect(harness.requests.map((request) => request.method)).toEqual([
+          'textDocument/codeLens',
+        ]);
+        expect(harness.renderedTitles()).toEqual(['existing lens']);
+      } finally {
+        harness.instance.destroy();
+      }
+    }
+  }, 12000);
+});
+
+describe('codeLensExtension grouping and clamping', () => {
+  const DOC_WITH_THREE_LINES = 'line0\nline1\nline2';
+
+  const resolveInitialLenses = async (
+    harness: ReturnType<typeof createCodeLensHarness>,
+    lenses: LspCodeLens[],
+  ): Promise<void> => {
+    await waitFor(
+      () => harness.requests.length >= 1,
+      1000,
+      'the initial codeLens request',
+    );
+    const initial = harness.requests[0];
+    if (!initial) throw new Error('initial codeLens request was not issued');
+    expect(initial.method).toBe('textDocument/codeLens');
+    initial.resolve(lenses);
+  };
+
+  test('clamps an out-of-range server line onto the last document line', async () => {
+    const harness = createCodeLensHarness(DOC_WITH_THREE_LINES);
+    try {
+      await resolveInitialLenses(harness, [lensOnLine(99, 0, 'past-end lens')]);
+      await waitFor(
+        () => harness.renderPublishCount() >= 1,
+        500,
+        'the clamped lens line to render',
+      );
+
+      expect(harness.renderedLineModels()).toEqual([
+        { lineNumber: 3, from: 12, titles: ['past-end lens'], characters: [0] },
+      ]);
+      expect(harness.renderedDecorationPositions()).toEqual([12]);
+      expect(harness.renderedDecorationCount()).toBe(1);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('clamps a negative server line onto the first document line', async () => {
+    const harness = createCodeLensHarness(DOC_WITH_THREE_LINES);
+    try {
+      await resolveInitialLenses(harness, [lensOnLine(-10, 0, 'negative-line lens')]);
+      await waitFor(
+        () => harness.renderPublishCount() >= 1,
+        500,
+        'the clamped lens line to render',
+      );
+
+      expect(harness.renderedLineModels()).toEqual([
+        { lineNumber: 1, from: 0, titles: ['negative-line lens'], characters: [0] },
+      ]);
+      expect(harness.renderedDecorationPositions()).toEqual([0]);
+      expect(harness.renderedDecorationCount()).toBe(1);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('skips lenses without an action and renders only actionable lenses', async () => {
+    const providers: FakeCodeLensProvider[] = [{}, { resolveProvider: false }];
+    for (const provider of providers) {
+      const harness = createCodeLensHarness(DOC_WITH_THREE_LINES, provider);
+      try {
+        await resolveInitialLenses(harness, [
+          lensOnLine(1, 0),
+          lensOnLine(0, 2, 'actionable lens'),
+        ]);
+        await waitFor(
+          () => harness.renderPublishCount() >= 1,
+          500,
+          'the actionable lens line to render',
+        );
+
+        expect(harness.requests.map((request) => request.method)).toEqual([
+          'textDocument/codeLens',
+        ]);
+        expect(harness.renderedLineModels()).toEqual([
+          { lineNumber: 1, from: 0, titles: ['actionable lens'], characters: [2] },
+        ]);
+        expect(harness.renderedDecorationPositions()).toEqual([0]);
+        expect(harness.renderedDecorationCount()).toBe(1);
+      } finally {
+        harness.instance.destroy();
+      }
+    }
+  }, 8000);
+
+  test('keeps server response order for lenses on the same line', async () => {
+    const harness = createCodeLensHarness(DOC_WITH_THREE_LINES);
+    try {
+      await resolveInitialLenses(harness, [
+        lensOnLine(0, 8, 'first'),
+        lensOnLine(0, 1, 'second'),
+        lensOnLine(0, 5, 'third'),
+      ]);
+      await waitFor(
+        () => harness.renderPublishCount() >= 1,
+        500,
+        'the same-line lenses to render',
+      );
+
+      expect(harness.renderedLineModels()).toEqual([
+        {
+          lineNumber: 1,
+          from: 0,
+          titles: ['first', 'second', 'third'],
+          characters: [8, 1, 5],
+        },
+      ]);
+      expect(harness.renderedDecorationPositions()).toEqual([0]);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+
+  test('orders rendered lines by document position with per-line entries preserved', async () => {
+    const harness = createCodeLensHarness(DOC_WITH_THREE_LINES);
+    try {
+      await resolveInitialLenses(harness, [
+        lensOnLine(2, 0, 'line-three-a'),
+        lensOnLine(0, 0, 'line-one'),
+        lensOnLine(2, 4, 'line-three-b'),
+        lensOnLine(1, 0, 'line-two'),
+      ]);
+      await waitFor(
+        () => harness.renderPublishCount() >= 1,
+        500,
+        'the ordered lens lines to render',
+      );
+
+      expect(harness.renderedLineModels()).toEqual([
+        { lineNumber: 1, from: 0, titles: ['line-one'], characters: [0] },
+        { lineNumber: 2, from: 6, titles: ['line-two'], characters: [0] },
+        {
+          lineNumber: 3,
+          from: 12,
+          titles: ['line-three-a', 'line-three-b'],
+          characters: [0, 4],
+        },
+      ]);
+      expect(harness.renderedDecorationPositions()).toEqual([0, 6, 12]);
+      expect(harness.renderedDecorationCount()).toBe(3);
+    } finally {
+      harness.instance.destroy();
+    }
+  }, 8000);
+});
+
+const OWNER_URI = 'file:///workspace/owner.ts';
+const OTHER_URI = 'file:///workspace/other.ts';
+
+type ReferencesRequest = {
+  method: string;
+  params: unknown;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+};
+
+type FakeActionPlugin = {
+  uri: string;
+  fromPosition: (position: LspPosition, doc: EditorState['doc']) => number;
+  toPosition: (offset: number) => LspPosition;
+  client: {
+    hasCapability: (capability: string) => boolean | null;
+    sync: () => void;
+    request: (method: string, params: unknown) => Promise<unknown>;
+    // Present so the library `findReferences(view)` would really issue its
+    // provider-selected request: a regression back to it is then observable.
+    workspaceMapping: () => { destroy: () => void };
+  };
+};
+
+type ReferenceActionModel = {
+  kind: 'references';
+  uri: string;
+  position: LspPosition;
+  arguments: unknown[];
+  locations: LspLocation[] | null;
+};
+
+type CommandActionModel = {
+  kind: 'command';
+  command: string;
+  arguments: unknown[];
+};
+
+type LensActionModel = ReferenceActionModel | CommandActionModel;
+
+type ReferenceListModel = { plugin: FakeActionPlugin; locations: LspLocation[] };
+
+const mapPositionToOffset = (position: LspPosition, doc: EditorState['doc']): number => {
+  const lineNumber = Math.min(Math.max(position.line + 1, 1), doc.lines);
+  const line = doc.line(lineNumber);
+  return line.from + Math.min(Math.max(position.character, 0), line.length);
+};
+
+const referencesAction = (input: {
+  uri: string;
+  position: LspPosition;
+  arguments?: unknown[];
+  locations?: LspLocation[] | null;
+}): ReferenceActionModel => ({
+  kind: 'references',
+  uri: input.uri,
+  position: input.position,
+  arguments: input.arguments ?? [],
+  locations: input.locations ?? null,
+});
+
+/**
+ * A fake click target backed by a real EditorState carrying the code-lens
+ * extension. The owner plugin is the one that produced the lens; a
+ * higher-priority plugin is also attached to the view so a regression back to
+ * library provider selection shows up as a request or sync on the wrong plugin.
+ */
+const createActionHarness = (doc = 'line0\nline1\n') => {
+  const extensions = codeLensExtension();
+  let state = EditorState.create({ doc, extensions });
+  const dispatches: TransactionSpec[] = [];
+  const ownerRequests: ReferencesRequest[] = [];
+  const otherRequests: ReferencesRequest[] = [];
+  let ownerSyncCalls = 0;
+  let otherSyncCalls = 0;
+  let focusCalls = 0;
+
+  const recordRequest =
+    (requests: ReferencesRequest[]) =>
+    (method: string, params: unknown): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        requests.push({ method, params, resolve, reject });
+      });
+
+  const ownerPlugin: FakeActionPlugin = {
+    uri: OWNER_URI,
+    fromPosition: mapPositionToOffset,
+    toPosition: (offset) => ({ line: 0, character: offset }),
+    client: {
+      hasCapability: () => true,
+      sync: () => {
+        ownerSyncCalls += 1;
+      },
+      request: recordRequest(ownerRequests),
+      workspaceMapping: () => ({ destroy: () => undefined }),
+    },
+  };
+
+  const otherPlugin: FakeActionPlugin = {
+    uri: OTHER_URI,
+    fromPosition: mapPositionToOffset,
+    toPosition: (offset) => ({ line: 0, character: offset }),
+    client: {
+      hasCapability: () => true,
+      sync: () => {
+        otherSyncCalls += 1;
+      },
+      request: recordRequest(otherRequests),
+      workspaceMapping: () => ({ destroy: () => undefined }),
+    },
+  };
+
+  const view = {
+    get state() {
+      return state;
+    },
+    // Higher-priority plugin first, exactly as the library orders attachments.
+    plugin: () => ({ getAll: () => [otherPlugin, ownerPlugin] }),
+    dispatch: (spec: TransactionSpec) => {
+      dispatches.push(spec);
+      state = state.update(spec).state;
+    },
+    focus: () => {
+      focusCalls += 1;
+    },
+  };
+
+  // The reference-list model lives in a private StateField inside the code-lens
+  // extension; observe it through the effect values the action dispatches.
+  const referenceModels = (): Array<ReferenceListModel | null> => {
+    const models: Array<ReferenceListModel | null> = [];
+    for (const spec of dispatches) {
+      const effects =
+        spec.effects === undefined
+          ? []
+          : Array.isArray(spec.effects)
+            ? spec.effects
+            : [spec.effects];
+      for (const effect of effects) {
+        const value: unknown = (effect as { value?: unknown }).value;
+        if (value === null) {
+          models.push(null);
+          continue;
+        }
+        if (
+          typeof value === 'object' &&
+          value !== null &&
+          'plugin' in value &&
+          Array.isArray((value as { locations?: unknown }).locations)
+        ) {
+          models.push(value as ReferenceListModel);
+        }
+      }
+    }
+    return models;
+  };
+
+  const latestReferenceModel = (): ReferenceListModel | null | undefined => {
+    const models = referenceModels();
+    return models.length > 0 ? models[models.length - 1] : undefined;
+  };
+
+  const latestModelOrFail = (): ReferenceListModel => {
+    const models = referenceModels();
+    expect(models.length).toBeGreaterThan(0);
+    const latest = models[models.length - 1] ?? null;
+    expect(latest).not.toBeNull();
+    return latest as ReferenceListModel;
+  };
+
+  const selectionDispatches = (): TransactionSpec[] =>
+    dispatches.filter((spec) => spec.selection !== undefined);
+
+  // The reference-list panel is offered through CodeMirror's `showPanel`
+  // facet; `null` entries are ignored by the facet contract.
+  const activePanelProviders = (): unknown[] =>
+    view.state.facet(showPanel).filter((provider) => provider !== null);
+
+  return {
+    view,
+    ownerPlugin,
+    otherPlugin,
+    dispatches,
+    ownerRequests,
+    otherRequests,
+    ownerSyncCalls: () => ownerSyncCalls,
+    otherSyncCalls: () => otherSyncCalls,
+    focusCalls: () => focusCalls,
+    referenceModels,
+    latestReferenceModel,
+    latestModelOrFail,
+    selectionDispatches,
+    activePanelProviders,
+  };
+};
+
+/** Yield microtasks without failing so red phases report assertion diffs. */
+const observeUntil = async (predicate: () => boolean): Promise<void> => {
+  for (let turn = 0; turn < 50; turn += 1) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+};
+
+const runAction = (
+  harness: ReturnType<typeof createActionHarness>,
+  action: LensActionModel,
+): Promise<void> =>
+  Promise.resolve(
+    runCodeLensAction(
+      harness.view as unknown as Parameters<typeof runCodeLensAction>[0],
+      harness.ownerPlugin as unknown as Parameters<typeof runCodeLensAction>[1],
+      action,
+    ),
+  );
+
+describe('runCodeLensAction references routing', () => {
+  test('requests references on the owner client with the preserved uri and position', async () => {
+    const harness = createActionHarness('line0\nline1\n');
+    const lens: LspCodeLens = {
+      range: rangeAt(pos(0, 0), pos(0, 4)),
+      command: {
+        title: '2 references',
+        command: 'editor.action.showReferences',
+        arguments: ['file:///workspace/target.ts', { line: 1, character: 2 }, null],
+      },
+    };
+    const action = codeLensAction(lens, OWNER_URI);
+    expect(action?.kind).toBe('references');
+    if (!action) throw new Error('expected a references action');
+
+    const run = runAction(harness, action);
+    await observeUntil(() => harness.ownerRequests.length > 0);
+
+    expect(harness.otherRequests.map((request) => request.method)).toEqual([]);
+    expect(harness.ownerRequests.map((request) => request.method)).toEqual([
+      'textDocument/references',
+    ]);
+    expect(harness.ownerRequests[0]?.params).toEqual({
+      textDocument: { uri: 'file:///workspace/target.ts' },
+      position: { line: 1, character: 2 },
+      context: { includeDeclaration: true },
+    });
+    expect(harness.ownerSyncCalls()).toBe(1);
+
+    // The click still moves the cursor to the clamped target and takes focus.
+    const selections = harness.selectionDispatches();
+    expect(selections).toHaveLength(1);
+    expect(selections[0]?.selection).toEqual({ anchor: 8 });
+    expect(selections[0]?.scrollIntoView).toBe(true);
+    expect(harness.focusCalls()).toBe(1);
+
+    harness.ownerRequests[0]?.resolve([]);
+    await run;
+  });
+
+  test('normalizes requested locations into a reference list model owned by the owner plugin', async () => {
+    const harness = createActionHarness();
+    const action = referencesAction({
+      uri: 'file:///workspace/target.ts',
+      position: pos(1, 2),
+    });
+    const run = runAction(harness, action);
+    await observeUntil(() => harness.ownerRequests.length > 0);
+
+    const request = harness.ownerRequests[0];
+    if (!request) throw new Error('expected a textDocument/references request');
+    expect(request.method).toBe('textDocument/references');
+
+    const ownerRange = rangeAt(pos(1, 2), pos(1, 6));
+    const selectionRange = rangeAt(pos(4, 3), pos(4, 7));
+    request.resolve([
+      { uri: 'file:///workspace/owner.ts', range: ownerRange },
+      {
+        targetUri: 'file:///workspace/other.ts',
+        targetRange: rangeAt(pos(4, 0), pos(4, 9)),
+        targetSelectionRange: selectionRange,
+      },
+      null,
+      42,
+    ]);
+    await run;
+
+    const model = harness.latestModelOrFail();
+    expect(model.plugin).toBe(harness.ownerPlugin);
+    expect(model.locations).toEqual([
+      { uri: 'file:///workspace/owner.ts', range: ownerRange },
+      { uri: 'file:///workspace/other.ts', range: selectionRange },
+    ]);
+  });
+
+  test('uses supplied action locations without issuing a references request', async () => {
+    const harness = createActionHarness();
+    const suppliedRange = rangeAt(pos(2, 1), pos(2, 5));
+    const lens: LspCodeLens = {
+      range: rangeAt(pos(0, 0), pos(0, 4)),
+      command: {
+        title: '1 reference',
+        command: 'editor.action.showReferences',
+        arguments: [
+          'file:///workspace/target.ts',
+          { line: 1, character: 2 },
+          [{ uri: OWNER_URI, range: suppliedRange }],
+        ],
+      },
+    };
+    const action = codeLensAction(lens, OWNER_URI);
+    if (!action) throw new Error('expected a references action');
+
+    await runAction(harness, action);
+
+    expect(harness.ownerRequests.map((request) => request.method)).toEqual([]);
+    expect(harness.otherRequests.map((request) => request.method)).toEqual([]);
+    const model = harness.latestModelOrFail();
+    expect(model.plugin).toBe(harness.ownerPlugin);
+    expect(model.locations).toEqual([{ uri: OWNER_URI, range: suppliedRange }]);
+  });
+
+  test('replaces the previous reference list when a new action supplies locations', async () => {
+    const harness = createActionHarness();
+    const firstRange = rangeAt(pos(2, 1), pos(2, 5));
+    const secondRange = rangeAt(pos(3, 2), pos(3, 6));
+
+    await runAction(
+      harness,
+      referencesAction({
+        uri: 'file:///workspace/first.ts',
+        position: pos(0, 0),
+        locations: [{ uri: OWNER_URI, range: firstRange }],
+      }),
+    );
+    expect(harness.latestModelOrFail().locations).toEqual([
+      { uri: OWNER_URI, range: firstRange },
+    ]);
+
+    await runAction(
+      harness,
+      referencesAction({
+        uri: 'file:///workspace/second.ts',
+        position: pos(0, 0),
+        locations: [{ uri: OTHER_URI, range: secondRange }],
+      }),
+    );
+    const latest = harness.latestModelOrFail();
+    expect(latest.plugin).toBe(harness.ownerPlugin);
+    expect(latest.locations).toEqual([{ uri: OTHER_URI, range: secondRange }]);
+    expect(harness.ownerRequests).toHaveLength(0);
+  });
+});
+
+describe('runCodeLensAction reference list clearing', () => {
+  const seedRange = rangeAt(pos(2, 1), pos(2, 5));
+
+  const seedReferenceList = async (
+    harness: ReturnType<typeof createActionHarness>,
+  ): Promise<void> => {
+    await runAction(
+      harness,
+      referencesAction({
+        uri: 'file:///workspace/seed.ts',
+        position: pos(0, 0),
+        locations: [{ uri: OWNER_URI, range: seedRange }],
+      }),
+    );
+    expect(harness.latestModelOrFail().locations).toEqual([
+      { uri: OWNER_URI, range: seedRange },
+    ]);
+  };
+
+  const emptyOutcomes: Array<{
+    name: string;
+    settle: (request: ReferencesRequest) => void;
+  }> = [
+    { name: 'an empty array result', settle: (request) => request.resolve([]) },
+    { name: 'a null result', settle: (request) => request.resolve(null) },
+    {
+      name: 'a malformed result',
+      settle: (request) =>
+        request.resolve([
+          null,
+          42,
+          { uri: '', range: rangeAt(pos(0, 0), pos(0, 1)) },
+          { uri: 'file:///x.ts', range: 'not-a-range' },
+        ]),
+    },
+    {
+      name: 'a rejected request',
+      settle: (request) => request.reject(new Error('references failed')),
+    },
+  ];
+
+  for (const outcome of emptyOutcomes) {
+    test(`clears the reference list immediately and leaves it cleared for ${outcome.name}`, async () => {
+      const harness = createActionHarness();
+      await seedReferenceList(harness);
+
+      const run = runAction(
+        harness,
+        referencesAction({
+          uri: 'file:///workspace/target.ts',
+          position: pos(1, 2),
+          arguments: ['file:///workspace/target.ts', { line: 1, character: 2 }, null],
+        }),
+      );
+      // Starting a new action drops the previous list before the request can answer.
+      expect(harness.latestReferenceModel()).toBeNull();
+
+      await observeUntil(() => harness.ownerRequests.length > 0);
+      const request = harness.ownerRequests[0];
+      if (!request) throw new Error('expected a textDocument/references request');
+      outcome.settle(request);
+
+      await run;
+      expect(harness.latestReferenceModel()).toBeNull();
+      expect(harness.ownerRequests.map((entry) => entry.method)).toEqual([
+        'textDocument/references',
+      ]);
+    });
+  }
+});
+
+describe('codeLensExtension reference list panel provider', () => {
+  test('starts without an active panel provider', () => {
+    const state = EditorState.create({
+      doc: 'line0\nline1\n',
+      extensions: codeLensExtension(),
+    });
+    expect(state.facet(showPanel).filter(Boolean)).toHaveLength(0);
+  });
+
+  test('adds exactly one panel provider after a references action supplies locations', async () => {
+    const harness = createActionHarness();
+    expect(harness.activePanelProviders()).toHaveLength(0);
+
+    await runAction(
+      harness,
+      referencesAction({
+        uri: OWNER_URI,
+        position: pos(0, 0),
+        locations: [{ uri: OWNER_URI, range: rangeAt(pos(1, 0), pos(1, 2)) }],
+      }),
+    );
+
+    expect(harness.latestModelOrFail().locations).toHaveLength(1);
+    const providers = harness.activePanelProviders();
+    expect(providers).toHaveLength(1);
+    expect(typeof providers[0]).toBe('function');
+  });
+
+  const clearingOutcomes: Array<{
+    name: string;
+    settle: (request: ReferencesRequest) => void;
+  }> = [
+    { name: 'an empty array result', settle: (request) => request.resolve([]) },
+    { name: 'a null result', settle: (request) => request.resolve(null) },
+    {
+      name: 'a malformed result',
+      settle: (request) =>
+        request.resolve([
+          null,
+          42,
+          { uri: '', range: rangeAt(pos(0, 0), pos(0, 1)) },
+          { uri: 'file:///x.ts', range: 'not-a-range' },
+        ]),
+    },
+    {
+      name: 'a rejected request',
+      settle: (request) => request.reject(new Error('references failed')),
+    },
+  ];
+
+  for (const outcome of clearingOutcomes) {
+    test(`clears the panel provider immediately for a new action and keeps it absent for ${outcome.name}`, async () => {
+      const harness = createActionHarness();
+      await runAction(
+        harness,
+        referencesAction({
+          uri: 'file:///workspace/seed.ts',
+          position: pos(0, 0),
+          locations: [{ uri: OWNER_URI, range: rangeAt(pos(2, 1), pos(2, 5)) }],
+        }),
+      );
+      expect(harness.activePanelProviders()).toHaveLength(1);
+
+      const run = runAction(
+        harness,
+        referencesAction({
+          uri: 'file:///workspace/target.ts',
+          position: pos(1, 2),
+          arguments: ['file:///workspace/target.ts', { line: 1, character: 2 }, null],
+        }),
+      );
+      // The new action drops the previous list before its request can answer.
+      expect(harness.activePanelProviders()).toHaveLength(0);
+
+      await observeUntil(() => harness.ownerRequests.length > 0);
+      const request = harness.ownerRequests[0];
+      if (!request) throw new Error('expected a textDocument/references request');
+      outcome.settle(request);
+
+      await run;
+      expect(harness.activePanelProviders()).toHaveLength(0);
+      expect(harness.latestReferenceModel()).toBeNull();
+    });
+  }
+
+  test('keeps exactly one panel provider when a supplied-locations result replaces the list', async () => {
+    const harness = createActionHarness();
+    const firstRange = rangeAt(pos(1, 1), pos(1, 4));
+    const secondRange = rangeAt(pos(2, 2), pos(2, 6));
+
+    await runAction(
+      harness,
+      referencesAction({
+        uri: OWNER_URI,
+        position: pos(0, 0),
+        locations: [{ uri: OWNER_URI, range: firstRange }],
+      }),
+    );
+    expect(harness.activePanelProviders()).toHaveLength(1);
+    expect(harness.latestModelOrFail().locations).toEqual([
+      { uri: OWNER_URI, range: firstRange },
+    ]);
+
+    await runAction(
+      harness,
+      referencesAction({
+        uri: OTHER_URI,
+        position: pos(0, 0),
+        locations: [{ uri: OTHER_URI, range: secondRange }],
+      }),
+    );
+    const providers = harness.activePanelProviders();
+    expect(providers).toHaveLength(1);
+    expect(typeof providers[0]).toBe('function');
+    expect(harness.latestModelOrFail().locations).toEqual([
+      { uri: OTHER_URI, range: secondRange },
+    ]);
+  });
+});
+
+describe('runCodeLensAction command actions', () => {
+  test('executes the command on the owner client with preserved arguments and contains rejections', async () => {
+    const harness = createActionHarness();
+    const args = [{ file: 'a.php' }, 1, null];
+    const run = runAction(harness, {
+      kind: 'command',
+      command: 'phpunit.runTest',
+      arguments: args,
+    });
+    await observeUntil(() => harness.ownerRequests.length > 0);
+
+    expect(harness.otherRequests.map((request) => request.method)).toEqual([]);
+    const request = harness.ownerRequests[0];
+    if (!request) throw new Error('expected a workspace/executeCommand request');
+    expect(request.method).toBe('workspace/executeCommand');
+    expect(request.params).toEqual({ command: 'phpunit.runTest', arguments: args });
+
+    request.reject(new Error('command failed'));
+    await run;
+  });
 });

@@ -1,134 +1,15 @@
 import React from 'react';
 import type { Extension } from '@codemirror/state';
 
-import { toast } from '@/components/ui/toast';
-import { fetchLspServers, trustLspDirectory } from './api';
-import { getLspConnection } from './connection';
-import { pathToFileUri } from './fileUri';
-import { matchLanguageServers } from './serverMatch';
-import type { LspServersResponse } from './types';
+import { resolveLspEditorExtension, showErrorOnce } from './resolveLspEditorExtension';
+import { subscribeLspServerCatalog } from './serverCatalog';
 
-export type LspEditorExtensionOptions = {
+export { clearLspServerCatalogCache } from './serverCatalog';
+
+type LspEditorExtensionOptions = {
   directory: string | null;
   filePath: string | null;
   active: boolean;
-};
-
-export type LspEditorExtensionHandle = {
-  /** One plugin extension per matching server, in catalog order. */
-  extension: Extension[];
-  release: () => void;
-};
-
-// Server catalogs are runtime-scoped and change rarely, so cache one request
-// per directory. A runtime switch clears the cache alongside the connections.
-const catalogCache = new Map<string, Promise<LspServersResponse>>();
-const catalogListeners = new Set<() => void>();
-const trustToastsShown = new Set<string>();
-const errorToastsShown = new Set<string>();
-
-const notifyCatalogChanged = (): void => {
-  for (const listener of catalogListeners) listener();
-};
-
-export const clearLspServerCatalogCache = (): void => {
-  catalogCache.clear();
-};
-
-const getServerCatalog = (directory: string): Promise<LspServersResponse> => {
-  const cached = catalogCache.get(directory);
-  if (cached) return cached;
-
-  const request = fetchLspServers(directory).catch((error: unknown) => {
-    // Never cache a failure: the next editor open retries.
-    catalogCache.delete(directory);
-    throw error;
-  });
-  catalogCache.set(directory, request);
-  return request;
-};
-
-const showErrorOnce = (key: string, message: string): void => {
-  if (errorToastsShown.has(key)) return;
-  errorToastsShown.add(key);
-  toast.error(message, { id: `lsp-error-${key}` });
-};
-
-const showTrustToastOnce = (directory: string): void => {
-  if (trustToastsShown.has(directory)) return;
-  trustToastsShown.add(directory);
-
-  toast.warning('Language server needs folder trust', {
-    id: `lsp-trust-${directory}`,
-    description: `Allow language servers to run for ${directory}?`,
-    action: {
-      label: 'Allow',
-      onClick: () => {
-        void trustLspDirectory(directory)
-          .then(() => {
-            trustToastsShown.delete(directory);
-            clearLspServerCatalogCache();
-            notifyCatalogChanged();
-          })
-          .catch((error: unknown) => {
-            trustToastsShown.delete(directory);
-            showErrorOnce(
-              `${directory}:trust`,
-              error instanceof Error ? error.message : 'Could not trust this folder',
-            );
-          });
-      },
-    },
-  });
-};
-
-/**
- * Testable core of the hook: resolve the installed servers that match a file,
- * acquire a connection for each of them, and return their plugin extensions
- * plus a release function. Resolves `null` when there is nothing to attach
- * (no installed match, untrusted folder, or the work was cancelled).
- */
-export const resolveLspEditorExtension = async (
-  options: { directory: string; filePath: string },
-  signal: AbortSignal,
-): Promise<LspEditorExtensionHandle | null> => {
-  const catalog = await getServerCatalog(options.directory);
-  if (signal.aborted) return null;
-
-  const matches = matchLanguageServers(options.filePath, catalog.servers).filter(
-    (match) => match.server.installed,
-  );
-  if (matches.length === 0) return null;
-
-  if (!catalog.trusted) {
-    showTrustToastOnce(options.directory);
-    return null;
-  }
-
-  const fileUri = pathToFileUri(options.filePath);
-  // Catalog order is the tie-break order: the first match gets the highest
-  // priority, so it wins single-owner LSP features.
-  const acquired = matches.map((match, index) => {
-    const connection = getLspConnection(
-      options.directory,
-      match.server.id,
-      match.server.initializationOptions,
-    );
-    const extension = connection.acquire(fileUri, match.languageId, {
-      priority: matches.length - index,
-    });
-    return { extension, release: () => connection.release() };
-  });
-
-  let released = false;
-  return {
-    extension: acquired.map((entry) => entry.extension),
-    release: () => {
-      if (released) return;
-      released = true;
-      for (const entry of acquired) entry.release();
-    },
-  };
 };
 
 /**
@@ -142,10 +23,7 @@ export const useLspEditorExtension = ({ directory, filePath, active }: LspEditor
 
   React.useEffect(() => {
     const listener = () => setCatalogRevision((revision) => revision + 1);
-    catalogListeners.add(listener);
-    return () => {
-      catalogListeners.delete(listener);
-    };
+    return subscribeLspServerCatalog(listener);
   }, []);
 
   React.useEffect(() => {

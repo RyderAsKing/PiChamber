@@ -1,7 +1,7 @@
 import type { Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import type { Command } from '@codemirror/view';
-import { findReferences, jumpToDefinition, LSPPlugin } from '@acode.app/lsp-client';
+import { findReferences, LSPPlugin } from '@acode.app/lsp-client';
 import type { LspPosition, LspRange } from './codeLens';
 
 export type LspLocation = { uri: string; range: LspRange };
@@ -127,7 +127,7 @@ const isCapabilityProbe = (value: unknown): value is CapabilityProbe =>
 const advertisesCapability = (plugin: LSPPlugin, capability: string): boolean => {
   const client: unknown = plugin.client;
   if (!isCapabilityProbe(client)) return true;
-  return client.hasCapability(capability) !== false;
+  return client.hasCapability(capability) === true;
 };
 
 type NavigationTarget = { plugin: LSPPlugin; servesDefinition: boolean };
@@ -148,14 +148,42 @@ const selectNavigationTarget = (view: EditorView): NavigationTarget | null => {
   return null;
 };
 
-const applyDefinitionResult = (
+/**
+ * Clamp the server position onto the document: an out-of-date server can point
+ * past the end of a line, and a throwing dispatch would silently lose the
+ * navigation.
+ */
+export const dispatchClampedSelection = (view: EditorView, position: LspPosition): void => {
+  const doc = view.state.doc;
+  const lineNumber = Math.min(Math.max(position.line + 1, 1), doc.lines);
+  const line = doc.line(lineNumber);
+  const character = Math.min(Math.max(position.character, 0), line.length);
+  view.dispatch({
+    selection: { anchor: line.from + character },
+    scrollIntoView: true,
+  });
+};
+
+type DisplayFileWorkspace = {
+  displayFile: (uri: string) => Promise<EditorView | null>;
+};
+
+const getWorkspace = (plugin: LSPPlugin): DisplayFileWorkspace | null => {
+  const client: unknown = plugin.client;
+  if (!isRecord(client)) return null;
+  const workspace = client.workspace;
+  if (!isRecord(workspace) || typeof workspace.displayFile !== 'function') return null;
+  return workspace as unknown as DisplayFileWorkspace;
+};
+
+const applyDefinitionResult = async (
   view: EditorView,
   plugin: LSPPlugin,
   position: LspPosition,
   generation: number,
   result: unknown,
   revealLocation?: RevealLocation,
-): void => {
+): Promise<void> => {
   if (!isCurrentGeneration(view, generation)) return;
 
   const locations = normalizeDefinitionResult(result);
@@ -167,26 +195,33 @@ const applyDefinitionResult = (
   if (decision !== 'definition') return;
 
   const target = locations[0];
-  if (revealLocation && target) {
-    // A same-file target only needs the cursor moved; another file is handed to
-    // the host so it can open the file before the editor exists.
-    if (target.uri === plugin.uri) {
-      // Clamp the server position onto the document: an out-of-date server can
-      // point past the end of a line, and a throwing dispatch would silently
-      // lose the navigation.
-      const doc = view.state.doc;
-      const lineNumber = Math.min(Math.max(target.range.start.line + 1, 1), doc.lines);
-      const line = doc.line(lineNumber);
-      const character = Math.min(Math.max(target.range.start.character, 0), line.length);
-      view.dispatch({
-        selection: { anchor: line.from + character },
-        scrollIntoView: true,
-      });
-      return;
-    }
-    if (revealLocation(target.uri, target.range.start)) return;
+  if (!target) return;
+
+  // A same-file target only needs the cursor moved.
+  if (target.uri === plugin.uri) {
+    dispatchClampedSelection(view, target.range.start);
+    return;
   }
-  jumpToDefinition(view);
+
+  // Another file is handed to the host first so it can open the file before the
+  // editor exists.
+  if (revealLocation && revealLocation(target.uri, target.range.start)) return;
+
+  // Without a host hand-off, fall back to the owning client's workspace using
+  // only this first response, never a second definition request.
+  const workspace = getWorkspace(plugin);
+  if (!workspace) return;
+  let targetView: EditorView | null;
+  try {
+    targetView = await workspace.displayFile(target.uri);
+  } catch {
+    // A failed or throwing workspace stays contained so editing keeps working.
+    return;
+  }
+  if (!targetView) return;
+  // A newer gesture in the source view supersedes the pending fallback.
+  if (!isCurrentGeneration(view, generation)) return;
+  dispatchClampedSelection(targetView, target.range.start);
 };
 
 const runDefinitionNavigation = async (
@@ -199,7 +234,7 @@ const runDefinitionNavigation = async (
 ): Promise<void> => {
   try {
     const result = await request;
-    applyDefinitionResult(view, plugin, position, generation, result, revealLocation);
+    await applyDefinitionResult(view, plugin, position, generation, result, revealLocation);
   } catch {
     // A failed definition request stays contained so editing keeps working.
   }
@@ -266,8 +301,8 @@ const handleMouseDown = (
 /**
  * Mod-b and Ctrl/Cmd+left click navigate to the symbol's definition or show
  * its references. Without an attached LSP plugin both stay inert.
- * `revealLocation` lets the host open a definition that lives in a file that is
- * not open yet; returning false keeps the library's own jump behavior.
+ * `revealLocation` lets the host open a definition that lives in another file;
+ * when it is absent or declines, the owning client's workspace shows the file.
  */
 export const navigationExtension = (options: NavigationOptions = {}): Extension => {
   const revealLocation = options.revealLocation;

@@ -3,18 +3,30 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  showPanel,
   ViewPlugin,
   type ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
-import { findReferences, LSPPlugin } from '@acode.app/lsp-client';
+import { LSPPlugin } from '@acode.app/lsp-client';
+import {
+  dispatchClampedSelection,
+  normalizeDefinitionResult,
+  type LspLocation,
+} from './navigation';
 
 export type LspPosition = { line: number; character: number };
 export type LspRange = { start: LspPosition; end: LspPosition };
 export type LspCodeLensCommand = { title: string; command: string; arguments?: unknown[] };
 export type LspCodeLens = { range: LspRange; command?: LspCodeLensCommand };
 type CodeLensAction =
-  | { kind: 'references'; position: LspPosition }
+  | {
+      kind: 'references';
+      uri: string;
+      position: LspPosition;
+      arguments: unknown[];
+      locations: LspLocation[] | null;
+    }
   | { kind: 'command'; command: string; arguments: unknown[] };
 
 /** The command servers such as php-lsp use to point a lens at a reference list. */
@@ -47,17 +59,11 @@ const rangeStart = (lens: Record<string, unknown>): LspPosition | null => {
   return toPosition(range.start);
 };
 
-/** Servers send `[uri, position, locations]`; only the position is ours to use. */
-const referencesPosition = (args: unknown): LspPosition | null => {
-  if (!Array.isArray(args)) return null;
-  return toPosition(args[1]);
-};
-
 /**
  * Describe what a lens does, or `null` when it offers nothing to act on.
  * Malformed lenses and arguments never throw; they only lose their action.
  */
-export const codeLensAction = (lens: LspCodeLens): CodeLensAction | null => {
+export const codeLensAction = (lens: LspCodeLens, ownerUri = ''): CodeLensAction | null => {
   const raw: unknown = lens;
   if (!isRecord(raw)) return null;
 
@@ -70,9 +76,19 @@ export const codeLensAction = (lens: LspCodeLens): CodeLensAction | null => {
   const args: unknown = command.arguments;
 
   if (name === SHOW_REFERENCES_COMMAND) {
-    const position = referencesPosition(args) ?? rangeStart(raw);
+    const originalArguments = Array.isArray(args) ? args : [];
+    const rawUri = originalArguments[0];
+    const uri = typeof rawUri === 'string' && rawUri.length > 0 ? rawUri : ownerUri;
+    const position = toPosition(originalArguments[1]) ?? rangeStart(raw);
     if (!position) return null;
-    return { kind: 'references', position };
+    const locations = normalizeDefinitionResult(originalArguments[2]);
+    return {
+      kind: 'references',
+      uri,
+      position,
+      arguments: originalArguments,
+      locations: locations.length > 0 ? locations : null,
+    };
   }
 
   return {
@@ -80,27 +96,6 @@ export const codeLensAction = (lens: LspCodeLens): CodeLensAction | null => {
     command: name,
     arguments: Array.isArray(args) ? args : [],
   };
-};
-
-/**
- * Bucket lenses by their 0-based start line, keeping the server's order within
- * each line and leaving the input untouched.
- */
-export const groupCodeLensesByLine = (lenses: readonly LspCodeLens[]): Map<number, LspCodeLens[]> => {
-  const grouped = new Map<number, LspCodeLens[]>();
-  for (const lens of lenses) {
-    if (!isRecord(lens)) continue;
-    const start = rangeStart(lens);
-    if (!start) continue;
-
-    const line = grouped.get(start.line);
-    if (line) {
-      line.push(lens);
-      continue;
-    }
-    grouped.set(start.line, [lens]);
-  }
-  return grouped;
 };
 
 type CodeLensEntry = {
@@ -127,6 +122,23 @@ type CodeLensLine = {
 };
 
 const setCodeLensLines = StateEffect.define<readonly CodeLensLine[]>();
+
+type ReferenceListModel = { plugin: LSPPlugin; locations: LspLocation[] };
+
+const setReferenceList = StateEffect.define<ReferenceListModel | null>();
+
+// The reference list shown for a references lens is keyed by the plugin that
+// owns the lens; `null` means no list is shown.
+const referenceListField = StateField.define<ReferenceListModel | null>({
+  create: () => null,
+  update(model, transaction) {
+    let next = model;
+    for (const effect of transaction.effects) {
+      if (effect.is(setReferenceList)) next = effect.value;
+    }
+    return next;
+  },
+});
 
 // Plugin instances are recreated on reconfigure, so a widget key must carry a
 // stable per-plugin identity to avoid reusing another server's click handler.
@@ -219,7 +231,14 @@ const buildDecorations = (lines: readonly CodeLensLine[]): DecorationSet => {
 const codeLensField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(decorations, transaction) {
-    let next = decorations.map(transaction.changes);
+    // Editing or reconfiguring invalidates both the positions and the plugin set
+    // of the rendered lenses: drop them in the same transaction rather than
+    // mapping them through the edit, so no stale lens stays usable while the
+    // refresh is pending. A same-transaction set effect still replaces the clear.
+    let next =
+      transaction.docChanged || transaction.reconfigured
+        ? Decoration.none
+        : decorations.map(transaction.changes);
     for (const effect of transaction.effects) {
       if (effect.is(setCodeLensLines)) next = buildDecorations(effect.value);
     }
@@ -228,9 +247,23 @@ const codeLensField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-const runCodeLensAction = (view: EditorView, plugin: LSPPlugin, action: CodeLensAction): void => {
+type ReferencesParams = {
+  textDocument: { uri: string };
+  position: LspPosition;
+  context: { includeDeclaration: boolean };
+};
+
+export const runCodeLensAction = async (
+  view: EditorView,
+  plugin: LSPPlugin,
+  action: CodeLensAction,
+): Promise<void> => {
   try {
     if (action.kind === 'references') {
+      // A new action drops any previous list synchronously, before awaiting a
+      // response, so a stale list is never shown for the new target.
+      view.dispatch({ effects: setReferenceList.of(null) });
+
       const doc = view.state.doc;
       // Clamp to the document before converting: LSP positions come from the
       // server and may point past the end of the local text.
@@ -239,15 +272,35 @@ const runCodeLensAction = (view: EditorView, plugin: LSPPlugin, action: CodeLens
       const anchor = Math.min(Math.max(mapped, 0), doc.length);
       view.dispatch({ selection: { anchor }, scrollIntoView: true });
       view.focus();
-      findReferences(view);
+
+      if (action.locations && action.locations.length > 0) {
+        view.dispatch({
+          effects: setReferenceList.of({ plugin, locations: action.locations }),
+        });
+        return;
+      }
+
+      plugin.client.sync();
+      const result = await plugin.client.request<ReferencesParams, unknown>(
+        'textDocument/references',
+        {
+          textDocument: { uri: action.uri || plugin.uri },
+          position: action.position,
+          context: { includeDeclaration: true },
+        },
+      );
+      const locations = normalizeDefinitionResult(result);
+      if (locations.length === 0) return;
+      view.dispatch({ effects: setReferenceList.of({ plugin, locations }) });
       return;
     }
 
     // A command that cannot run must not break typing, so its rejection ends
     // here instead of surfacing as an unhandled error.
-    void plugin.client
-      .request('workspace/executeCommand', { command: action.command, arguments: action.arguments })
-      .catch(() => undefined);
+    await plugin.client.request('workspace/executeCommand', {
+      command: action.command,
+      arguments: action.arguments,
+    });
   } catch {
     // Any unexpected failure while acting on a lens stays contained here.
   }
@@ -270,7 +323,7 @@ class CodeLensLineWidget extends WidgetType {
     container.className = 'cm-lsp-code-lens';
 
     for (const entry of this.entries) {
-      const action = codeLensAction(entry.lens);
+      const action = codeLensAction(entry.lens, entry.plugin.uri);
       const title = entry.lens.command?.title;
       if (!action || typeof title !== 'string' || title.length === 0) continue;
 
@@ -282,7 +335,7 @@ class CodeLensLineWidget extends WidgetType {
       button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        runCodeLensAction(view, entry.plugin, action);
+        void runCodeLensAction(view, entry.plugin, action);
       });
       container.append(button);
     }
@@ -311,21 +364,26 @@ class CodeLensView {
     if (update.docChanged) {
       // Invalidate any request still in flight: its answer describes the old
       // text and must never seed the cache for the new revision. The state
-      // field maps the rendered widgets through the edit until then.
+      // field drops the rendered lenses for this transaction instead of
+      // mapping them through the edit, and the applied marker is reset so an
+      // identical fresh result still re-renders.
       this.generation += 1;
       this.cachedEntries.clear();
       this.retryCount = 0;
       this.nullRetryCount = 0;
+      this.appliedKey = '';
       this.scheduleRefresh(CHANGE_DEBOUNCE_MS);
     }
 
     if (update.transactions.some((transaction) => transaction.reconfigured)) {
       // The attached plugin set lives in the editor configuration; re-read it
-      // after the reconfiguration has been applied.
+      // after the reconfiguration has been applied. The dropped decorations
+      // must be rebuilt even for an identical fresh result.
       this.generation += 1;
       this.cachedEntries.clear();
       this.retryCount = 0;
       this.nullRetryCount = 0;
+      this.appliedKey = '';
       this.scheduleRefresh(0);
     }
   }
@@ -486,8 +544,9 @@ class CodeLensView {
     if (isRecord(command) && typeof command.command === 'string' && command.command.length > 0) {
       return lens;
     }
-    // A server that opts out of resolution cannot add the missing command.
-    if (plugin.client.serverCapabilities?.codeLensProvider?.resolveProvider === false) return lens;
+    // A server that does not advertise resolution support cannot add the
+    // missing command, so only an explicit `true` opt-in earns a request.
+    if (plugin.client.serverCapabilities?.codeLensProvider?.resolveProvider !== true) return lens;
 
     try {
       const resolved = await plugin.client.request<LspCodeLens, LspCodeLens>('codeLens/resolve', lens);
@@ -503,8 +562,97 @@ class CodeLensView {
 
 const codeLensPlugin = ViewPlugin.fromClass(CodeLensView);
 
+type DisplayFileWorkspace = {
+  displayFile: (uri: string) => Promise<EditorView | null>;
+};
+
+const getWorkspace = (plugin: LSPPlugin): DisplayFileWorkspace | null => {
+  const client: unknown = plugin.client;
+  if (!isRecord(client)) return null;
+  const workspace = client.workspace;
+  if (!isRecord(workspace) || typeof workspace.displayFile !== 'function') return null;
+  // Keep the workspace as the receiver so `displayFile` is called with `this`.
+  return workspace as unknown as DisplayFileWorkspace;
+};
+
+/**
+ * Navigate to a reference list entry using the same rules as definition
+ * navigation: clamp within the current document, or ask the owning client's
+ * workspace for another file and clamp in the returned view.
+ */
+const navigateReferenceLocation = async (
+  view: EditorView,
+  plugin: LSPPlugin,
+  location: LspLocation,
+): Promise<void> => {
+  try {
+    if (location.uri === plugin.uri) {
+      dispatchClampedSelection(view, location.range.start);
+      return;
+    }
+
+    const workspace = getWorkspace(plugin);
+    if (!workspace) return;
+    const targetView = await workspace.displayFile(location.uri);
+    if (!targetView) return;
+    dispatchClampedSelection(targetView, location.range.start);
+  } catch {
+    // A failed or throwing workspace stays contained so the panel stays usable.
+  }
+};
+
+const createReferenceListPanel = (
+  view: EditorView,
+  model: ReferenceListModel,
+): { dom: HTMLElement } => {
+  const container = document.createElement('div');
+  container.className = 'cm-lsp-code-lens cm-lsp-reference-list';
+
+  for (const location of model.locations) {
+    // A native button carries the `button` role and Enter/Space activation.
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'cm-lsp-code-lens-action';
+    const { line, character } = location.range.start;
+    button.textContent = `${location.uri}:${line + 1}:${character + 1}`;
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void navigateReferenceLocation(view, model.plugin, location);
+    });
+    container.append(button);
+  }
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'cm-lsp-code-lens-action';
+  close.textContent = 'Close';
+  close.setAttribute('aria-label', 'Close references');
+  close.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    view.dispatch({ effects: setReferenceList.of(null) });
+  });
+  container.append(close);
+
+  return { dom: container };
+};
+
+// A model exists only while a references list is shown, so the panel provider
+// appears and disappears (and is replaced on new results) with the field.
+const referenceListPanel = showPanel.computeN([referenceListField], (state) => {
+  const model = state.field(referenceListField);
+  if (!model) return [];
+  return [(view: EditorView) => createReferenceListPanel(view, model)];
+});
+
 /**
  * Show server-provided code lenses above their lines. Without an attached LSP
  * plugin the extension stays idle and renders nothing.
  */
-export const codeLensExtension = (): Extension => [codeLensField, codeLensPlugin];
+export const codeLensExtension = (): Extension => [
+  codeLensField,
+  referenceListField,
+  referenceListPanel,
+  codeLensPlugin,
+];

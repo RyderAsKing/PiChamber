@@ -19,6 +19,7 @@ import {
   trustLspDirectory,
   untrustLspDirectory,
 } from '@/lib/lsp/api';
+import { saveLspSettings } from '@/lib/lsp/serverCatalog';
 import type { LspConfig, LspConfigServer } from '@/lib/lsp/types';
 import { reportSettingsSaveState } from '@/lib/persistence';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -187,7 +188,7 @@ export function LanguageServersSettings(): React.ReactNode {
     setError(null);
     reportSettingsSaveState('saving');
     try {
-      const next = await request();
+      const next = await saveLspSettings(request);
       setConfig(next);
       reportSettingsSaveState('saved');
     } catch (writeError) {

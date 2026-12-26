@@ -20,7 +20,7 @@ import { createLspConfigStore } from './config-store.js';
 import { LSP_MAX_MESSAGE_BYTES, LspMessageReader, encodeLspMessage } from './framing.js';
 import { LSP_SERVER_PRESETS } from './presets.js';
 
-export const LSP_WS_PATH = '/api/lsp/ws';
+const LSP_WS_PATH = '/api/lsp/ws';
 
 const TERMINATION_GRACE_MS = 2000;
 const STDERR_TAIL_BYTES = 8 * 1024;
