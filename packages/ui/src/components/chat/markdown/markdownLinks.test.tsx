@@ -15,7 +15,7 @@ const { useUIStore } = await import('@/stores/useUIStore');
 let files: Record<string, number>;
 let asked: string[];
 beforeEach(() => {
-  [said, opened, asked, files] = [[], [], [], { '/repo/src/a.ts': 200, '/repo/broken.ts': 500 }];
+  [said, opened, asked, files] = [[], [], [], { '/repo/src/a.ts': 200, '/repo/broken.ts': 500, '/etc/hosts': 400, '/shared/a.md': 200 }];
   setGlobal('fetch', async (input: string | URL | Request) => {
     const path = new URL(String(input instanceof Request ? input.url : input), 'http://localhost').searchParams.get('path')!;
     asked.push(path);
@@ -40,6 +40,7 @@ test.each<[string, React.ReactNode, opened: string[], said: string[]]>([
   ['that is gone', <a data-pichamber-local-path="src/b.ts">b</a>, [], ['File not found: /repo/src/b.ts']],
   ['the server cannot check', <a data-pichamber-local-path="broken.ts">b</a>, [], ['Couldn\'t open the file: /repo/broken.ts']],
   ['outside the project', <a href="file:///etc/hosts">hosts</a>, [], ['This file is outside the project: /etc/hosts']],
+  ['in an extra folder of the project', <a href="file:///shared/a.md">a</a>, ['/repo /shared/a.md'], []],
   ['on the web', <a href="https://example.com/x">x</a>, ['https://example.com/x'], []],
   ['within the page', <a href="#intro">intro</a>, [], []],
   ['spelled in code', code('src/a.ts:3'), ['/repo /repo/src/a.ts:3:1'], []],

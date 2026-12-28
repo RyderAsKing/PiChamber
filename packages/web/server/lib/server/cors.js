@@ -29,6 +29,7 @@ const DEFAULT_ALLOWED_CORS_HEADERS = [
 const EXPOSED_UI_CORS_HEADERS = [
   'x-pichamber-file-revision',
   'x-pichamber-file-exists',
+  'x-pichamber-extra-folder',
 ].join(',');
 
 export const isAllowedUiCorsOrigin = (origin) => (

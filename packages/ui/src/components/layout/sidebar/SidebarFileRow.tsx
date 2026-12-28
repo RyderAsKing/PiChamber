@@ -47,7 +47,7 @@ export const SidebarFileRow = React.memo<SidebarFileRowProps>(({
       ...(isFolder ? [] : [{
         label: isDesktopShell() ? 'Save' : 'Download',
         icon: 'download' as const,
-        run: () => { files.downloadFile(path).catch(() => toast.error('Operation failed')); },
+        run: () => { files.downloadFile(path, { directory: root }).catch(() => toast.error('Operation failed')); },
       }]),
       // Only the computer the files are on can show them.
       ...(isDesktopShell() && isDesktopLocalOriginActive() ? [{

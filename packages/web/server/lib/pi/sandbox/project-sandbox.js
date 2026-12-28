@@ -30,6 +30,19 @@ const exists = async (path) => {
 
 const overlaps = (a, b) => isPathInside(a, b) || isPathInside(b, a);
 
+/** A folder as it is named and by its real path. */
+const spellings = (path) => [...new Set([resolve(path), realpathOr(path)])];
+
+/**
+ * Whether an extra folder reaches PiChamber's data folder or the Pi agent
+ * folder, by name or through a symlink. They hold credentials, other
+ * projects' state and code the server runs.
+ */
+export const isProtectedFolder = (path, { dataDir, agentDir }) => {
+  const protectedDirs = [dataDir, agentDir].flatMap(spellings);
+  return spellings(path).some((spelling) => protectedDirs.some((dir) => overlaps(spelling, dir)));
+};
+
 const sandboxProjectKey = (projectRoot) => createHash('sha256')
   .update(resolve(projectRoot))
   .digest('hex')
@@ -118,13 +131,10 @@ export const prepareProjectSandbox = async ({
   // projects' state and code the server runs. Nothing granted may reach
   // them, by name or through a symlink: a grant follows links, and the
   // agent can replace a folder inside its project with one.
-  const protectedDirs = [...new Set([dataDir, agentDir].flatMap((path) => [resolve(path), realpathOr(path)]))];
-  const spellings = (path) => [...new Set([resolve(path), realpathOr(path)])];
-  for (const extra of extraFolders) {
-    if (spellings(extra.path).some((path) => protectedDirs.some((dir) => overlaps(path, dir)))) {
-      throw new SandboxLaunchError('SANDBOX_GRANT_REFUSED');
-    }
+  if (extraFolders.some((extra) => isProtectedFolder(extra.path, { dataDir, agentDir }))) {
+    throw new SandboxLaunchError('SANDBOX_GRANT_REFUSED');
   }
+  const protectedDirs = [...new Set([dataDir, agentDir].flatMap(spellings))];
   // The project folder is granted read-write as a whole, so it must not
   // hold either folder (a home folder as a project would), nor sit inside
   // one, except as a PiChamber worktree.

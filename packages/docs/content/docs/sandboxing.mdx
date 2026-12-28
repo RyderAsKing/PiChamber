@@ -80,7 +80,9 @@ every session in the project, including new ones.
   allows only the server machine, but any local port also lets the agent
   listen on every port.
 - **Extra folders.** Folders outside the project the agent may use, read only
-  or read and write.
+  or read and write. While the project is sandboxed, you can open their files in
+  the Files panel through a symlink in the project, or from a link in the chat.
+  Files in read-only folders cannot be edited there.
 
 Idle sessions switch right away. A session in the middle of a turn finishes
 that turn first and shows an open lock until it moves. Sandboxed sessions show

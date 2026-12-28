@@ -36,7 +36,7 @@ const resolveProjectDirectory = async (req) => {
 };
 
 export const registerWorkspaceIntegrations = ({
-  app, server, express, uiAuthController, dataDir, liveRevocation, security,
+  app, server, express, uiAuthController, dataDir, liveRevocation, security, extraFoldersFor,
 }) => {
   registerGitRoutes(app);
   registerGitHubRoutes(app);
@@ -45,6 +45,7 @@ export const registerWorkspaceIntegrations = ({
     resolveProjectDirectory,
     buildAugmentedPath,
     resolveGitBinaryForSpawn: resolveGitBinary,
+    extraFoldersFor,
     configRoots: [path.join(os.homedir(), '.config'), path.join(dataDir, 'projects')],
   });
   const terminalRuntime = createTerminalRuntime({

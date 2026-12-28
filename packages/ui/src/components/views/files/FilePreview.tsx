@@ -11,7 +11,6 @@ import { JsonTreeView } from '@/components/ui/JsonTreeView';
 import { PIERRE_STICKY_SCROLLBAR_HIDE_CSS } from '@/components/views/pierreScrollSync';
 import { StickyHorizontalScrollbar } from '@/components/views/StickyHorizontalScrollbar';
 import { getImageMimeType, getLanguageFromExtension } from '@/lib/fileTypes';
-import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { getFileName } from './filesViewModel';
 import { useAssetUrl } from './useAssetUrl';
 import { usePageUrl } from './usePageUrl';
@@ -111,12 +110,14 @@ export const FormatPreview: React.FC<{
   format: Exclude<FileFormat, 'text'>;
   path: string;
   root: string;
+  /** The server only serves pages of the project itself. */
+  canShowPage: boolean;
   text: string;
   version: string;
   onEdit: (text: string) => void;
-}> = ({ format, path, root, text, version, onEdit }) => {
+}> = ({ format, path, root, canShowPage, text, version, onEdit }) => {
   if (format === 'html') {
-    return isFilePathWithinDirectory(path, root) ? <HtmlPreview root={root} path={path} version={version} />
+    return canShowPage ? <HtmlPreview root={root} path={path} version={version} />
       : <FileMessage>This page is outside the project, so only its source can be shown.</FileMessage>;
   }
   if (format === 'diagram') return <div className="h-full min-h-[400px] overflow-hidden"><DiagramEditor xml={text} onChange={onEdit} /></div>;

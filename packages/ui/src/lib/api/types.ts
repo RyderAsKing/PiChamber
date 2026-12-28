@@ -436,6 +436,9 @@ interface FileReadOptions {
  */
 export type FileContentRevision = string | null | undefined;
 
+/** What a sandboxed project may do in the extra folder a file is in. */
+export type ExtraFolderAccess = 'read' | 'readWrite';
+
 export interface FileReadResult {
   content: string;
   path: string;
@@ -443,6 +446,8 @@ export interface FileReadResult {
   revision?: FileContentRevision;
   /** False when an optional read found no file. */
   exists?: boolean;
+  /** Set when the file is outside the project, in an extra folder of its sandbox. */
+  extraFolder?: ExtraFolderAccess;
 }
 
 export interface FileStatResult {
@@ -453,9 +458,12 @@ export interface FileStatResult {
   /** Opaque revision matching `readFile` for the same bytes. */
   revision?: FileContentRevision;
   exists?: boolean;
+  extraFolder?: ExtraFolderAccess;
 }
 
 export interface FileWriteOptions {
+  /** The project the file is opened in; without it, the folder in use. */
+  directory?: string;
   /**
    * Guarded-save expectation: exact revision from the base read, `null` to
    * require a missing file (create-only), or omitted for legacy
@@ -484,7 +492,7 @@ export interface FilesAPI {
   rename(oldPath: string, newPath: string): Promise<{ success: boolean; path: string }>;
   revealPath(path: string): Promise<{ success: boolean }>;
   /** `share` opens the share sheet instead of saving; it differs from a save only in the Android app. */
-  downloadFile(path: string, options?: { intent?: 'save' | 'share' }): Promise<void>;
+  downloadFile(path: string, options?: { intent?: 'save' | 'share'; directory?: string }): Promise<void>;
 }
 
 export interface ProjectEntry {

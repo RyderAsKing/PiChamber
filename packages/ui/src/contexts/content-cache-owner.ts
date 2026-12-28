@@ -1,4 +1,4 @@
-import type { FileContentRevision, FilesAPI } from '@/lib/api/types';
+import type { ExtraFolderAccess, FileContentRevision, FilesAPI } from '@/lib/api/types';
 import { subscribeRuntimeEndpointWillChange } from '@/lib/runtime-switch';
 
 const MAX_ENTRIES = 40;
@@ -47,7 +47,7 @@ export function createContentCachedFiles(files: FilesAPI): { files: FilesAPI; di
   const cacheResult = (
     key: string,
     sourcePath: string,
-    result: { content: string; path: string; revision?: FileContentRevision },
+    result: { content: string; path: string; revision?: FileContentRevision; extraFolder?: ExtraFolderAccess },
     stat: { isFile: boolean; size: number; mtimeMs?: number },
   ) => {
     if (!active || !stat.isFile || stat.mtimeMs === undefined) return result;
@@ -69,7 +69,7 @@ export function createContentCachedFiles(files: FilesAPI): { files: FilesAPI; di
     path: string,
     options: Parameters<FilesAPI['readFile']>[1] | undefined,
     capturedGeneration: number,
-  ): Promise<{ content: string; path: string; revision?: FileContentRevision }> => {
+  ): ReturnType<FilesAPI['readFile']> => {
     const before = await files.statFile(path, options).catch(() => null);
     const result = await files.readFile(path, options);
     const after = await files.statFile(path, options).catch(() => null);
@@ -100,7 +100,14 @@ export function createContentCachedFiles(files: FilesAPI): { files: FilesAPI; di
     cache.set(key, hit);
     // Serve the cached bytes with their exact captured revision so a
     // cached read can still authorize a guarded save for those bytes.
-    return { content: hit.content, path: hit.path, revision: hit.revision };
+    // What the project may do with the file comes from the stat: a settings
+    // change does not touch the file.
+    return {
+      content: hit.content,
+      path: hit.path,
+      revision: hit.revision,
+      ...(latest.extraFolder ? { extraFolder: latest.extraFolder } : {}),
+    };
   };
 
   const mutate = async <T>(paths: string[], operation: () => Promise<T>): Promise<T> => {

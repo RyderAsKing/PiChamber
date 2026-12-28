@@ -24,6 +24,20 @@ describe("content cache owner", () => {
     owner.dispose()
   })
 
+  test("says what the project may do with a file now, not when it was first read", async () => {
+    let extraFolder: string | undefined = "readWrite"
+    let reads = 0
+    const owner = createContentCachedFiles({
+      readFile: async (path: string) => ({ path, content: `value-${++reads}`, extraFolder }),
+      statFile: async () => ({ isFile: true, size: 7, mtimeMs: 1, extraFolder }),
+    } as unknown as FilesAPI)
+
+    expect((await owner.files.readFile!("file.ts")).extraFolder).toBe("readWrite")
+    extraFolder = "read"
+    expect(await owner.files.readFile!("file.ts")).toMatchObject({ content: "value-1", extraFolder: "read" })
+    owner.dispose()
+  })
+
   test("does not retain size-only reads without mtime", async () => {
     let reads = 0
     const owner = createContentCachedFiles({

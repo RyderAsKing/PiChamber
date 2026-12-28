@@ -81,7 +81,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const isReady = file.status === 'ready';
   // Android's web view cannot show a PDF, so there it is one more file to save.
   const kind = file.kind === 'pdf' && getClientPlatform() === 'android' ? 'binary' : file.kind;
-  const canEdit = isReady && kind === 'text' && isInside && file.content.length <= MAX_EDIT_CHARS;
+  const canEdit = isReady && kind === 'text' && !file.readOnly && file.content.length <= MAX_EDIT_CHARS;
   const isEditing = canEdit && mode === 'edit';
   const isDirty = file.draft !== file.content;
   // Edits not saved yet can be saved from the preview too.
@@ -123,7 +123,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const extensions = useEditorExtensions(path, wrapLines);
 
   const download = (intent?: 'share') => {
-    files.downloadFile(path, intent && { intent }).catch(() => {
+    files.downloadFile(path, { directory: root, ...(intent ? { intent } : {}) }).catch(() => {
       toast.error(intent ? 'Could not share the file' : 'Operation failed');
     });
   };
@@ -163,7 +163,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
     ],
   ];
 
-  const saving = file.saving ? 'Saving…' : isDirty && (!autoSave || file.refused) ? 'Unsaved' : null;
+  const saving = file.readOnly ? 'Read only' : file.saving ? 'Saving…' : isDirty && (!autoSave || file.refused) ? 'Unsaved' : null;
   const savingNote = saving ? <span className="shrink-0 px-1 typography-micro text-muted-foreground">{saving}</span> : null;
 
   const change = gitStatus?.files?.find((entry) => entry.path === displayPath);
@@ -199,7 +199,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
     if (kind === 'pdf') return <PdfPreview path={path} query={assetQuery} />;
     if (kind === 'binary') return <BinaryNotice onDownload={() => download()} onShare={share} />;
     if (mode === 'preview' && format !== 'text') {
-      return <FormatPreview format={format} path={path} root={root} text={file.draft} version={version} onEdit={(text) => { if (canEdit) document.edit(text); }} />;
+      return <FormatPreview format={format} path={path} root={root} canShowPage={isInside && !file.extraFolder} text={file.draft} version={version} onEdit={(text) => { if (canEdit) document.edit(text); }} />;
     }
     if (isEditing) {
       return (

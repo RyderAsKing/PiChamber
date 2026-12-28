@@ -140,10 +140,11 @@ describe('createWebFilesAPI', () => {
     const api = createWebFilesAPI(() => '/workspace');
     const revision = 'v1:5:1000:abc123';
     runtimeFetchMock.mockResolvedValueOnce(new Response('hello', {
-      headers: { 'x-pichamber-file-revision': revision },
+      headers: { 'x-pichamber-file-revision': revision, 'x-pichamber-extra-folder': 'read' },
     }));
     const result = await api.readFile?.('/workspace/a.txt');
     expect(result?.content).toBe('hello');
+    expect(result?.extraFolder).toBe('read');
     expect(result?.revision).toBe(revision);
     expect(result?.exists).toBe(true);
   });
@@ -191,7 +192,8 @@ describe('createWebFilesAPI', () => {
       expectedRevision: null,
     });
     runtimeFetchMock.mockResolvedValueOnce(Response.json({ success: true, path: '/workspace/a.txt', revision: 'v1:6:3000:hash2' }));
-    const forced = await api.writeFile?.('/workspace/a.txt', 'forced', { expectedRevision: 'v1:5:1000:abc', overwrite: true });
+    const forced = await api.writeFile?.('/workspace/a.txt', 'forced', { expectedRevision: 'v1:5:1000:abc', overwrite: true, directory: '/project' });
+    expect(runtimeFetchMock.mock.lastCall?.[1]).toMatchObject({ headers: { 'x-pichamber-directory': '/project' } });
     expect(forced?.revision).toBe('v1:6:3000:hash2');
     expect(JSON.parse((runtimeFetchMock.mock.lastCall?.[1] as { body?: string }).body ?? '{}')).toMatchObject({
       overwrite: true,

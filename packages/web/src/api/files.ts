@@ -1,4 +1,4 @@
-import type { DirectoryListResult, FilesAPI } from '@pichamber/ui/lib/api/types';
+import type { DirectoryListResult, ExtraFolderAccess, FilesAPI } from '@pichamber/ui/lib/api/types';
 import {
   FileRevisionConflictError,
   FilesystemError,
@@ -9,10 +9,14 @@ import { runtimeFetch } from '@pichamber/ui/lib/runtime-fetch';
 
 type ServerFailure = { error?: string; reason?: unknown; currentRevision?: unknown; exists?: unknown; path?: unknown };
 type ServerEntry = { name?: unknown; path?: unknown; isDirectory?: boolean };
-type ServerFile = { success?: boolean; path?: unknown; isFile?: boolean; size?: unknown; mtimeMs?: unknown; revision?: unknown; exists?: boolean };
+type ServerFile = { success?: boolean; path?: unknown; isFile?: boolean; size?: unknown; mtimeMs?: unknown; revision?: unknown; exists?: boolean; extraFolder?: unknown };
 
 const normalizePath = (path: string): string => path.replace(/\\/g, '/');
 const pathOr = (path: unknown, fallback: string): string => (typeof path === 'string' ? normalizePath(path) : fallback);
+
+const extraFolderAccess = (value: unknown): { extraFolder?: ExtraFolderAccess } => (
+  value === 'read' || value === 'readWrite' ? { extraFolder: value } : {}
+);
 
 const readFailure = async (response: Response): Promise<ServerFailure> =>
   response.json().catch(() => ({ error: response.statusText }));
@@ -45,9 +49,9 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
     const directory = override || getDirectory();
     return directory ? { 'x-pichamber-directory': directory } : undefined;
   };
-  const post = (path: string, body: unknown): Promise<Response> => runtimeFetch(path, {
+  const post = (path: string, body: unknown, directory?: string): Promise<Response> => runtimeFetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...directoryHeaders() },
+    headers: { 'Content-Type': 'application/json', ...directoryHeaders(directory) },
     body: JSON.stringify(body),
   });
 
@@ -106,6 +110,7 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
         mtimeMs: typeof answer.mtimeMs === 'number' ? answer.mtimeMs : undefined,
         revision: typeof answer.revision === 'string' ? answer.revision : (exists ? undefined : null),
         exists,
+        ...extraFolderAccess(answer.extraFolder),
       };
     },
 
@@ -126,7 +131,7 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
       // Missing optional reads are `null`; a server without the header leaves
       // `undefined`, which must not be used for guarded saves.
       const revision = response.headers.get('x-pichamber-file-revision') || (exists ? undefined : null);
-      return { content, path: target, revision, exists };
+      return { content, path: target, revision, exists, ...extraFolderAccess(response.headers.get('x-pichamber-extra-folder')) };
     },
 
     async writeFile(path, content, options) {
@@ -136,7 +141,7 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
         content,
         ...(options && 'expectedRevision' in options ? { expectedRevision: options.expectedRevision ?? null } : {}),
         ...(options?.overwrite === true ? { overwrite: true } : {}),
-      });
+      }, options?.directory);
       if (!response.ok) {
         const failure = await readFailure(response);
         if (response.status === 409 && failure.reason === 'file-revision-conflict') {
@@ -175,7 +180,7 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
       const target = normalizePath(path);
       const response = await runtimeFetch('/api/fs/raw', {
         query: { path: target, download: true },
-        headers: directoryHeaders(),
+        headers: directoryHeaders(options?.directory),
       });
       if (!response.ok) throw new Error(`Download failed (${response.status})`);
       const blob = await response.blob();

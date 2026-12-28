@@ -1,6 +1,6 @@
 import type { MobileAppActions } from '@/apps/mobileAppContext';
-import { ensureOutsideFileGrantForDesktop } from '@/lib/outsideFileGrants';
-import { getDirectoryForFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
+import { ensureOutsideFileGrantForDesktop, readFileState } from '@/lib/outsideFileGrants';
+import { getDirectoryForFilePath, isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
 import { useUIStore } from '@/stores/useUIStore';
 
 /** Opens a file a tool worked on in the Files panel, or the phone app's Files pane. */
@@ -12,7 +12,10 @@ export const openToolFile = async (
 ): Promise<void> => {
     const absolutePath = toAbsoluteFilePath(directory, path);
     if (!absolutePath) return;
-    if (!mobileActions) await ensureOutsideFileGrantForDesktop(absolutePath, directory);
+    // An extra folder of a sandboxed project needs no grant, and with one its files could not be edited.
+    const needsGrant = !mobileActions && !isFilePathWithinDirectory(absolutePath, directory)
+        && !(directory && await readFileState(absolutePath, directory) === 'exists');
+    if (needsGrant) await ensureOutsideFileGrantForDesktop(absolutePath, directory);
     const ui = useUIStore.getState();
     const owner = directory || getDirectoryForFilePath(directory, absolutePath);
     if (line === undefined) ui.openContextFile(owner, absolutePath);

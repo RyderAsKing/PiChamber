@@ -1,5 +1,5 @@
 import { toast } from '@/components/ui';
-import type { FilesAPI } from '@/lib/api/types';
+import type { ExtraFolderAccess, FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
 import { isBinaryFile, isImageFile, isPdfFile, isSvgFile, looksLikeBinaryText } from '@/lib/fileTypes';
 import { getOutsideFileGrant } from '@/lib/outsideFileGrants';
@@ -35,6 +35,10 @@ export type FileState = {
   refused: boolean;
   /** The file changed on disk under the draft. `onDisk` is null when that version could not be read. */
   conflict: { deleted: boolean; onDisk: string | null } | null;
+  /** The file is outside the project, in an extra folder of its sandbox. */
+  extraFolder: ExtraFolderAccess | null;
+  /** The server would refuse to save it. */
+  readOnly: boolean;
 };
 
 const kindFromName = (path: string): FileKind => {
@@ -69,7 +73,7 @@ export class FileDocument {
     private files: FilesAPI,
   ) {
     this.state = {
-      status: 'loading', error: null, kind: kindFromName(path), version: 0, content: '', draft: '', saving: false, refused: false, conflict: null,
+      status: 'loading', error: null, kind: kindFromName(path), version: 0, content: '', draft: '', saving: false, refused: false, conflict: null, extraFolder: null, readOnly: false,
     };
   }
 
@@ -93,14 +97,12 @@ export class FileDocument {
   }
 
   get dirty() { return this.state.draft !== this.state.content; }
-  private get inside() { return isFilePathWithinDirectory(this.path, this.root); }
   /** Requests go to the server in use, so a file of another one must not send any. */
   private get reachable() { return getRuntimeKey() === this.runtimeKey; }
+  /** A file outside the project opens with the desktop app's grant; without one the server decides. */
   get readOptions() {
-    return {
-      directory: this.root,
-      ...(this.inside ? {} : { allowOutsideWorkspace: true, outsideFileGrant: getOutsideFileGrant(this.path) }),
-    };
+    const outsideFileGrant = isFilePathWithinDirectory(this.path, this.root) ? undefined : getOutsideFileGrant(this.path);
+    return { directory: this.root, ...(outsideFileGrant ? { allowOutsideWorkspace: true, outsideFileGrant } : {}) };
   }
 
   /** An editor shows the file until the returned function is called. */
@@ -133,13 +135,14 @@ export class FileDocument {
     if (this.state.status === 'failed') this.set({ status: 'loading', error: null });
     try {
       if (!this.reachable) return;
-      const { content: raw, revision } = await this.files.readFile(this.path, this.readOptions);
+      const options = this.readOptions;
+      const { content: raw, revision, extraFolder = null } = await this.files.readFile(this.path, options);
       if (load !== this.load || this.dirty) return;
       if (looksLikeBinaryText(raw)) return this.set({ status: 'ready', kind: 'binary', content: '', draft: '' });
       const content = normalizeEditorLineEndings(raw);
       this.revision = revision;
       this.lineEnding = detectFileLineEnding(raw);
-      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false });
+      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, extraFolder, readOnly: extraFolder === 'read' || 'outsideFileGrant' in options });
     } catch (error) {
       if (load !== this.load || !this.reachable) return;
       if (isNoFileError(error)) {
@@ -178,7 +181,7 @@ export class FileDocument {
 
   async save(options: { overwrite?: boolean } = {}): Promise<void> {
     while (this.running) await this.running;
-    if (!this.reachable || !this.inside || this.state.status !== 'ready') return;
+    if (!this.reachable || this.state.readOnly || this.state.status !== 'ready') return;
     if (this.dirty || options.overwrite) {
       this.running = this.write(options.overwrite === true).finally(() => { this.running = null; });
       await this.running;
@@ -191,6 +194,7 @@ export class FileDocument {
     this.set({ saving: true });
     try {
       const result = await this.files.writeFile(this.path, serializeEditorContent(draft, this.lineEnding), {
+        directory: this.root,
         ...(this.revision === undefined ? {} : { expectedRevision: this.revision }),
         ...(overwrite ? { overwrite } : {}),
       });

@@ -174,6 +174,28 @@ describe('a sandboxed project', () => {
     expect([ctx.launched, ctx.launcher.probes]).toEqual([[], 0]);
   });
 
+  it('gives the Files panel its extra folders, except what a sandbox would refuse', async () => {
+    const ctx = await setup();
+    const [docs, link, inData] = ['docs', 'link', 'to-data'].map((name) => join(ctx.root, name));
+    await mkdir(docs);
+    await symlink(docs, link);
+    await symlink(join(ctx.dataDir, 'worktree'), inData);
+    const folder = (path, access = 'read') => ({ path, access });
+    const extraFolders = [
+      folder(docs), folder(link, 'readWrite'), folder(join(ctx.root, 'gone')),
+      folder(ctx.root), folder(ctx.dataDir), folder(join(ctx.agentDir, 'sessions')), folder(inData),
+    ];
+    const real = await realpath(docs);
+    await ctx.sandbox({ extraFolders });
+    for (const directory of [ctx.a, join(ctx.a, 'src'), ctx.worktree]) {
+      expect(await ctx.manager.extraFoldersFor(directory)).toEqual([folder(real), folder(real, 'readWrite')]);
+    }
+    for (const directory of [ctx.b, ctx.root, 'code/a', undefined]) expect(await ctx.manager.extraFoldersFor(directory)).toEqual([]);
+    // The setting is kept while the sandbox is off, but it opens nothing.
+    await ctx.call('PUT', '/sandbox/projects/proj-a', { mode: 'off' });
+    expect(await ctx.manager.extraFoldersFor(ctx.a)).toEqual([]);
+  });
+
   it('starts its own daemon on first use, with only its own access, and runs its worktrees there', async () => {
     const ctx = await setup();
     const docs = { path: join(ctx.root, 'docs'), access: 'read' };

@@ -308,6 +308,25 @@ describe('an open file', () => {
 
   const choose = async (item: string) => { await page.click('File actions'); await settle(20); await wholePage.click(item); await settle(60); };
 
+  test('in an extra folder is edited only where the project may write, and never shown as a page', async () => {
+    files.put('/repo/docs/a.txt', 'read me');
+    files.put('/repo/shared/a.txt', 'one');
+    files.put('/repo/shared/page.html', '<p>hi</p>');
+    files.extraFolders = { '/repo/docs': 'read', '/repo/shared': 'readWrite' };
+    await open(['shared/page.html', 'shared/a.txt', 'docs/a.txt']);
+    expect([page.has('Read only'), page.all('Editor').length, page.has('read me')]).toEqual([true, 0, true]);
+    await select('shared/a.txt');
+    await settle(20);
+    expect(page.has('Read only')).toBe(false);
+    await edit('two');
+    await save();
+    expect(onDisk('shared/a.txt')).toBe('two');
+    await select('shared/page.html');
+    await settle(20);
+    await choose('Show page preview');
+    expect(page.has('This page is outside the project, so only its source can be shown.')).toBe(true);
+  });
+
   test('a web page, a note, and data can be looked at as such, and stay that way', async () => {
     files.put('/repo/index.html', '<p>');
     files.put('/repo/note.md', '# Hi');
