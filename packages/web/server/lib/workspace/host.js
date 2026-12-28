@@ -5,6 +5,7 @@ import { registerFsRoutes } from '../fs/routes.js';
 import { resolveGitBinary } from '../git/binary.js';
 import { registerGitRoutes } from '../git/routes.js';
 import { registerGitHubRoutes } from '../github/index.js';
+import { createLspRuntime } from '../lsp/runtime.js';
 import { createPreviewProxyRuntime } from '../preview/proxy-runtime.js';
 import { createServerBrowserRuntime } from '../server-browser/runtime.js';
 import { mergePathValues } from '../server/path-utils.js';
@@ -36,7 +37,7 @@ const resolveProjectDirectory = async (req) => {
 };
 
 export const registerWorkspaceIntegrations = ({
-  app, server, express, uiAuthController, dataDir, liveRevocation, security,
+  app, server, express, uiAuthController, dataDir, liveRevocation, security, sandboxForDirectory,
 }) => {
   registerGitRoutes(app);
   registerGitHubRoutes(app);
@@ -76,6 +77,19 @@ export const registerWorkspaceIntegrations = ({
     modelsUrl: process.env.PICHAMBER_SPEECH_MODELS_URL || undefined,
     configFile: path.join(dataDir, 'stt', 'config.json'),
   });
+  const lspRuntime = createLspRuntime({
+    app,
+    server,
+    express,
+    uiAuthController,
+    liveRevocation,
+    isRequestOriginAllowed: security.isRequestOriginAllowed,
+    isCrossSiteRequest: security.isCrossSiteRequest,
+    rejectWebSocketUpgrade: security.rejectWebSocketUpgrade,
+    sandboxForDirectory,
+    dataDir,
+    buildAugmentedPath,
+  });
   createPreviewProxyRuntime({ app, server, express, uiAuthController, security });
   const serverBrowserRuntime = createServerBrowserRuntime({
     app,
@@ -88,7 +102,7 @@ export const registerWorkspaceIntegrations = ({
   });
   return {
     shutdown: async () => {
-      await Promise.allSettled([terminalRuntime.shutdown(), sttRuntime.shutdown(), serverBrowserRuntime.shutdown()]);
+      await Promise.allSettled([terminalRuntime.shutdown(), sttRuntime.shutdown(), lspRuntime.shutdown(), serverBrowserRuntime.shutdown()]);
     },
   };
 };

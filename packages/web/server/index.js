@@ -424,7 +424,28 @@ export async function startWebUiServer(options = {}) {
   app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, tunnelRoute((req) => tunnelService.start(req.body ?? {})));
   app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, tunnelRoute(() => tunnelService.stop()));
   registerTailscaleRoutes(app, { express, tailscaleService, uiAuthController });
-  const workspaceRuntime = registerWorkspaceIntegrations({ app, server, express, uiAuthController, dataDir: PICHAMBER_DATA_DIR, liveRevocation, security: requestSecurity });
+  const workspaceRuntime = registerWorkspaceIntegrations({
+    app,
+    server,
+    express,
+    uiAuthController,
+    dataDir: PICHAMBER_DATA_DIR,
+    liveRevocation,
+    security: requestSecurity,
+    sandboxForDirectory: async (directory) => {
+      const manager = piSandboxManager;
+      if (!manager) return null;
+      if (manager.needsReconcile()) {
+        try {
+          await manager.reconcile();
+        } catch {
+          // Fail closed: an unapplied policy might own a sandboxed project.
+          return { launcher: 'nono' };
+        }
+      }
+      return manager.sandboxFor(directory);
+    },
+  });
   registerStaticRoutes(app, { apiOnly });
 
   await listen(server, port, host);

@@ -13,6 +13,10 @@ import { WorkingMark } from '@/components/ui/WorkingMark';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { copyWithToast } from '@/lib/copyWithToast';
 import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
+import { codeLensExtension, type LspPosition } from '@/lib/lsp/codeLens';
+import { fileUriToPath } from '@/lib/lsp/fileUri';
+import { navigationExtension } from '@/lib/lsp/navigation';
+import { useLspEditorExtension } from '@/lib/lsp/useLspEditorExtension';
 import { getClientPlatform } from '@/lib/platform';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
 import { cn, getModifierLabel, hasModifier } from '@/lib/utils';
@@ -120,7 +124,30 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const showEditor = React.useCallback(() => show('edit'), [show]);
   useRequestedPosition({ path, ready: file.status !== 'loading', canEdit, editing: isEditing, showEditor, view });
   useCaretAboveKeyboard(isPhone ? view : null);
-  const extensions = useEditorExtensions(path, wrapLines);
+  const baseExtensions = useEditorExtensions(path, wrapLines);
+  const lspExtension = useLspEditorExtension({
+    directory: root,
+    filePath: path,
+    // Hidden keep-alive views must not hold an LSP plugin for the same URI.
+    active: isEditing && isVisible && isInside && file.status === 'ready',
+  });
+  const revealLocation = React.useCallback((uri: string, position: LspPosition): boolean => {
+    const targetPath = fileUriToPath(uri);
+    if (!targetPath) return false;
+    useUIStore.getState().setPendingFileNavigation({
+      path: targetPath,
+      line: position.line + 1,
+      column: position.character + 1,
+    });
+    return true;
+  }, []);
+  const extensions = React.useMemo(() => [
+    ...baseExtensions,
+    ...(lspExtension ?? []),
+    // Always attached: without an LSP plugin these stay idle.
+    codeLensExtension(),
+    navigationExtension({ revealLocation }),
+  ], [baseExtensions, lspExtension, revealLocation]);
 
   const download = (intent?: 'share') => {
     files.downloadFile(path, intent && { intent }).catch(() => {

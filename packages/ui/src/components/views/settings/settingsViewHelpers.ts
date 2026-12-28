@@ -15,6 +15,7 @@ export const pageOrder: SettingsPageSlug[] = [
   'appearance',
   'chat',
   'dictation',
+  'language-servers',
   'notifications',
   'sessions',
   'shortcuts',

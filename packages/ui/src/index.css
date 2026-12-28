@@ -90,6 +90,39 @@ button,
   --diffs-selection-color-override: var(--primary-base);
 }
 
+/* LSP code lenses render as a compact row of clickable text above their line. */
+.cm-editor .cm-lsp-code-lens {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.125rem 0.25rem;
+  font-size: var(--text-micro);
+  line-height: round(1.45em, 1px);
+}
+
+.cm-editor .cm-lsp-code-lens-action {
+  appearance: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.cm-editor .cm-lsp-code-lens-action:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+.cm-editor .cm-lsp-code-lens-action:focus-visible {
+  outline: 2px solid var(--interactive-focus-ring);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+  color: var(--foreground);
+}
+
 /* Match chat footer background to input in WebKit to avoid dual-tone hover/focus */
 div[data-chat-input-footer="true"] {
   background: transparent !important;

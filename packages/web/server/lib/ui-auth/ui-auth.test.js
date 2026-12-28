@@ -105,7 +105,7 @@ describe('paired devices', () => {
 });
 
 describe('tokens for addresses that cannot carry a header', () => {
-  const SOCKETS = ['/api/terminal/ws', '/api/stt/ws', '/api/server-browser/ws?tab=t'];
+  const SOCKETS = ['/api/terminal/ws', '/api/stt/ws', '/api/server-browser/ws?tab=t', '/api/lsp/ws'];
 
   it('open the event stream, the sockets, and raw files, to read only', async () => {
     const { ask, pair, urlToken, who, auth } = start();

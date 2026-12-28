@@ -20,6 +20,8 @@ import { usePluginSessionStore } from '@/plugins/sessionStore';
 import { resetCommandCatalogForRuntimeSwitch } from '@/stores/useCommandCatalogStore';
 import { resetFilesystemCaches } from '@/lib/fsApi';
 import { resetSttStatusCache } from '@/lib/dictation/stt-status';
+import { resetLspConnections } from '@/lib/lsp/connection';
+import { clearLspServerCatalogCache } from '@/lib/lsp/useLspEditorExtension';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { resetGitHttpCachesForRuntimeSwitch } from '@/lib/gitApiHttp';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -39,6 +41,10 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   // an old PTY ID on the new runtime.
   useTerminalStore.getState().clearAll();
   resetTerminalTransport();
+  // Language server sockets and their per-directory catalogs belong to the
+  // previous runtime; drop them before the new endpoint is applied.
+  resetLspConnections();
+  clearLspServerCatalogCache();
   // The previous runtime's cwd is not meaningful on the new host (for
   // example, a Windows path must never be sent to a WSL daemon). Clear it
   // before the new runtime's settings/project snapshot is applied.

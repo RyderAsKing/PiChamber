@@ -56,6 +56,7 @@ const URL_AUTH_WEBSOCKET_PATHS = new Set([
   '/api/terminal/ws',
   '/api/stt/ws',
   '/api/server-browser/ws',
+  '/api/lsp/ws',
 ]);
 
 /** The URL token of a request that may use one, or null. */

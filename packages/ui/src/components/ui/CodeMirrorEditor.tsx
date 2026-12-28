@@ -430,6 +430,26 @@ export function CodeMirrorEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blockWidgetsRef, syncEditorCssVars, syncPortalWidgets]);
 
+  // Keep the document in sync before reconfiguring external extensions: the LSP
+  // plugin opens a file against the current document, so attaching it to a
+  // stale value would send the server an outdated text.
+  React.useEffect(() => {
+    const view = viewRef.current;
+    if (!view) {
+      return;
+    }
+
+    const current = view.state.doc.toString();
+    if (current !== value) {
+      view.dispatch({
+        changes: { from: 0, to: current.length, insert: value },
+      });
+      forceParsingCompat(view, view.state.doc.length, 300);
+      view.requestMeasure();
+      requestAnimationFrame(() => syncEditorCssVars(view));
+    }
+  }, [value, syncEditorCssVars]);
+
   React.useEffect(() => {
     const view = viewRef.current;
     if (!view) {
@@ -488,23 +508,6 @@ export function CodeMirrorEditor({
       closeSearchPanelCompat(view);
     }
   }, [searchOpen, enableSearch]);
-
-  React.useEffect(() => {
-    const view = viewRef.current;
-    if (!view) {
-      return;
-    }
-
-    const current = view.state.doc.toString();
-    if (current !== value) {
-      view.dispatch({
-        changes: { from: 0, to: current.length, insert: value },
-      });
-      forceParsingCompat(view, view.state.doc.length, 300);
-      view.requestMeasure();
-      requestAnimationFrame(() => syncEditorCssVars(view));
-    }
-  }, [value, syncEditorCssVars]);
 
   return (
     <>
