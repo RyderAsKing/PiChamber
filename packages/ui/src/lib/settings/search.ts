@@ -711,6 +711,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "Notification events",
     keywords: ['completion', 'finished', 'errors', 'failed', 'input needed', 'approval', 'waiting', 'extension'],
   },
+  {
+    id: 'notifications.webhook',
+    page: 'notifications',
+    title: "Webhook notifications",
+    description: "Send server notifications to ntfy, Gotify, or a generic JSON POST endpoint.",
+    keywords: ['webhook', 'webhooks', 'ntfy', 'gotify', 'push', 'http', 'post', 'self-hosted', 'alerts', 'input needed'],
+  },
 ] as const;
 
 interface BuildSettingsSearchResultsOptions {

@@ -1,3 +1,14 @@
+import { projectEventFrame } from '../pi/public-events.js';
+import { sendWebhookNotification } from './webhook-delivery.js';
+
+const MAX_WEBHOOK_QUEUE = 64;
+
+const normalizeDaemonEvent = (frame) => {
+  if (!frame || typeof frame !== 'object') return null;
+  if (typeof frame.name === 'string' && typeof frame.sessionId === 'string') return frame;
+  return projectEventFrame(frame);
+};
+
 const notificationPayload = (event, kind, title) => ({
   title: kind === 'error' ? 'Work failed' : 'Work completed',
   body: title || 'Open PiChamber to review the session.',
@@ -10,13 +21,21 @@ const notificationPayload = (event, kind, title) => ({
   },
 });
 
-const createPiNotificationTracker = ({ emit }) => {
+const parsePendingInput = (pending) => {
+  if (!pending || typeof pending !== 'object') return null;
+  const { count, kind, since } = pending;
+  if (!Number.isSafeInteger(count) || count <= 0) return null;
+  if (typeof since !== 'number' || !Number.isFinite(since) || since <= 0) return null;
+  return { count, kind: kind === 'approval' ? 'approval' : 'input', since };
+};
+
+const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted }) => {
   const activeSessions = new Set();
   const titleBySession = new Map();
 
   const settle = (event, kind) => {
     if (!activeSessions.delete(event.sessionId)) return;
-    emit(notificationPayload(event, kind, titleBySession.get(event.sessionId)));
+    emit(notificationPayload(event, kind, titleBySession.get(event.sessionId)), titleBySession.get(event.sessionId));
   };
 
   const accept = (event) => {
@@ -43,6 +62,21 @@ const createPiNotificationTracker = ({ emit }) => {
     if (event.name === 'session.deleted') {
       activeSessions.delete(event.sessionId);
       titleBySession.delete(event.sessionId);
+      onSessionDeleted?.(event.sessionId);
+      return;
+    }
+    if (event.name === 'session.input') {
+      const pending = parsePendingInput(event.payload?.pending);
+      if (!pending) return;
+      emitInput?.({
+        event: 'input_needed',
+        inputKind: pending.kind,
+        since: pending.since,
+        sessionId: event.sessionId,
+        directory: event.directory,
+        sessionTitle: titleBySession.get(event.sessionId),
+        tag: `pichamber:input:${event.sessionId}:${pending.since}`,
+      });
       return;
     }
     if (event.name === 'assistant.message.start') {
@@ -66,7 +100,12 @@ const createPiNotificationTracker = ({ emit }) => {
     if (event.name === 'session.interrupted') activeSessions.delete(event.sessionId);
   };
 
-  return { accept };
+  return {
+    accept,
+    resetActive: () => {
+      activeSessions.clear();
+    },
+  };
 };
 
 // One daemon's subscription: its own replay cursor (sequence and stream
@@ -96,10 +135,11 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent }) => {
       closeSubscription = null;
       const close = await runtime.subscribe({
         ...(Number.isSafeInteger(fromSequence) && streamEpoch ? { fromSequence, streamEpoch } : {}),
-        onEvent: (event) => {
-          if (typeof event.streamEpoch === 'string') streamEpoch = event.streamEpoch;
-          if (Number.isSafeInteger(event.sequence)) fromSequence = event.sequence;
-          onEvent(event);
+        onEvent: (frame) => {
+          if (typeof frame?.streamEpoch === 'string') streamEpoch = frame.streamEpoch;
+          if (Number.isSafeInteger(frame?.sequence)) fromSequence = frame.sequence;
+          const event = normalizeDaemonEvent(frame);
+          if (event) onEvent(event);
         },
         onError: scheduleReconnect,
       });
@@ -123,61 +163,176 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent }) => {
   };
 };
 
+const isWebhookEventEnabled = (config, event) => {
+  if (event === 'completion') return config.events?.completion !== false;
+  if (event === 'error') return config.events?.error !== false;
+  if (event === 'input_needed') return config.events?.inputNeeded !== false;
+  return false;
+};
+
 /**
  * Watches every live session daemon in `daemonPool` and follows daemons as
- * they are registered and removed.
- * One daemon failing only retries that daemon.
+ * they are registered and removed. Desktop and webhook deliveries run on
+ * independent queues with independent toggles so neither can block or disable
+ * the other. Input-needed alerts are sent to the webhook sink only because
+ * open desktop/web clients already show those alerts locally.
  */
 export const createPiNotificationWatcher = ({
   daemonPool,
   uiSettingsStore,
   notify,
+  webhookConfigStore,
+  webhookStateStore,
+  deliverWebhook,
+  publicUrl = null,
   retryMs = 1_000,
   notifyTimeoutMs = 15_000,
+  webhookTimeoutMs = 5_000,
 }) => {
   let stopped = false;
   let started = false;
+  let active = false;
+  let stateLoadPromise = null;
   let unsubscribePool = null;
   const connections = new Map();
-  let notifyChain = Promise.resolve();
+  const notifiedInputSince = new Map();
+  let desktopChain = Promise.resolve();
+  let webhookChain = Promise.resolve();
+  let webhookQueuedCount = 0;
+  let reconcileChain = Promise.resolve();
 
-  const tracker = createPiNotificationTracker({
-    emit: (payload) => {
-      if (typeof notify !== 'function') return;
-      notifyChain = notifyChain.then(async () => {
-        const settings = await uiSettingsStore.read();
-        if (settings.nativeNotificationsEnabled !== true) return;
-        if (payload.data.type === 'completion' && settings.notifyOnCompletion === false) return;
-        if (payload.data.type === 'error' && settings.notifyOnError === false) return;
-        let timeoutId;
-        const timeout = new Promise((_, reject) => {
-          timeoutId = setTimeout(() => reject(new Error('Notification delivery timed out')), notifyTimeoutMs);
-          timeoutId.unref?.();
-        });
-        try {
-          await Promise.race([
-            notify({
-              ...payload,
-              kind: payload.data.type,
-              sessionId: payload.data.sessionId,
-              directory: payload.data.directory,
-              requireHidden: settings.notificationMode !== 'always',
-            }),
-            timeout,
-          ]);
-        } finally {
-          clearTimeout(timeoutId);
+  const ensureStateLoaded = () => {
+    if (!webhookStateStore) return Promise.resolve();
+    if (!stateLoadPromise) {
+      stateLoadPromise = webhookStateStore.read().then((persisted) => {
+        for (const [sessionId, since] of persisted) {
+          const current = notifiedInputSince.get(sessionId);
+          if (current === undefined || since > current) {
+            notifiedInputSince.set(sessionId, since);
+          }
         }
       }).catch((error) => {
-        console.warn(`[Notifications] delivery failed: ${error?.message ?? 'unknown error'}`);
+        stateLoadPromise = null;
+        console.warn(`[Notifications] failed to load webhook dedupe state: ${error?.message ?? 'unknown error'}`);
       });
+    }
+    return stateLoadPromise;
+  };
+
+  const enqueueDesktop = (payload) => {
+    if (typeof notify !== 'function') return;
+    desktopChain = desktopChain.then(async () => {
+      const settings = await uiSettingsStore.read();
+      if (settings.nativeNotificationsEnabled !== true) return;
+      if (payload.data.type === 'completion' && settings.notifyOnCompletion === false) return;
+      if (payload.data.type === 'error' && settings.notifyOnError === false) return;
+      let timeoutId;
+      const timeout = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Notification delivery timed out')), notifyTimeoutMs);
+        timeoutId.unref?.();
+      });
+      try {
+        await Promise.race([
+          notify({
+            ...payload,
+            kind: payload.data.type,
+            sessionId: payload.data.sessionId,
+            directory: payload.data.directory,
+            requireHidden: settings.notificationMode !== 'always',
+          }),
+          timeout,
+        ]);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }).catch((error) => {
+      console.warn(`[Notifications] delivery failed: ${error?.message ?? 'unknown error'}`);
+    });
+  };
+
+  const enqueueWebhook = (alert) => {
+    if (!webhookConfigStore) return;
+    if (webhookQueuedCount >= MAX_WEBHOOK_QUEUE) {
+      console.warn('[Notifications] webhook queue is full; dropping alert');
+      return;
+    }
+    webhookQueuedCount += 1;
+    webhookChain = webhookChain.then(async () => {
+      await ensureStateLoaded();
+      const config = await webhookConfigStore.read();
+      if (config.enabled !== true || !config.url) return;
+      if (!isWebhookEventEnabled(config, alert.event)) return;
+
+      if (alert.event === 'input_needed') {
+        const previousSince = notifiedInputSince.get(alert.sessionId);
+        if (previousSince !== undefined && alert.since <= previousSince) return;
+        notifiedInputSince.set(alert.sessionId, alert.since);
+        if (webhookStateStore) {
+          await webhookStateStore.recordInputNotified(alert.sessionId, alert.since).catch((error) => {
+            console.warn(`[Notifications] failed to persist webhook dedupe state: ${error?.message ?? 'unknown error'}`);
+          });
+        }
+      }
+
+      const send = typeof deliverWebhook === 'function' ? deliverWebhook : sendWebhookNotification;
+      let timeoutId;
+      const timeout = new Promise((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Webhook request timed out.')), webhookTimeoutMs);
+        timeoutId.unref?.();
+      });
+      try {
+        await Promise.race([
+          send({
+            config,
+            alert,
+            publicUrl,
+            timeoutMs: webhookTimeoutMs,
+          }),
+          timeout,
+        ]);
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }).catch((error) => {
+      console.warn(`[Notifications] webhook delivery failed: ${error?.message ?? 'unknown error'}`);
+    }).finally(() => {
+      webhookQueuedCount = Math.max(0, webhookQueuedCount - 1);
+    });
+  };
+
+  const enqueueSessionForget = (sessionId) => {
+    webhookChain = webhookChain.then(async () => {
+      notifiedInputSince.delete(sessionId);
+      if (webhookStateStore) {
+        await webhookStateStore.forgetSession(sessionId).catch(() => {});
+      }
+    });
+  };
+
+  const tracker = createPiNotificationTracker({
+    emit: (payload, sessionTitle) => {
+      enqueueDesktop(payload);
+      enqueueWebhook({
+        event: payload.data.type,
+        sessionId: payload.data.sessionId,
+        directory: payload.data.directory,
+        sessionTitle,
+        tag: payload.tag,
+      });
+    },
+    emitInput: (alert) => {
+      // Open desktop/browser clients already show input-needed alerts locally.
+      enqueueWebhook(alert);
+    },
+    onSessionDeleted: (sessionId) => {
+      enqueueSessionForget(sessionId);
     },
   });
 
   // Bring subscriptions in line with the pool: connect new daemons, close
   // removed ones, and start over (fresh cursor) for a replaced runtime.
   const sync = async () => {
-    if (stopped) return;
+    if (stopped || !active) return;
     const live = new Map(daemonPool.live().map(({ key, runtime }) => [key, runtime]));
     for (const [key, connection] of connections) {
       if (live.get(key) === connection.runtime) continue;
@@ -194,20 +349,58 @@ export const createPiNotificationWatcher = ({
     await Promise.all(opening);
   };
 
+  const hasActiveSink = async () => {
+    if (typeof notify === 'function') return true;
+    if (!webhookConfigStore) return false;
+    try {
+      const config = await webhookConfigStore.read();
+      return config.enabled === true && Boolean(config.url);
+    } catch (error) {
+      console.warn(`[Notifications] failed to read webhook configuration: ${error?.message ?? 'unknown error'}`);
+      return false;
+    }
+  };
+
+  const reconcile = () => {
+    reconcileChain = reconcileChain.then(async () => {
+      if (stopped || !started) return;
+      const shouldRun = await hasActiveSink();
+      if (stopped || !started) return;
+      if (shouldRun && !active) {
+        await ensureStateLoaded();
+        if (stopped || !started) return;
+        active = true;
+        unsubscribePool = daemonPool.onChange(() => { void sync(); });
+        await sync();
+      } else if (!shouldRun && active) {
+        active = false;
+        unsubscribePool?.();
+        unsubscribePool = null;
+        for (const connection of connections.values()) connection.close();
+        connections.clear();
+        tracker.resetActive();
+      }
+    }).catch((error) => {
+      console.warn(`[Notifications] watcher reconcile failed: ${error?.message ?? 'unknown error'}`);
+    });
+    return reconcileChain;
+  };
+
   return {
     start: async () => {
       if (stopped || started) return;
       started = true;
-      unsubscribePool = daemonPool.onChange(() => { void sync(); });
-      await sync();
+      await reconcile();
     },
+    reconcile,
     stop: async () => {
       stopped = true;
+      active = false;
       unsubscribePool?.();
       unsubscribePool = null;
       for (const connection of connections.values()) connection.close();
       connections.clear();
-      await notifyChain;
+      await Promise.allSettled([reconcileChain, desktopChain, webhookChain]);
     },
   };
 };

@@ -2,41 +2,100 @@
 
 ## Ownership
 
-This module owns local session completion/error notifications. It does not
-model OpenCode questions, permissions, subagents, or tool completion, and it
-sends nothing off the machine: there is no push delivery, no registered
-routes, and no hosted relay.
+This module owns server-side session notifications: local OS notifications
+(desktop shell) and optional self-hosted outbound webhooks (`generic` JSON
+`POST`, `ntfy`, and `Gotify`). It still uses no browser push subscriptions,
+no APNs tokens, and no hosted relay.
 
 `pi-notification-watcher.js` maintains one server-owned subscription per live
 Pi session daemon in the daemon pool (`../pi/session-daemon/daemon-pool.js`).
 It subscribes to daemons registered later, closes the subscription of a
 daemon that is removed, and starts over with a fresh cursor when a key's
-runtime is replaced. One tracker sees every daemon's events; session ids are
-unique across daemons because a session is leased to one daemon at a time. A live `busy` or `retry` lifecycle, or an assistant start,
-opens a turn. The first terminal `idle` emits a completion notification and
-the first `session.error` or terminal `error` emits an error notification.
-Duplicate terminal boundaries do nothing. Bootstrap snapshots seed activity but
-never notify for old settled work. User interruption settles without
-notifying.
+runtime is replaced. Raw daemon frames are projected through
+`projectEventFrame` (`../pi/public-events.js`) so the watcher follows the same
+event contract as browser event streams. One tracker sees every daemon's
+events; session ids are unique across daemons because a session is leased to
+one daemon at a time.
 
-The watcher reads `/api/pi/ui-settings` storage before delivery.
-Notifications require `nativeNotificationsEnabled`; `notifyOnCompletion` and
-`notifyOnError` gate their respective events.
+A live `busy` or `retry` lifecycle, or an assistant start, opens a turn. The
+first terminal `idle` emits a completion notification and the first
+`session.error` or terminal `error` emits an error notification. Duplicate
+terminal boundaries do nothing. Bootstrap snapshots seed activity but never
+notify for old settled work. User interruption settles without notifying.
+Draft sessions (`draft: true`) are ignored.
 
-## Local delivery
+`session.input` (`{ pending: { count, kind, since } }`) emits an `input_needed`
+alert (`input` or `approval`) to the **webhook sink only** — never to the
+desktop `notify` callback, because open desktop/web clients already surface
+input-needed notifications locally. Each wait is identified by `since`; the
+watcher persists the latest alerted `since` per session in
+`<dataDir>/notifications/webhook-state.json` (`0600`, bounded to the 500 most
+recent sessions) so count updates, daemon reconnects, and full server restarts
+never send duplicate alerts for the same wait. Deleting a session clears its
+tracked entry.
 
-The watcher takes a plain `notify(payload)` callback instead of a delivery
-runtime. `startWebUiServer` only creates and starts the watcher when
-`options.onDesktopNotification` is a function — in practice supplied by
-Electron, which shows the OS notification (`maybeShowNativeNotification`).
-Web and CLI servers pass no callback, so the watcher never runs there.
+## Independent local and webhook queues
 
-Payloads contain a fixed completion/error title, the session title when known,
-an opaque session ID for navigation, a stable event tag, and the desktop
-hints (`kind`, `sessionId`, `directory`, `requireHidden`) the callback
-received before. They never contain prompts, assistant output, tool
-input/output, provider credentials, or error details. Callback failures and
-timeouts are caught and logged; they never break the watcher.
+Desktop and webhook deliveries run on separate chains (`desktopChain` and
+`webhookChain`, the latter bounded to 64 pending alerts) with independent
+configuration stores (`uiSettingsStore` vs `webhookConfigStore`) and separate
+per-event toggles (`completion`, `error`, `inputNeeded`). Neither queue can
+block, time out, or disable the other, and webhook delivery never depends on
+`nativeNotificationsEnabled` or browser notification permission.
+
+- **Local desktop delivery:** `startWebUiServer` supplies `notify`
+  (`options.onDesktopNotification`) only in Electron, where it shows the OS
+  notification (`maybeShowNativeNotification`). It reads `/api/pi/ui-settings`
+  (`nativeNotificationsEnabled`, `notifyOnCompletion`, `notifyOnError`,
+  `notificationMode`).
+- **Dynamic watcher lifecycle:** `startWebUiServer` always creates the watcher,
+  but on web/CLI/Docker servers (no `notify` callback) it opens **zero** daemon
+  subscriptions while webhooks are disabled. Enabling or disabling webhooks via
+  `PUT /api/notifications/webhook` calls `watcher.reconcile()`, which
+  dynamically starts or suspends daemon subscriptions without restarting the
+  server.
+
+## Webhook storage, routes, and delivery
+
+- **Storage (`webhook-config-store.js`):**
+  - Config lives at `<dataDir>/notifications/webhook.json` (`0600` atomic
+    writes under a cross-process lock). Retired `<dataDir>/notifications.json`
+    is never read or migrated.
+  - Validates `preset` (`generic` | `ntfy` | `gotify`), `http:`/`https:` URL
+    with no control characters or embedded credentials, required URL when
+    `enabled: true`, printable-ASCII `authToken`, and boolean event/privacy
+    flags. Partial writes preserve the saved `authToken` unless
+    `clearAuthToken: true` is sent. Public responses omit `authToken` and
+    expose `authTokenConfigured` instead.
+  - Dedupe state lives at `<dataDir>/notifications/webhook-state.json`
+    (`0600`); a missing or corrupt dedupe file degrades to an empty map so
+    alerts still deliver.
+- **Routes (`webhook-routes.js`):** Mounted under `/api` (protected by
+  `requireApiAuth` and cross-site request checks):
+  - `GET /api/notifications/webhook` — redacted config + `publicUrlConfigured`
+  - `PUT /api/notifications/webhook` — validates, saves, calls `reconcile()`,
+    and returns redacted config
+  - `POST /api/notifications/webhook/test` — ignores request body and sends a
+    test alert using **only** the saved config (`400` if no URL is saved, `502`
+    on delivery failure)
+- **Delivery (`webhook-delivery.js`):**
+  - **Privacy default:** `includeSessionDetails` defaults to `false` (session
+    title and directory are omitted unless opted in). Prompts, assistant
+    output, tool I/O, provider credentials, and error details are never sent.
+  - **Session links:** Full `${publicUrl}/?session=<id>` links (`Click` for
+    `ntfy`, `extras['client::notification'].click.url` for `gotify`, `url` for
+    `generic`) are included **only** when `PICHAMBER_PUBLIC_URL` is configured;
+    relative links are never sent.
+  - **Presets:** `generic` sends JSON `POST` (`Authorization: Bearer`), `ntfy`
+    sends UTF-8 `text/plain` with ASCII `Title`/`Priority`/`Tags`/`Click`
+    headers (`Authorization: Bearer`), and `gotify` sends JSON to the URL
+    (auto-appending `/message` for bare origins) with `X-Gotify-Key`.
+  - **Redirects & timeouts:** Single bounded overall timeout (5 s default),
+    `redirect: 'manual'`, up to 3 `307`/`308` POST-preserving redirects,
+    refuses `301`/`302`/`303`, refuses HTTPS→HTTP downgrades, non-HTTP schemes,
+    and embedded redirect credentials, and strips `Authorization` /
+    `X-Gotify-Key` on cross-origin redirects. Response bodies are drained and
+    error messages never echo tokens or upstream bodies.
 
 ## Retired push surface
 
@@ -52,5 +111,7 @@ in place and no migration runs.
 
 The watcher reconnects each daemon with that daemon's own sequence and
 stream epoch, so replayed terminal events remain deduplicated by the
-active-turn state. A daemon that fails retries alone; the others keep
-delivering.
+active-turn state and replayed `session.input` events remain deduplicated by
+the persisted `since` map. A daemon that fails retries alone; the others keep
+delivering. Callback and webhook failures or timeouts are caught and logged
+without blocking the other delivery queue or crashing the watcher.
