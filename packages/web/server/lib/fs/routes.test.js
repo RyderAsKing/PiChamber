@@ -222,6 +222,59 @@ describe('staying inside the project', () => {
     expect((await api.get('read', { path: kept('jwt-secret') })).status).toBe(400);
   });
 
+  it.skipIf(process.platform === 'win32')('opens and saves files in the extra folders its sandbox was given, and nothing beside them', async () => {
+    const extra = (name) => path.join(outside, name);
+    for (const folder of ['docs', 'shared', 'shared/deep']) await fsPromises.mkdir(extra(folder));
+    for (const name of ['docs/a.txt', 'shared/a.txt', 'shared/page.html']) await fsPromises.writeFile(extra(name), 'a');
+    await fsPromises.symlink(extra('docs'), at('docs'));
+    await fsPromises.symlink(extra('shared'), at('shared'));
+    // What a session could leave behind to lead further.
+    await fsPromises.symlink(secret(), extra('shared/link'));
+    await fsPromises.symlink(outside, extra('shared/up'));
+    const asked = [];
+    const api = await start({
+      extraFoldersFor: async (directory) => {
+        asked.push(directory);
+        return [{ path: extra('docs'), access: 'read' }, { path: extra('shared'), access: 'readWrite' }];
+      },
+    });
+    for (const [folder, access] of [['docs', 'read'], ['shared', 'readWrite']]) {
+      // By its link in the project and by its own path.
+      for (const file of [at(`${folder}/a.txt`), extra(`${folder}/a.txt`)]) {
+        const opened = await api.get('read', { path: file });
+        expect([opened.status, opened.body, opened.header('x-pichamber-extra-folder')]).toEqual([200, 'a', access]);
+        expect((await api.get('stat', { path: file })).body).toMatchObject({ exists: true, extraFolder: access });
+        expect((await api.get('raw', { path: file })).status).toBe(200);
+        expect((await api.post('write', { path: file, content: 'a' })).status).toBe(access === 'read' ? 403 : 200);
+      }
+    }
+    expect((await api.get('stat', { path: extra('shared/gone.txt'), optional: 'true' })).body).toMatchObject({ exists: false });
+    expect((await api.post('write', { path: at('shared/new.txt'), content: 'new', expectedRevision: null })).status).toBe(200);
+    expect(await fsPromises.readFile(extra('shared/new.txt'), 'utf8')).toBe('new');
+    for (const [run, status] of [
+      [() => api.get('read', { path: secret() }), 400],
+      // Whether a file exists outside is not told either.
+      [() => api.get('stat', { path: extra('gone.txt'), optional: 'true' }), 400],
+      [() => api.get('read', { path: extra('docs/../secret.txt') }), 400],
+      [() => api.get('read', { path: at('shared/link') }), 403],
+      [() => api.get('read', { path: extra('shared/up/secret.txt') }), 400],
+      [() => api.post('write', { path: at('shared/link'), content: 'x' }), 403],
+      [() => api.post('write', { path: at('shared/up/new.txt'), content: 'x' }), 403],
+      [() => api.post('write', { path: at('docs/new.txt'), content: 'x' }), 403],
+      // A page's scripts could read what it can load.
+      [() => api.get(page('shared/page.html')), 403],
+      [() => api.post('mkdir', { path: at('shared/new') }), 403],
+      [() => api.post('delete', { path: at('shared/a.txt') }), 403],
+      [() => api.post('delete', { path: extra('shared') }), 400],
+      [() => api.post('rename', { oldPath: at('shared/a.txt'), newPath: at('b.txt') }), 403],
+    ]) {
+      expect([run.toString(), (await run()).status]).toEqual([run.toString(), status]);
+    }
+    expect((await fsPromises.readdir(outside)).sort()).toEqual(['docs', 'secret.txt', 'shared']);
+    expect([await fsPromises.readFile(secret(), 'utf8'), await fsPromises.readFile(extra('docs/a.txt'), 'utf8')]).toEqual(['secret', 'a']);
+    expect(new Set(asked)).toEqual(new Set([root]));
+  });
+
   it('opens one file outside it with a grant for that file and use', async () => {
     const other = path.join(outside, 'other.txt');
     await fsPromises.writeFile(other, 'other');

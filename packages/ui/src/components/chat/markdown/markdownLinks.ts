@@ -1,9 +1,8 @@
 import React from 'react';
 import { toast } from '@/components/ui';
 import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
-import { ensureOutsideFileGrantForDesktop } from '@/lib/outsideFileGrants';
+import { ensureOutsideFileGrantForDesktop, readFileState } from '@/lib/outsideFileGrants';
 import { getDirectoryForFilePath, isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
-import { runtimeFetch } from '@/lib/runtime-fetch';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { isExternalHttpUrl } from '@/lib/url';
 import { useUIStore } from '@/stores/useUIStore';
@@ -47,31 +46,18 @@ const codeReference = (code: Element): ParsedFileReference | null => {
 
 const canOpenOutsideFiles = () => isDesktopShell() && isDesktopLocalOriginActive();
 
-// Never cached: a file Pi has just written must count, and a failed request
-// must not read as "missing".
-const readFileState = async (path: string, directory: string): Promise<'exists' | 'missing' | 'unavailable'> => {
-  try {
-    const params = new URLSearchParams({ path, optional: 'true', directory });
-    const response = await runtimeFetch(`/api/fs/stat?${params}`, { cache: 'no-store' });
-    if (!response.ok) return 'unavailable';
-    return (await response.json() as { exists?: unknown }).exists === false ? 'missing' : 'exists';
-  } catch {
-    return 'unavailable';
-  }
-};
-
 const isOpenable = async (reference: ParsedFileReference, directory: string): Promise<boolean> => {
   const path = toAbsoluteFilePath(directory, reference.path);
   if (!directory || !path) return false;
-  if (!isFilePathWithinDirectory(path, directory)) return canOpenOutsideFiles();
+  if (!isFilePathWithinDirectory(path, directory) && canOpenOutsideFiles()) return true;
   return await readFileState(path, directory) === 'exists';
 };
 
 /**
- * Files inside the project open in the Files viewer. Files outside it open
- * only in the desktop app on its own machine, which can grant access; the web
- * server keeps reads inside the project, so elsewhere a toast says why nothing
- * opened.
+ * Files inside the project, and in the extra folders of its sandbox, open in
+ * the Files viewer. Other files outside it open only in the desktop app on its
+ * own machine, which can grant access; the server refuses them, so elsewhere a
+ * toast says why nothing opened.
  */
 const openFile = async (reference: ParsedFileReference, directory: string): Promise<void> => {
   const path = toAbsoluteFilePath(directory, reference.path);
@@ -81,12 +67,16 @@ const openFile = async (reference: ParsedFileReference, directory: string): Prom
     return;
   }
 
-  if (directory && isFilePathWithinDirectory(path, directory)) {
-    const state = await readFileState(path, directory);
-    if (state !== 'exists') {
-      toast.error(state === 'missing' ? 'File not found' : 'Couldn\'t open the file', { description: path });
-      return;
-    }
+  const state = directory ? await readFileState(path, directory) : 'unavailable';
+  if (state === 'missing') {
+    toast.error('File not found', { description: path });
+    return;
+  }
+  if (state === 'exists') {
+    // The server opens it.
+  } else if (directory && isFilePathWithinDirectory(path, directory)) {
+    toast.error('Couldn\'t open the file', { description: path });
+    return;
   } else if (!directory || !canOpenOutsideFiles()) {
     toast.info('This file is outside the project', { description: path });
     return;

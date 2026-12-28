@@ -1,5 +1,5 @@
 import { FileRevisionConflictError, FilesystemError } from '@/lib/api/files-errors';
-import type { FilesAPI } from '@/lib/api/types';
+import type { ExtraFolderAccess, FilesAPI } from '@/lib/api/types';
 
 /** The files of one server, kept in memory. A path ending in a slash is an empty folder. */
 export class FakeFiles implements FilesAPI {
@@ -7,6 +7,8 @@ export class FakeFiles implements FilesAPI {
   private held: Promise<void> | undefined;
   /** What to answer with instead, by method. */
   failing: Partial<Record<keyof FilesAPI, string>> = {};
+  /** What the project may do in folders outside it that it was given, by their path. */
+  extraFolders: Record<string, ExtraFolderAccess> = {};
   /** Every request, as `method path`. */
   asked: string[] = [];
 
@@ -38,6 +40,9 @@ export class FakeFiles implements FilesAPI {
     const failure = this.failing[method];
     if (failure) throw new Error(failure);
   }
+  private extraFolder(path: string) {
+    return Object.entries(this.extraFolders).find(([folder]) => path.startsWith(`${folder}/`))?.[1];
+  }
   private isFolder(path: string) { return [...this.entries.keys()].some((key) => key.startsWith(`${path}/`)); }
   private read(path: string) {
     const entry = this.entries.get(path);
@@ -67,13 +72,13 @@ export class FakeFiles implements FilesAPI {
   statFile = async (path: string) => {
     await this.answer('statFile', path);
     const { content, version } = this.read(path);
-    return { path, isFile: true, size: content.length, mtimeMs: version, revision: `${path}@${version}` };
+    return { path, isFile: true, size: content.length, mtimeMs: version, revision: `${path}@${version}`, extraFolder: this.extraFolder(path) };
   };
   readFile = async (path: string, options: { optional?: boolean } = {}) => {
     await this.answer('readFile', path);
     if (options.optional && !this.entries.has(path)) return { path, content: '', revision: null, exists: false };
     const { content, version } = this.read(path);
-    return { path, content, revision: `${path}@${version}`, exists: true };
+    return { path, content, revision: `${path}@${version}`, exists: true, extraFolder: this.extraFolder(path) };
   };
   writeFile = async (path: string, content: string, options: { expectedRevision?: string | null; overwrite?: boolean } = {}) => {
     await this.answer('writeFile', path);

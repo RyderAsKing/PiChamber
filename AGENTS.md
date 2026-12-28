@@ -294,6 +294,11 @@ favicon, clicked: the Files panel previews it; on a phone a toast says chat
 cannot open files there); `chat-file-link-outside` (the same reply's link to
 a file the seed puts in the throwaway `HOME`, outside every project, clicked:
 a toast names it, desktop only);
+`extra-folder-file` (a Night Shift session whose reply read a file in its
+sandbox's read-only extra folder, pressed: the Files viewer shows it, marked
+Read only, on a phone in its Files pane; the dev server draws that read-only
+view empty, because React's StrictMode mounts it twice, so capture it from
+`bun run build` and `node packages/web/bin/cli.js serve --foreground`);
 `session-line-separator` (a backdated reply whose text holds a raw U+2028,
 as mail text pasted into a tool result carries it, opens like any other);
 `session-unreadable` (a backdated transcript whose last entry is cut off:

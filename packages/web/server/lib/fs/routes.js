@@ -163,6 +163,9 @@ export const registerFsRoutes = (app, {
   buildAugmentedPath,
   resolveGitBinaryForSpawn,
   configRoots,
+  // The folders outside a sandboxed project its sessions may use:
+  // `{ path (real), access: 'read' | 'readWrite' }` for a project directory.
+  extraFoldersFor = async () => [],
   pickDirectory = pickHostDirectory,
   resolvePiChamberDataDir = defaultPiChamberDataDir,
 }) => {
@@ -221,8 +224,18 @@ export const registerFsRoutes = (app, {
     }
   };
 
-  /** The path asked for and the root that allows it: the project, PiChamber's config, or a worktree. */
-  const resolveInWorkspace = async (req, targetPath) => {
+  /** What the project's extra folders allow for a real path: 'readWrite', 'read', or null when it is in none. */
+  const extraFolderAccess = async (directory, real) => {
+    const holding = (await extraFoldersFor(directory)).filter((folder) => isPathInside(folder.path, real));
+    if (holding.length === 0) return null;
+    return holding.some(({ access }) => access === 'readWrite') ? 'readWrite' : 'read';
+  };
+
+  /**
+   * The path asked for and the root that allows it: the project, PiChamber's config, or a worktree. With
+   * `extraFolders`, `base` is null for a path only an extra folder holds.
+   */
+  const resolveInWorkspace = async (req, targetPath, { extraFolders = false } = {}) => {
     const project = await resolveProjectDirectory(req);
     if (!project.directory) throw refusal(400, project.error || 'Active workspace is required');
     const resolved = path.resolve(normalizeDirectoryPath(requirePath(targetPath)));
@@ -231,8 +244,18 @@ export const registerFsRoutes = (app, {
       // The project's directory is its real one, and the page may know it by a link to it.
       ?? (isPathInside(roots[0], await canonicalPath(resolved)) ? roots[0] : null)
       ?? (await worktreeRoots(project.directory)).find((root) => isPathInside(root, resolved));
-    if (!base) throw refusal(400, 'Path is outside of active workspace');
-    return { base, resolved };
+    if (!base && !(extraFolders && await extraFolderAccess(project.directory, await canonicalPath(resolved)))) {
+      throw refusal(400, 'Path is outside of active workspace');
+    }
+    return { base: base ?? null, resolved, directory: project.directory };
+  };
+
+  /** Refuses a real path that is neither under its `base` nor in an extra folder; returns the latter's access. */
+  const requireAccess = async ({ base, directory }, real, denied) => {
+    if (base && isPathInside(await canonicalPath(base), real)) return null;
+    const access = await extraFolderAccess(directory, real);
+    if (!access) throw refusal(403, denied);
+    return access;
   };
 
   // A linked folder inside the workspace can lead out of it, so changes check
@@ -248,9 +271,13 @@ export const registerFsRoutes = (app, {
     return { base, resolved };
   };
 
-  /** A file inside the workspace, or the one an `allowOutsideWorkspace` request holds a grant for. */
-  const openFile = async (req, targetPath, scope) => {
+  /**
+   * A file inside the workspace or an extra folder of it, or the one an `allowOutsideWorkspace` request holds a
+   * grant for. `extraFolder` is the access of the extra folder it is in, else null.
+   */
+  const openFile = async (req, targetPath, scope, { extraFolders = true } = {}) => {
     let file;
+    let extraFolder = null;
     if (req.query.allowOutsideWorkspace === 'true') {
       try {
         const granted = grantedPath(req.query.outsideFileGrant, scope);
@@ -261,14 +288,14 @@ export const registerFsRoutes = (app, {
         throw error;
       }
     } else {
-      const { base, resolved } = await resolveInWorkspace(req, targetPath);
-      file = await fsPromises.realpath(resolved);
-      const realBase = await fsPromises.realpath(base).catch(() => base);
-      if (!isPathInside(realBase, file)) throw refusal(403, 'Access to file denied');
+      const place = await resolveInWorkspace(req, targetPath, { extraFolders });
+      file = await fsPromises.realpath(place.resolved);
+      extraFolder = await requireAccess(place, file, 'Access to file denied');
+      if (extraFolder && !extraFolders) throw refusal(403, 'Access to file denied');
     }
     const stats = await fsPromises.stat(file);
     if (!stats.isFile()) throw refusal(400, 'Specified path is not a file');
-    return { file, stats };
+    return { file, stats, extraFolder };
   };
 
   route('get', '/api/fs/home', { failure: 'Failed to resolve home directory' }, () => {
@@ -333,14 +360,14 @@ export const registerFsRoutes = (app, {
   });
 
   const statFile = async (req, requested) => {
-    const { file, stats } = await openFile(req, requested, 'stat');
+    const { file, stats, extraFolder } = await openFile(req, requested, 'stat');
     const { size, mtimeMs } = stats;
     let revision = req.query.knownRevision;
     if (!isCurrentRevision(revision, stats)) {
       const content = size > FILE_REVISION_HASH_MAX_BYTES ? null : await fsPromises.readFile(file).catch(() => null);
       revision = fileRevision(content, stats);
     }
-    return { path: file, isFile: true, size, mtimeMs, revision, exists: true };
+    return { path: file, isFile: true, size, mtimeMs, revision, exists: true, ...(extraFolder ? { extraFolder } : {}) };
   };
 
   route('get', '/api/fs/stat', { failure: 'Failed to stat file', ...FILE_ERRORS }, (req) => {
@@ -361,9 +388,10 @@ export const registerFsRoutes = (app, {
 
   route('get', '/api/fs/read', { failure: 'Failed to read file', ...FILE_ERRORS }, async (req, res) => {
     const read = async () => {
-      const { file, stats } = await openFile(req, requirePath(req.query.path), 'read');
+      const { file, stats, extraFolder } = await openFile(req, requirePath(req.query.path), 'read');
       const content = await readSettledText(file, stats);
       res.setHeader('x-pichamber-file-revision', fileRevision(content, stats));
+      if (extraFolder) res.setHeader('x-pichamber-extra-folder', extraFolder);
       return content;
     };
     const content = await orMissing(req, read(), () => {
@@ -422,9 +450,9 @@ export const registerFsRoutes = (app, {
     }
     const directory = Buffer.from(req.params[0], 'base64url').toString();
     const target = path.resolve(directory, req.params[1]);
-    // The page's own scripts can ask too, so not PiChamber's config or another worktree.
+    // The page's own scripts can ask too, so not PiChamber's config, another worktree or an extra folder.
     if (!isPathInside(path.resolve(directory), target)) throw refusal(400, 'Path is outside of active workspace');
-    const { file, stats } = await openFile({ query: { directory } }, target);
+    const { file, stats } = await openFile({ query: { directory } }, target, 'raw', { extraFolders: false });
     if (stats.size > MAX_SERVE_BYTES) throw refusal(413, 'File too large to serve');
     await sendBytes(res, file, mimeTypeOf(file));
   });
@@ -486,7 +514,8 @@ export const registerFsRoutes = (app, {
     // Writers take turns per canonical path, so two saves with the same base
     // revision cannot interleave check+replace, also when they arrive through
     // different symlink spellings of the same file.
-    const { base, resolved } = await resolveInWorkspace(req, target);
+    const place = await resolveInWorkspace(req, target, { extraFolders: true });
+    const { resolved } = place;
     let lockKey = await canonicalPath(resolved);
     for (let attempt = 1; ; attempt += 1) {
       const outcome = await withFileWriteLock(lockKey, async () => {
@@ -497,7 +526,9 @@ export const registerFsRoutes = (app, {
         // The target may have been created or re-pointed before this turn
         // came. Take the lock other writers of that file use instead.
         if (writePath !== lockKey && attempt < 3) return { movedTo: writePath };
-        if (!isPathInside(await canonicalPath(base), writePath)) throw refusal(403, 'Access denied');
+        if (await requireAccess(place, writePath, 'Access denied') === 'read') {
+          throw refusal(403, 'This file is in a read-only extra folder');
+        }
         return saveLocked(writePath, resolved, { content, expectedRevision, overwrite: overwrite === true });
       });
       if (!outcome.movedTo) return outcome;

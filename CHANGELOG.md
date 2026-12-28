@@ -130,6 +130,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Code in your prompts reads as you typed it.** `<div>` in backticks, an indented block, or a code fence left open showed `&lt;div&gt;` in the sent message.
 - **Long edits show their line counts.** An edit with a long patch had no `+N/-M` on its row until you opened it, and counted as 0 in the changes of the last turn.
 - **Diagrams follow the theme.** After a theme switch, diagrams kept the old colors until the chat was opened again. Tables copied or downloaded as Markdown keep their columns when a cell holds a `|`, and a turn just under two minutes no longer says "1m 60s".
+- **Files in a sandboxed project's extra folders open.** The Files panel listed them through a symlink in the project, but opening one failed with "Access to file denied", and chat links said the file was outside the project. They now open, and you can edit them where the folder is set to read and write.
 
 ## [1.1.4] - 2026-12-25
 

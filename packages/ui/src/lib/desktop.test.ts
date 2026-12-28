@@ -1,4 +1,4 @@
-import { settle } from '@/test-kit/page';
+import { setGlobal, settle } from '@/test-kit/page';
 import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as desktop from './desktop';
 import { subscribeToDesktopMenuEvents } from './desktopMenuEvents';
@@ -99,6 +99,17 @@ describe('files on this computer', () => {
     expect((await desktop.requestExistingFileAccess('/tmp/a.txt')).error).toBe('File access was not granted');
     answer = () => null;
     expect([(await desktop.requestDirectoryAccess('')).error, (await desktop.requestFileAccess()).error]).toEqual(['Directory selection cancelled', 'File selection cancelled']);
+  });
+
+  test('need no permission once the server opens them by itself', async () => {
+    const { ensureOutsideFileGrantForDesktop, getOutsideFileGrant, readFileState } = await import('./outsideFileGrants');
+    let status = 400;
+    setGlobal('fetch', async () => Response.json({ exists: true }, { status }));
+    answer = () => ({ path: '/shared/a.txt', outsideFileGrant: 'grant-1' });
+    await ensureOutsideFileGrantForDesktop('/shared/a.txt', '/repo');
+    expect([await readFileState('/shared/a.txt', '/repo'), getOutsideFileGrant('/shared/a.txt')]).toEqual(['unavailable', 'grant-1']);
+    status = 200;
+    expect([await readFileState('/shared/a.txt', '/repo'), getOutsideFileGrant('/shared/a.txt')]).toEqual(['exists', undefined]);
   });
 
   test('open in their folder, or by themselves when that fails', async () => {

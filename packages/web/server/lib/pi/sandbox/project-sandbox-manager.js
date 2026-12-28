@@ -6,6 +6,7 @@ import { isPathInside } from '../../path-inside.js';
 import { MAIN_DAEMON_KEY } from '../session-daemon/daemon-pool.js';
 import { createLauncherState, sandboxUnavailable } from './launcher-state.js';
 import { listWorktreeDirs, planSandboxedProjects, readGitProjectId, readSandboxedProjects } from './project-plans.js';
+import { isProtectedFolder } from './project-sandbox.js';
 import { readProjectSandbox, readSandboxDefaults } from './project-sandbox-setting.js';
 import { createSandboxLaunch } from './sandbox-launch.js';
 import { createSandboxedFoldersStore } from './sandboxed-folders.js';
@@ -398,6 +399,8 @@ export const createProjectSandboxManager = ({
   // or the last one failed. Routes refuse Pi-running commands until a
   // reconcile succeeds (`needsReconcile`).
   let reconcileFailed = true;
+  // Queued or running: until the last one ends, a plan may be older than the settings.
+  let reconcilesPending = 0;
   let reconcileChain = Promise.resolve();
 
   const reconcileNow = async () => {
@@ -442,6 +445,7 @@ export const createProjectSandboxManager = ({
    * each other's registrations and leave a sandboxed project unowned.
    */
   const reconcile = () => {
+    reconcilesPending += 1;
     const run = reconcileChain.then(async () => {
       try {
         await reconcileNow();
@@ -449,6 +453,8 @@ export const createProjectSandboxManager = ({
       } catch (error) {
         reconcileFailed = true;
         throw error;
+      } finally {
+        reconcilesPending -= 1;
       }
     });
     reconcileChain = run.catch(() => {});
@@ -497,6 +503,25 @@ export const createProjectSandboxManager = ({
       if (ownedBySandbox(spelling)) return spelling;
     }
     return directory;
+  };
+
+  /**
+   * The extra folders of the sandboxed project that owns `directory`, by
+   * real path, for the Files panel. None when the project is not sandboxed,
+   * its setting is unreadable, or the stored settings are not applied yet. A
+   * folder a sandbox would refuse, or one that is not there, is left out.
+   */
+  const extraFoldersFor = async (directory) => {
+    if (reconcileFailed || reconcilesPending > 0 || typeof directory !== 'string' || !isAbsolute(directory)) return [];
+    const owner = daemonPool.forDirectory(directory);
+    const plan = [...projects.values()].find((entry) => entry.runtime === owner)?.plan;
+    if (!plan || plan.invalid || plan.setting.extraFolders.length === 0) return [];
+    const protectedDirs = { dataDir, agentDir: await resolveAgentDir() };
+    const folders = await Promise.all(plan.setting.extraFolders.map(async ({ path, access }) => {
+      const real = await realpath(path).catch(() => null);
+      return real && ![path, real].some((folder) => isProtectedFolder(folder, protectedDirs)) ? [{ path: real, access }] : [];
+    }));
+    return folders.flat();
   };
 
   const availabilityOf = (entry) => {
@@ -602,6 +627,7 @@ export const createProjectSandboxManager = ({
      *  own every sandboxed project. */
     needsReconcile: () => reconcileFailed,
     routeDirectory,
+    extraFoldersFor,
     /** Whether any project is sandboxed (directory-less session commands
      *  then route by the transcript's folder). */
     hasSandboxedProjects: () => projects.size > 0,

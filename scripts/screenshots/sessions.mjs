@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 import { encodePiSessionCwd } from '../../packages/web/server/lib/pi/session-daemon/session-jsonl.js';
 import {
-  BOARD, CHOICES, CHOICES_PROMPT, CREW_RUNS, INSIDE_LINK, OUTSIDE_LINK, SESSIONS, SHELF, readFixture,
+  BOARD, CHOICES, CHOICES_PROMPT, CREW_RUNS, EXTRA_FOLDER_FILE, INSIDE_LINK, OUTSIDE_LINK, SESSIONS, SHELF, readFixture,
 } from './demo-data.mjs';
 
 /** Writes `entries` (`{ type, id, at, ... }`) as one chain. `cutOff` is added as an unfinished last line. */
@@ -223,6 +223,13 @@ const linksMessages = (home, repo) => {
   ];
 };
 
+const extraFolderMessages = (home) => [
+  user('What do the design notes say about the logo?'),
+  assistant([toolCall('call_extra_1', 'read', { path: join(home, EXTRA_FOLDER_FILE.path), offset: 1, limit: 5 })]),
+  toolResult('call_extra_1', 'read', EXTRA_FOLDER_FILE.content),
+  assistant([text(`${SESSIONS.extraFolder.reply} The background stays transparent.`)], 900, 60),
+];
+
 const mathMessages = () => [
   user('What does the Pythagorean theorem say?'),
   assistant([text(`${SESSIONS.math.reply} \\(a\\) and \\(b\\) of a right triangle to its hypotenuse \\(c\\):
@@ -233,10 +240,10 @@ So for a 3-4-5 triangle, \\(3^2 + 4^2 = 9 + 16 = 25 = 5^2\\).`)], 700, 80),
 ];
 
 /** A session for each feature a page shows, backdated so they list below the demo session. */
-const writeFeatureSessions = async (home, repo) => {
-  const write = async (session, startedAt, messages, options) => {
+const writeFeatureSessions = async (home, repo, folderPath) => {
+  const write = async (session, startedAt, messages, { cwd = repo, ...options } = {}) => {
     const start = Date.parse(startedAt);
-    await writeSessionFile(home, repo, session.id, start, messageEntries(session.id.slice(-4), start, messages), {
+    await writeSessionFile(home, cwd, session.id, start, messageEntries(session.id.slice(-4), start, messages), {
       modifiedAt: start + messages.length * 1000,
       ...options,
     });
@@ -248,6 +255,7 @@ const writeFeatureSessions = async (home, repo) => {
   await write(SESSIONS.board, '2026-10-20T10:45:00.000Z', boardMessages());
   await write(SESSIONS.tools, '2026-10-20T11:00:00.000Z', toolsMessages());
   await write(SESSIONS.links, '2026-10-19T16:00:00.000Z', linksMessages(home, repo));
+  await write(SESSIONS.extraFolder, '2026-10-19T15:30:00.000Z', extraFolderMessages(home), { cwd: folderPath('night-shift') });
   await write(SESSIONS.math, '2026-10-19T15:00:00.000Z', mathMessages());
   // A raw U+2028, as text pasted from Mail carries it, and a transcript whose last entry is cut off (#309).
   await write(SESSIONS.separator, '2026-10-19T14:30:00.000Z', [
@@ -273,6 +281,6 @@ const writeShelfSessions = async (home, now, folderPath) => {
 
 export const writeSessions = async ({ home, repo, now, folderPath }) => {
   await writeDemoSession(home, repo);
-  await writeFeatureSessions(home, repo);
+  await writeFeatureSessions(home, repo, folderPath);
   await writeShelfSessions(home, now, folderPath);
 };
