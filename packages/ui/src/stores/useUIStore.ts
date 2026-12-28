@@ -97,6 +97,8 @@ interface UIValues {
   pendingDiffScope: PendingDiffScope | null;
   pendingFileNavigation: { path: string; line: number; column: number } | null;
   pendingFileFocusPath: string | null;
+  /** The server and folder that the pending file was asked for in. */
+  pendingFilePlace: { runtimeKey: string; directory: string } | null;
   isMobile: boolean;
   isCommandPaletteOpen: boolean;
   isHelpDialogOpen: boolean;
@@ -199,6 +201,7 @@ const createInitialValues = (): UIValues => ({
   pendingDiffScope: null,
   pendingFileNavigation: null,
   pendingFileFocusPath: null,
+  pendingFilePlace: null,
   isMobile: false,
   isCommandPaletteOpen: false,
   isHelpDialogOpen: false,
@@ -469,6 +472,8 @@ type UIStore = UIValues & PlainSetters & UIActions;
 
 const directoryKey = (directory: string): string => normalizeContextPanelDirectoryKey((directory || '').trim());
 
+const filePlace = (directory: string) => ({ runtimeKey: useFilesViewTabsStore.getState().activeRuntimeKey, directory });
+
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
 const lineOrColumn = (value: number | undefined): number =>
@@ -722,7 +727,7 @@ const createUIStore = (
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
-      set({ pendingFileFocusPath: path, pendingFileNavigation: null });
+      set({ pendingFileFocusPath: path, pendingFileNavigation: null, pendingFilePlace: filePlace(directory) });
     },
 
     openContextFileAtLine: (directory, filePath, line, column) => {
@@ -733,6 +738,7 @@ const createUIStore = (
       set({
         pendingFileFocusPath: null,
         pendingFileNavigation: { path, line: lineOrColumn(line), column: lineOrColumn(column) },
+        pendingFilePlace: filePlace(directory),
       });
     },
 

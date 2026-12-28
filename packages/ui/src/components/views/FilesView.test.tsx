@@ -538,4 +538,30 @@ describe('beside a chat', () => {
       expect(page.has('Editor')).toBe(false);
     }
   });
+
+  test.each<[string, wanted: boolean, ask: () => void]>([
+    ['this project', true, () => useUIStore.getState().openContextFile('/repo', '/repo/b.ts')],
+    ['this project, at a line', true, () => useUIStore.getState().openContextFileAtLine('/repo', '/repo/b.ts', 1, 1)],
+    ['the home folder, by its name', true, () => {
+      useDirectoryStore.setState({ homeDirectory: '/repo', isHomeReady: true });
+      useUIStore.getState().openContextFile('~', '/repo/b.ts');
+    }],
+    ['another project', false, () => useUIStore.getState().openContextFile('/other', '/other/b.ts')],
+    ['another project, at a line', false, () => useUIStore.getState().openContextFileAtLine('/other', '/other/b.ts', 1, 1)],
+    ['another server', false, () => {
+      useUIStore.getState().openContextFile('/repo', '/repo/b.ts');
+      useFilesViewTabsStore.getState().resetForRuntimeSwitch('elsewhere');
+    }],
+  ])('on a phone, a file asked for before the view loaded opens only in its place: %s', async (_name, wanted, ask) => {
+    const { activeRuntimeKey } = useFilesViewTabsStore.getState();
+    const { homeDirectory, isHomeReady } = useDirectoryStore.getState();
+    files.put('/other/b.ts', 'other');
+    ask();
+    await open([], { chrome: 'mobile' });
+    expect(useFilesViewTabsStore.getState().byRoot['/repo']?.openPaths ?? []).toEqual(wanted ? ['/repo/b.ts'] : []);
+    expect(page.has('Editor')).toBe(wanted);
+    expect(useUIStore.getState()).toMatchObject({ pendingFileFocusPath: null, pendingFileNavigation: null });
+    useFilesViewTabsStore.setState({ activeRuntimeKey });
+    useDirectoryStore.setState({ homeDirectory, isHomeReady });
+  });
 });

@@ -1,7 +1,8 @@
 import React from 'react';
 
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { expandHomeDirectory, useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { normalizeFilePath } from '@/lib/path-utils';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { FileEditor } from './files/FileEditor';
@@ -37,13 +38,23 @@ export const FilesView: React.FC<FilesViewProps> = ({ chrome = 'desktop', isVisi
     useFilesViewTabsStore.getState().setSelectedPath(root, path, { allowOutsideRoot: true });
     setOnPhone({ place, path });
   }, [place, root]);
-  React.useEffect(() => { if (root && target) open(target); }, [open, root, target]);
-  // A phone has no tab to open the file, and taking the request here keeps the editor from raising the keyboard.
   React.useEffect(() => {
-    if (!root || !asked) return;
-    open(asked);
-    useUIStore.getState().setPendingFileFocusPath(null);
-  }, [asked, open, root]);
+    if (!root || !(target || asked)) return;
+    const ui = useUIStore.getState();
+    // A phone loads this view on demand, and the project or server may have changed since the file was asked for.
+    if (isPhone && ui.pendingFilePlace) {
+      const { homeDirectory, isHomeReady } = useDirectoryStore.getState();
+      const { directory } = ui.pendingFilePlace;
+      if (ui.pendingFilePlace.runtimeKey !== runtimeKey || normalizeFilePath(expandHomeDirectory(directory, homeDirectory, isHomeReady)) !== root) {
+        ui.setPendingFileNavigation(null);
+        ui.setPendingFileFocusPath(null);
+        return;
+      }
+    }
+    open(target || asked);
+    // A phone has no tab to open the file, and taking the request here keeps the editor from raising the keyboard.
+    if (asked) ui.setPendingFileFocusPath(null);
+  }, [asked, isPhone, open, root, runtimeKey, target]);
 
   if (!root && isPhone) return <PhoneMessage>Select a project to browse files.</PhoneMessage>;
   return (

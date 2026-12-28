@@ -59,7 +59,7 @@ const isOpenable = async (reference: ParsedFileReference, directory: string): Pr
  * own machine, which can grant access; the server refuses them, so elsewhere a
  * toast says why nothing opened.
  */
-const openFile = async (reference: ParsedFileReference, directory: string): Promise<void> => {
+const openFile = async (reference: ParsedFileReference, directory: string, isLatest = useUIStore.getState().beginFileOpen()): Promise<void> => {
   const path = toAbsoluteFilePath(directory, reference.path);
   if (!path) return;
   if (isMobileSurfaceRuntime()) {
@@ -67,7 +67,6 @@ const openFile = async (reference: ParsedFileReference, directory: string): Prom
     return;
   }
 
-  const isLatest = useUIStore.getState().beginFileOpen();
   const state = directory ? await readFileState(path, directory) : 'unavailable';
   if (state === 'missing') {
     toast.error('File not found', { description: path });
@@ -142,8 +141,9 @@ export const useMarkdownLinks = (
           event.preventDefault();
           event.stopPropagation();
         }
+        const isLatest = useUIStore.getState().beginFileOpen();
         void isOpenable(reference, directory).then((openable) => {
-          if (openable) void openFile(reference, directory);
+          if (openable) void openFile(reference, directory, isLatest);
         });
         return;
       }

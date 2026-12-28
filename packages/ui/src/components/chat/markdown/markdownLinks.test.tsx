@@ -52,8 +52,10 @@ test.each<[string, React.ReactNode, opened: string[], said: string[]]>([
   expect([opened, said]).toEqual([wentTo, told]);
 });
 
-test.each<[string, pick: (press: (index: number) => Promise<void>) => Promise<unknown>, wentTo: string[]]>([
+const slowLink = <a href="file:///shared/a.md">a</a>;
+test.each<[string, pick: (press: (index: number) => Promise<void>) => Promise<unknown>, wentTo: string[], clicked?: React.ReactNode]>([
   ['another link was clicked', (press) => press(1), ['/repo /shared/b.md']],
+  ['another link was clicked after code', (press) => press(1), ['/repo /shared/b.md'], code('src/a.md')],
   ['another tab was picked', async () => {
     const ui = useUIStore.getState();
     ui.openContextOverview('/repo');
@@ -61,7 +63,7 @@ test.each<[string, pick: (press: (index: number) => Promise<void>) => Promise<un
     ui.setActiveContextPanelTab('/repo', useUIStore.getState().contextPanelByDirectory['/repo']!.tabs[0]!.id);
   }, []],
   ['a file was opened elsewhere', async () => useUIStore.getState().openContextFile('/repo', '/repo/tree.ts'), ['/repo /repo/tree.ts']],
-])('a link still being checked does not open once %s', async (_name, pick, wentTo) => {
+])('a link still being checked does not open once %s', async (_name, pick, wentTo, clicked = slowLink) => {
   useUIStore.setState(useUIStore.getInitialState());
   const unsubscribe = useUIStore.subscribe(({ pendingFileFocusPath }) => { if (pendingFileFocusPath) opened.push(`/repo ${pendingFileFocusPath}`); });
   let answer!: () => void;
@@ -70,8 +72,8 @@ test.each<[string, pick: (press: (index: number) => Promise<void>) => Promise<un
     if (String(input instanceof Request ? input.url : input).includes('a.md')) await slow;
     return Response.json({ exists: true });
   });
-  const page = await mount(<Message><a href="file:///shared/a.md">a</a><a href="file:///shared/b.md">b</a></Message>);
-  const press = async (index: number) => { await page.click(page.select('a')[index]!); await settle(5); };
+  const page = await mount(<Message>{clicked}<a href="file:///shared/b.md">b</a></Message>);
+  const press = async (index: number) => { await page.click(page.select('a, code')[index]!); await settle(5); };
   await press(0);
   await pick(press);
   answer();
