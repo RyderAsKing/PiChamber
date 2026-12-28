@@ -631,6 +631,26 @@ describe('stashes', () => {
   });
 });
 
+test('a file opened from its changes does not replace one opened while it was checked', async () => {
+  let answer!: () => void;
+  const content = new Promise<{ content: string }>((resolve) => { answer = () => resolve({ content: 'x' }); });
+  Object.assign(repo.files, { 'a.ts': ' M' });
+  page = await mount(
+    <RuntimeAPIContext value={{ git: repo.api, files: { readFile: () => content }, runtime: { platform: 'web', isDesktop: false } } as never}><GitView isActive /></RuntimeAPIContext>,
+  );
+  await settle(60);
+  await toggle('a.ts');
+  const [directory, ui] = [useDirectoryStore.getState().currentDirectory!, useUIStore.getState()];
+  const opened = () => useUIStore.getState().contextPanelByDirectory[directory]?.tabs.map((tab) => tab.targetPath);
+  await click('Open this file in editor at change');
+  ui.openContextFile(directory, `${directory}/later.ts`);
+  answer();
+  await settle(20);
+  expect(opened()).toEqual([`${directory}/later.ts`]);
+  await click('Open this file in editor at change');
+  expect(opened()).toContain(`${directory}/a.ts`);
+});
+
 test('a pull request keeps its text and the branch it goes to while its form is closed', async () => {
   repo.branches.push('remotes/origin/release');
   const form = (

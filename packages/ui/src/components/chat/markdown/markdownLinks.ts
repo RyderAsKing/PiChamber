@@ -59,7 +59,7 @@ const isOpenable = async (reference: ParsedFileReference, directory: string): Pr
  * own machine, which can grant access; the server refuses them, so elsewhere a
  * toast says why nothing opened.
  */
-const openFile = async (reference: ParsedFileReference, directory: string): Promise<void> => {
+const openFile = async (reference: ParsedFileReference, directory: string, isLatest = useUIStore.getState().beginFileOpen()): Promise<void> => {
   const path = toAbsoluteFilePath(directory, reference.path);
   if (!path) return;
   if (isMobileSurfaceRuntime()) {
@@ -68,6 +68,7 @@ const openFile = async (reference: ParsedFileReference, directory: string): Prom
   }
 
   const state = directory ? await readFileState(path, directory) : 'unavailable';
+  if (!isLatest()) return;
   if (state === 'missing') {
     toast.error('File not found', { description: path });
     return;
@@ -81,11 +82,13 @@ const openFile = async (reference: ParsedFileReference, directory: string): Prom
     toast.info('This file is outside the project', { description: path });
     return;
   } else if (!await ensureOutsideFileGrantForDesktop(path, directory)) {
+    if (!isLatest()) return;
     // Missing, a folder, or not permitted: the Files viewer would show nothing.
     toast.error('Couldn\'t open the file', { description: path });
     return;
   }
 
+  if (!isLatest()) return;
   const owner = directory || getDirectoryForFilePath(directory, path);
   const ui = useUIStore.getState();
   if (reference.line === undefined) ui.openContextFile(owner, path);
@@ -140,8 +143,9 @@ export const useMarkdownLinks = (
           event.preventDefault();
           event.stopPropagation();
         }
+        const isLatest = useUIStore.getState().beginFileOpen();
         void isOpenable(reference, directory).then((openable) => {
-          if (openable) void openFile(reference, directory);
+          if (openable) void openFile(reference, directory, isLatest);
         });
         return;
       }

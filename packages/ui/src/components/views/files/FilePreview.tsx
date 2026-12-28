@@ -69,6 +69,12 @@ export const BinaryNotice: React.FC<{ onDownload: () => void; onShare?: () => vo
 export const SourceView: React.FC<{ path: string; text: string; wrapLines: boolean }> = ({ path, text, wrapLines }) => {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const { theme, themeType } = usePierreThemeConfig();
+  // The library leaves its empty box in the shadow root when it goes, and draws nothing where it finds one. In
+  // development StrictMode mounts twice, so without this the view stays blank.
+  React.useLayoutEffect(() => {
+    const host = hostRef.current;
+    return () => host?.querySelector('diffs-container')?.shadowRoot?.replaceChildren();
+  }, []);
   return (
     <div className="relative h-full" ref={hostRef}>
       <PierreFile

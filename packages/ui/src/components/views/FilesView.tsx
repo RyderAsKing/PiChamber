@@ -1,7 +1,8 @@
 import React from 'react';
 
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { expandHomeDirectory, useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { normalizeFilePath } from '@/lib/path-utils';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { FileEditor } from './files/FileEditor';
@@ -21,6 +22,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ chrome = 'desktop', isVisi
   const runtimeKey = useFilesViewTabsStore((state) => state.activeRuntimeKey);
   const tabs = useFilesViewTabsStore((state) => state.byRoot[root]);
   const target = useUIStore((state) => normalizeFilePath(state.pendingFileNavigation?.path));
+  const asked = useUIStore((state) => (chrome === 'mobile' ? normalizeFilePath(state.pendingFileFocusPath) : ''));
   const wrapsByDefault = useUIStore((state) => state.wrapLinesByDefault);
   const [wrapsHere, setWrapsHere] = React.useState<boolean | null>(null);
   const place = JSON.stringify([runtimeKey, root]);
@@ -36,7 +38,25 @@ export const FilesView: React.FC<FilesViewProps> = ({ chrome = 'desktop', isVisi
     useFilesViewTabsStore.getState().setSelectedPath(root, path, { allowOutsideRoot: true });
     setOnPhone({ place, path });
   }, [place, root]);
-  React.useEffect(() => { if (root && target) open(target); }, [open, root, target]);
+  React.useEffect(() => {
+    if (!(target || asked)) return;
+    const ui = useUIStore.getState();
+    // A phone loads this view on demand, and the project or server may have changed since the file was asked for.
+    if (isPhone && ui.pendingFilePlace) {
+      const { homeDirectory, isHomeReady } = useDirectoryStore.getState();
+      const { directory } = ui.pendingFilePlace;
+      const isElsewhere = root && normalizeFilePath(expandHomeDirectory(directory, homeDirectory, isHomeReady)) !== root;
+      if (isElsewhere || ui.pendingFilePlace.runtimeKey !== runtimeKey) {
+        ui.setPendingFileNavigation(null);
+        ui.setPendingFileFocusPath(null);
+        return;
+      }
+    }
+    if (!root) return;
+    open(target || asked);
+    // A phone has no tab to open the file, and taking the request here keeps the editor from raising the keyboard.
+    if (asked) ui.setPendingFileFocusPath(null);
+  }, [asked, isPhone, open, root, runtimeKey, target]);
 
   if (!root && isPhone) return <PhoneMessage>Select a project to browse files.</PhoneMessage>;
   return (
