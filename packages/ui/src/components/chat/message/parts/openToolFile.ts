@@ -16,7 +16,7 @@ export const openToolFile = async (
     // An extra folder of a sandboxed project needs no grant, and with one its files could not be edited.
     const needsGrant = !mobileActions && !isFilePathWithinDirectory(absolutePath, directory)
         && !(directory && await readFileState(absolutePath, directory) === 'exists');
-    if (needsGrant) await ensureOutsideFileGrantForDesktop(absolutePath, directory);
+    if (needsGrant && isLatest()) await ensureOutsideFileGrantForDesktop(absolutePath, directory);
     if (!isLatest()) return;
     const ui = useUIStore.getState();
     const owner = directory || getDirectoryForFilePath(directory, absolutePath);

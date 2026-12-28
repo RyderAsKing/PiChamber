@@ -39,18 +39,20 @@ export const FilesView: React.FC<FilesViewProps> = ({ chrome = 'desktop', isVisi
     setOnPhone({ place, path });
   }, [place, root]);
   React.useEffect(() => {
-    if (!root || !(target || asked)) return;
+    if (!(target || asked)) return;
     const ui = useUIStore.getState();
     // A phone loads this view on demand, and the project or server may have changed since the file was asked for.
     if (isPhone && ui.pendingFilePlace) {
       const { homeDirectory, isHomeReady } = useDirectoryStore.getState();
       const { directory } = ui.pendingFilePlace;
-      if (ui.pendingFilePlace.runtimeKey !== runtimeKey || normalizeFilePath(expandHomeDirectory(directory, homeDirectory, isHomeReady)) !== root) {
+      const isElsewhere = root && normalizeFilePath(expandHomeDirectory(directory, homeDirectory, isHomeReady)) !== root;
+      if (isElsewhere || ui.pendingFilePlace.runtimeKey !== runtimeKey) {
         ui.setPendingFileNavigation(null);
         ui.setPendingFileFocusPath(null);
         return;
       }
     }
+    if (!root) return;
     open(target || asked);
     // A phone has no tab to open the file, and taking the request here keeps the editor from raising the keyboard.
     if (asked) ui.setPendingFileFocusPath(null);

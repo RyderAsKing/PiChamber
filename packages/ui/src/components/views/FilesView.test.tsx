@@ -552,6 +552,11 @@ describe('beside a chat', () => {
       useUIStore.getState().openContextFile('/repo', '/repo/b.ts');
       useFilesViewTabsStore.getState().resetForRuntimeSwitch('elsewhere');
     }],
+    ['another server, before its project is known', false, () => {
+      useUIStore.getState().openContextFile('/repo', '/repo/b.ts');
+      useFilesViewTabsStore.getState().resetForRuntimeSwitch('elsewhere');
+      useDirectoryStore.setState({ currentDirectory: '' });
+    }],
   ])('on a phone, a file asked for before the view loaded opens only in its place: %s', async (_name, wanted, ask) => {
     const { activeRuntimeKey } = useFilesViewTabsStore.getState();
     const { homeDirectory, isHomeReady } = useDirectoryStore.getState();

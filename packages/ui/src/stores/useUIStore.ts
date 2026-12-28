@@ -583,7 +583,7 @@ const createUIStore = (
     }];
   })) as PlainSetters;
 
-  /** Goes up with each file asked for and each tab picked; see `beginFileOpen`. */
+  /** Goes up with each file asked for and each tab opened or picked; see `beginFileOpen`. */
   let fileOpenTurn = 0;
 
   /** Changes one folder's panel; returning the state it was given changes nothing. */
@@ -698,7 +698,10 @@ const createUIStore = (
     closeContextRailPanel: (directory, railId) =>
       get().closeContextPanelTab(directory, buildContextPanelTabID('extension-panel', railId)),
 
-    openContextPanelTab: (directory, tab) => updatePanel(directory, (panel) => upsertContextPanelTab(panel, tab)),
+    openContextPanelTab: (directory, tab) => {
+      fileOpenTurn += 1;
+      updatePanel(directory, (panel) => upsertContextPanelTab(panel, tab));
+    },
 
     openContextDiff: (directory, path, staged = false, scope = null) => {
       const key = directoryKey(directory);
@@ -719,11 +722,11 @@ const createUIStore = (
 
     beginFileOpen: () => {
       const turn = ++fileOpenTurn;
-      return () => turn === fileOpenTurn;
+      const { activeRuntimeKey } = useFilesViewTabsStore.getState();
+      return () => turn === fileOpenTurn && activeRuntimeKey === useFilesViewTabsStore.getState().activeRuntimeKey;
     },
 
     openContextFile: (directory, filePath) => {
-      fileOpenTurn += 1;
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
@@ -731,7 +734,6 @@ const createUIStore = (
     },
 
     openContextFileAtLine: (directory, filePath, line, column) => {
-      fileOpenTurn += 1;
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });

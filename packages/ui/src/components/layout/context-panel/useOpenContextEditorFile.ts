@@ -21,11 +21,11 @@ export const useOpenContextEditorFile = (root: string) => {
     if (!root) return;
     const isLatest = useUIStore.getState().beginFileOpen();
     const openValidation = await validateContextFileOpen(files, path, { directory: root });
+    if (!isLatest()) return;
     if (!openValidation.ok) {
       toast.error(getContextFileOpenFailureMessage(openValidation.reason));
       return;
     }
-    if (!isLatest()) return;
     setSelectedPath(root, path);
     addOpenPath(root, path);
     openContextFile(root, path);

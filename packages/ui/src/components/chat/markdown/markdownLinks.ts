@@ -68,6 +68,7 @@ const openFile = async (reference: ParsedFileReference, directory: string, isLat
   }
 
   const state = directory ? await readFileState(path, directory) : 'unavailable';
+  if (!isLatest()) return;
   if (state === 'missing') {
     toast.error('File not found', { description: path });
     return;
@@ -81,6 +82,7 @@ const openFile = async (reference: ParsedFileReference, directory: string, isLat
     toast.info('This file is outside the project', { description: path });
     return;
   } else if (!await ensureOutsideFileGrantForDesktop(path, directory)) {
+    if (!isLatest()) return;
     // Missing, a folder, or not permitted: the Files viewer would show nothing.
     toast.error('Couldn\'t open the file', { description: path });
     return;
