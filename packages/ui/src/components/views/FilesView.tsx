@@ -21,6 +21,7 @@ export const FilesView: React.FC<FilesViewProps> = ({ chrome = 'desktop', isVisi
   const runtimeKey = useFilesViewTabsStore((state) => state.activeRuntimeKey);
   const tabs = useFilesViewTabsStore((state) => state.byRoot[root]);
   const target = useUIStore((state) => normalizeFilePath(state.pendingFileNavigation?.path));
+  const asked = useUIStore((state) => (chrome === 'mobile' ? normalizeFilePath(state.pendingFileFocusPath) : ''));
   const wrapsByDefault = useUIStore((state) => state.wrapLinesByDefault);
   const [wrapsHere, setWrapsHere] = React.useState<boolean | null>(null);
   const place = JSON.stringify([runtimeKey, root]);
@@ -37,6 +38,12 @@ export const FilesView: React.FC<FilesViewProps> = ({ chrome = 'desktop', isVisi
     setOnPhone({ place, path });
   }, [place, root]);
   React.useEffect(() => { if (root && target) open(target); }, [open, root, target]);
+  // A phone has no tab to open the file, and taking the request here keeps the editor from raising the keyboard.
+  React.useEffect(() => {
+    if (!root || !asked) return;
+    open(asked);
+    useUIStore.getState().setPendingFileFocusPath(null);
+  }, [asked, open, root]);
 
   if (!root && isPhone) return <PhoneMessage>Select a project to browse files.</PhoneMessage>;
   return (

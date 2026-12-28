@@ -67,6 +67,7 @@ const openFile = async (reference: ParsedFileReference, directory: string): Prom
     return;
   }
 
+  const isLatest = useUIStore.getState().beginFileOpen();
   const state = directory ? await readFileState(path, directory) : 'unavailable';
   if (state === 'missing') {
     toast.error('File not found', { description: path });
@@ -86,6 +87,7 @@ const openFile = async (reference: ParsedFileReference, directory: string): Prom
     return;
   }
 
+  if (!isLatest()) return;
   const owner = directory || getDirectoryForFilePath(directory, path);
   const ui = useUIStore.getState();
   if (reference.line === undefined) ui.openContextFile(owner, path);

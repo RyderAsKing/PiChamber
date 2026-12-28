@@ -529,5 +529,13 @@ describe('beside a chat', () => {
     expect(editor().value).toBe('one\ntwo\nthree');
     await page.click('Back');
     expect(page.has('Project files')).toBe(true);
+    // From a tool row in the chat, and again after going back.
+    for (let times = 0; times < 2; times += 1) {
+      await settle(() => useUIStore.getState().openContextFile('/repo', '/repo/b.ts'));
+      await settle(20);
+      expect(editor().value).toBe(onDisk('b.ts')!);
+      await page.click('Back');
+      expect(page.has('Editor')).toBe(false);
+    }
   });
 });

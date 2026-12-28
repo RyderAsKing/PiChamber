@@ -401,6 +401,11 @@ interface UIActions {
   closeContextRailPanel: (directory: string, railId: string) => void;
   openContextPanelTab: (directory: string, tab: ContextPanelTabDescriptor) => void;
   openContextDiff: (directory: string, filePath: string, staged?: boolean, scope?: PendingDiffScope | null) => void;
+  /**
+   * For an opener that has to check a file first: call this before the wait, and open only if the returned function
+   * still answers true. It does not once another file was asked for, or another tab picked.
+   */
+  beginFileOpen: () => () => boolean;
   openContextFile: (directory: string, filePath: string) => void;
   openContextFileAtLine: (directory: string, filePath: string, line: number, column?: number) => void;
   openContextOverview: (directory: string) => void;
@@ -573,6 +578,9 @@ const createUIStore = (
     }];
   })) as PlainSetters;
 
+  /** Goes up with each file asked for and each tab picked; see `beginFileOpen`. */
+  let fileOpenTurn = 0;
+
   /** Changes one folder's panel; returning the state it was given changes nothing. */
   const updatePanel = (
     directory: string,
@@ -704,7 +712,13 @@ const createUIStore = (
       });
     },
 
+    beginFileOpen: () => {
+      const turn = ++fileOpenTurn;
+      return () => turn === fileOpenTurn;
+    },
+
     openContextFile: (directory, filePath) => {
+      fileOpenTurn += 1;
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
@@ -712,6 +726,7 @@ const createUIStore = (
     },
 
     openContextFileAtLine: (directory, filePath, line, column) => {
+      fileOpenTurn += 1;
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
@@ -769,6 +784,7 @@ const createUIStore = (
     setActiveContextPanelTab: (directory, tabID) => updatePanel(directory, (panel) => {
       const isShowing = panel.activeTabId === tabID && panel.isOpen;
       if (isShowing || !panel.tabs.some((tab) => tab.id === tabID)) return panel;
+      fileOpenTurn += 1;
       return {
         ...panel,
         isOpen: true,

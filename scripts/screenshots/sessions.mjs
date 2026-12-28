@@ -225,7 +225,7 @@ const linksMessages = (home, repo) => {
 
 const extraFolderMessages = (home) => [
   user('What do the design notes say about the logo?'),
-  assistant([toolCall('call_extra_1', 'read', { path: join(home, EXTRA_FOLDER_FILE.path), offset: 1, limit: 5 })]),
+  assistant([toolCall('call_extra_1', 'read', { path: join(home, EXTRA_FOLDER_FILE.path) })]),
   toolResult('call_extra_1', 'read', EXTRA_FOLDER_FILE.content),
   assistant([text(`${SESSIONS.extraFolder.reply} The background stays transparent.`)], 900, 60),
 ];

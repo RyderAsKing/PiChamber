@@ -52,6 +52,34 @@ test.each<[string, React.ReactNode, opened: string[], said: string[]]>([
   expect([opened, said]).toEqual([wentTo, told]);
 });
 
+test.each<[string, pick: (press: (index: number) => Promise<void>) => Promise<unknown>, wentTo: string[]]>([
+  ['another link was clicked', (press) => press(1), ['/repo /shared/b.md']],
+  ['another tab was picked', async () => {
+    const ui = useUIStore.getState();
+    ui.openContextOverview('/repo');
+    ui.openContextPanelTab('/repo', { mode: 'git' });
+    ui.setActiveContextPanelTab('/repo', useUIStore.getState().contextPanelByDirectory['/repo']!.tabs[0]!.id);
+  }, []],
+  ['a file was opened elsewhere', async () => useUIStore.getState().openContextFile('/repo', '/repo/tree.ts'), ['/repo /repo/tree.ts']],
+])('a link still being checked does not open once %s', async (_name, pick, wentTo) => {
+  useUIStore.setState(useUIStore.getInitialState());
+  const unsubscribe = useUIStore.subscribe(({ pendingFileFocusPath }) => { if (pendingFileFocusPath) opened.push(`/repo ${pendingFileFocusPath}`); });
+  let answer!: () => void;
+  const slow = new Promise<void>((resolve) => { answer = resolve; });
+  setGlobal('fetch', async (input: string | URL | Request) => {
+    if (String(input instanceof Request ? input.url : input).includes('a.md')) await slow;
+    return Response.json({ exists: true });
+  });
+  const page = await mount(<Message><a href="file:///shared/a.md">a</a><a href="file:///shared/b.md">b</a></Message>);
+  const press = async (index: number) => { await page.click(page.select('a')[index]!); await settle(5); };
+  await press(0);
+  await pick(press);
+  answer();
+  await settle(5);
+  unsubscribe();
+  expect(opened).toEqual(wentTo);
+});
+
 test('code becomes a link once the pointer rests on it, if the file is there', async () => {
   const page = await mount(<Message>{code('src/a.ts')}{code('src/b.ts')}{code('npm test')}</Message>);
   const looks = async (index: number) => {
