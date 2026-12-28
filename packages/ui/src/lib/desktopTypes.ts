@@ -7,6 +7,7 @@ import type { Wallpaper } from '@/lib/wallpaper';
 
 export type UpdateInfo = {
   available: boolean;
+  offline?: boolean;
   version?: string;
   currentVersion: string;
   body?: string;

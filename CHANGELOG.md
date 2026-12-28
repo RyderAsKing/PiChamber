@@ -6,6 +6,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **Offline mode (`PICHAMBER_OFFLINE=1`).** Set `PICHAMBER_OFFLINE=1` (or `true`) to turn off PiChamber's outbound third-party calls in one switch: marketplace and featured catalog lookups, web/desktop/mobile update checks, npm package installs and updates, browser `models.dev` metadata and unbundled provider logos (with tinted initial fallback marks and bundled logos still working), chat-link favicons, jsDelivr web-font and terminal Nerd Font downloads, and Pi daemon automatic package installs and `rg`/`fd` downloads (via `PI_OFFLINE=1`). User-configured AI providers, `git clone` and git remotes, dictation model downloads, and the manual `pichamber update` command still use the network when triggered.
 - **The activity list stays open until Pi is done.** Each time Pi wrote a line between two tools, the list of its steps closed and opened again. It now stays open while Pi works and closes once, when the answer is complete. If you scrolled up to read, the text stays where it is, and the list stays open if you are still reading it. A list you opened or closed yourself stays that way.
 - **A read file opens on a phone.** Pressing a Read file row in the chat showed the project's file list instead of the file, unless Pi had read it from a certain line.
 - **The file you picked last stays open.** A file outside the project that took a moment to check could open over the one you picked after it.

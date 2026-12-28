@@ -75,7 +75,7 @@ const readCustomSurfaceAction = (action, body) => {
 };
 
 /** What extensions declare, how they are set up, and what the user answers them. */
-export const registerExtensionRoutes = (route, { daemonPool, sandboxManager, routing }) => {
+export const registerExtensionRoutes = (route, { daemonPool, sandboxManager, routing, offlineMode = false }) => {
   const { mainDaemon, daemonFor, routeDirectoryFor, daemonForClientDirectory, sessionDaemonDirectory, sessionDaemon, requestSession } = routing;
 
   route('get', '/extensions', async (req) => {
@@ -110,18 +110,19 @@ export const registerExtensionRoutes = (route, { daemonPool, sandboxManager, rou
     const directory = readConfigDirectory(rest.directory);
     requireInput(isValidNpmPackageName(name) && (scope === 'user' || (scope === 'project' && directory))
       && Object.keys(rest).every((key) => key === 'directory'));
+    if (offlineMode) throw codedError('OFFLINE_MODE');
     const result = await mainDaemon()
       .request('extensions.packages.install', { name, scope, directory }, { timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS });
     return { ...projectExtensionConfig(result), installedId: extensionConfigId(result.installedId) };
   });
 
-  const changePackage = async (req, command, options) => {
-    const payload = { id: readExtensionConfigId(req), directory: readConfigDirectory(req.query.directory) };
+  const changePackage = async (req, command, options, extra) => {
+    const payload = { id: readExtensionConfigId(req), directory: readConfigDirectory(req.query.directory), ...extra };
     return projectExtensionConfig(await mainDaemon().request(command, payload, options));
   };
   // `pi update <source>` for one configured npm or git package.
   route('post', '/extensions/packages/:id/update', (req) => (
-    changePackage(req, 'extensions.packages.update', { timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS })
+    changePackage(req, 'extensions.packages.update', { timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS }, offlineMode ? { offline: true } : undefined)
   ));
   route('delete', '/extensions/packages/:id', (req) => changePackage(req, 'extensions.packages.remove'));
 

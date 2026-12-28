@@ -175,6 +175,12 @@ export const DiagnosticsSection: React.FC<DiagnosticsSectionProps> = ({
                   </ValueCell>
                 )}
               />
+              {typeof data.server.offlineMode === 'boolean' ? (
+                <SettingsListRow
+                  title="Offline mode"
+                  trailing={<ValueCell>{data.server.offlineMode ? 'enabled' : 'disabled'}</ValueCell>}
+                />
+              ) : null}
               <SettingsListRow
                 title="Live daemons"
                 trailing={<ValueCell>{data.daemons.liveCount ?? 'unknown'}</ValueCell>}

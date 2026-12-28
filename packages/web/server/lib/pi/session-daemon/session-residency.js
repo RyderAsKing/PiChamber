@@ -279,6 +279,15 @@ export const createSessionResidency = ({
     isImplicit: (session) => implicitSessions.has(session),
     /** Runtimes in memory or starting: a daemon without any can be stopped. */
     get size() { return registry.size + starts.size + [...openings.keys()].filter((id) => !find(id)).length; },
+    /** Sessions currently working, opening, waiting on user input, or held by extension background work. */
+    countBusy() {
+      const opening = [...openings.keys()].filter((id) => !find(id)).length;
+      const busyResident = registry.listAll().filter((runtime) => {
+        const { sessionId } = runtime.session;
+        return drafts.has(sessionId) ? isWorking(runtime) : (!canDispose(sessionId) || isHeld(sessionId));
+      }).length;
+      return starts.size + opening + busyResident;
+    },
     /** The session Pi is starting, while its extensions may be asking something. */
     startingSession: (sessionId) => (find(sessionId) ? undefined : openings.get(sessionId)?.starting),
     opening: (sessionId) => openings.get(sessionId)?.task,

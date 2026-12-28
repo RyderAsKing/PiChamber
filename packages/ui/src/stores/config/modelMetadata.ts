@@ -1,4 +1,6 @@
 import { isRecord } from '@/lib/isRecord';
+import { getRuntimeKey } from '@/lib/runtime-switch';
+import { fetchSystemInfo, getKnownOfflineMode, subscribeOfflineMode } from '@/lib/system-info';
 import type { ModelMetadata } from '@/types';
 import type { ProviderModel } from './selection';
 
@@ -57,35 +59,70 @@ const fetchModelsDevMetadata = async (): Promise<Map<string, ModelMetadata>> => 
 };
 
 let inFlight: Promise<void> | null = null;
+let loadGeneration = 0;
 // Rendering a model asks for the metadata, so a failed download (offline,
 // blocked, timed out) must not restart on every render.
 const MODEL_METADATA_FAILURE_COOLDOWN_MS = 30_000;
+const SYSTEM_INFO_FAILURE_COOLDOWN_MS = 5_000;
 let lastFailureAt: number | null = null;
+let lastSystemInfoFailureAt: number | null = null;
 
 // The ~424 KB download waits for an idle moment, so it does not compete with
 // startup. Safari and WKWebView have no `requestIdleCallback` and use a timer.
 const IDLE_FALLBACK_MS = 1500;
 let cancelScheduled: (() => void) | null = null;
 
+subscribeOfflineMode(() => {
+  if (getKnownOfflineMode() === false) {
+    lastSystemInfoFailureAt = null;
+  }
+});
+
 export const ensureModelMetadataLoaded = (
   getMetadata: () => Map<string, ModelMetadata>,
   setMetadata: (metadata: Map<string, ModelMetadata>) => void,
 ): void => {
   if (getMetadata().size > 0 || inFlight) return;
-  if (lastFailureAt !== null && Date.now() - lastFailureAt < MODEL_METADATA_FAILURE_COOLDOWN_MS) return;
-  inFlight = fetchModelsDevMetadata()
-    .then((metadata) => {
-      lastFailureAt = metadata.size > 0 ? null : Date.now();
-      if (metadata.size > 0) setMetadata(metadata);
-    })
-    .finally(() => {
-      inFlight = null;
-    });
+  if (getKnownOfflineMode() === true) return;
+  const now = Date.now();
+  if (lastFailureAt !== null && now - lastFailureAt < MODEL_METADATA_FAILURE_COOLDOWN_MS) return;
+  if (lastSystemInfoFailureAt !== null && now - lastSystemInfoFailureAt < SYSTEM_INFO_FAILURE_COOLDOWN_MS) return;
+  const generation = loadGeneration;
+  const runtimeKey = getRuntimeKey();
+  const task = (async () => {
+    let offline = getKnownOfflineMode();
+    if (offline === null) {
+      try {
+        const info = await fetchSystemInfo();
+        offline = info.offlineMode === true;
+      } catch {
+        // Fail closed when `/api/system/info` cannot be reached so offline
+        // runtimes never leak requests to models.dev, while allowing recovery
+        // after a short cooldown or once system info succeeds.
+        if (loadGeneration === generation && getRuntimeKey() === runtimeKey) {
+          lastSystemInfoFailureAt = Date.now();
+        }
+        return;
+      }
+    }
+    if (loadGeneration !== generation || getRuntimeKey() !== runtimeKey || offline) return;
+    const metadata = await fetchModelsDevMetadata();
+    if (loadGeneration !== generation || getRuntimeKey() !== runtimeKey) return;
+    lastFailureAt = metadata.size > 0 ? null : Date.now();
+    if (metadata.size > 0) setMetadata(metadata);
+  })().finally(() => {
+    if (inFlight === task) inFlight = null;
+  });
+  inFlight = task;
 };
 
 export const invalidateModelMetadataLoad = (): void => {
+  loadGeneration += 1;
   inFlight = null;
   lastFailureAt = null;
+  lastSystemInfoFailureAt = null;
+  cancelScheduled?.();
+  cancelScheduled = null;
 };
 
 export const scheduleModelMetadataLoad = (
@@ -93,6 +130,7 @@ export const scheduleModelMetadataLoad = (
   setMetadata: (metadata: Map<string, ModelMetadata>) => void,
 ): void => {
   if (getMetadata().size > 0 || inFlight || cancelScheduled) return;
+  if (getKnownOfflineMode() === true) return;
   const run = (): void => {
     cancelScheduled = null;
     ensureModelMetadataLoaded(getMetadata, setMetadata);
@@ -108,10 +146,7 @@ export const scheduleModelMetadataLoad = (
 
 /** Test-only: reset in-flight and scheduled state between suites. */
 export const resetModelMetadataForTests = (): void => {
-  inFlight = null;
-  lastFailureAt = null;
-  cancelScheduled?.();
-  cancelScheduled = null;
+  invalidateModelMetadataLoad();
 };
 
 /** What models.dev says about a model, with the limits Pi runs it at. */

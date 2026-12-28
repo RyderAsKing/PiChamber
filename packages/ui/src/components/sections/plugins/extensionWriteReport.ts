@@ -30,6 +30,8 @@ const failureText = (code: string | undefined, subject: string): string => {
       return `Pi could not update ${subject}. The installed version stays.`;
     case 'PACKAGE_PINNED':
       return `${subject} is pinned to a version, so Pi does not update it.`;
+    case 'OFFLINE_MODE':
+      return 'Offline mode is enabled, so npm packages cannot be installed or updated.';
     case 'DAEMON_UNAVAILABLE':
       return `Pi did not answer in time. ${subject} may still finish; the list will show it.`;
     case 'PI_SETTINGS_INVALID':

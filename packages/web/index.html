@@ -431,13 +431,12 @@
 
     <!-- Inline CSS for loading screen and Nerd Fonts (before Tailwind loads) -->
     <style>
-      /* Nerd Font @font-face declarations for terminal icon support */
+      /* Local Nerd Font @font-face declarations for terminal icon support.
+         Remote jsDelivr fallbacks are loaded dynamically via loadTerminalNerdFonts()
+         only when offline mode is confirmed disabled. */
       @font-face {
         font-family: 'JetBrainsMono Nerd Font';
-        src:
-          local('JetBrainsMono Nerd Font'),
-          url('https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/JetBrainsMonoNerdFont-Regular.woff2') format('woff2'),
-          url('https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/JetBrainsMonoNerdFont-Regular.woff') format('woff');
+        src: local('JetBrainsMono Nerd Font');
         font-weight: normal;
         font-style: normal;
         font-display: swap;
@@ -446,10 +445,7 @@
 
       @font-face {
         font-family: 'FiraCode Nerd Font';
-        src:
-          local('FiraCode Nerd Font'),
-          url('https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/FiraCodeNerdFont-Regular.woff2') format('woff2'),
-          url('https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/FiraCodeNerdFont-Regular.woff') format('woff');
+        src: local('FiraCode Nerd Font');
         font-weight: normal;
         font-style: normal;
         font-display: swap;
@@ -597,44 +593,6 @@
           }, 300);
         }
       }, 10000);
-    </script>
-
-    <!-- CSS Font Loading API for reliable Nerd Font loading. The ~2 MB of
-         Nerd Fonts are only used by the terminal viewport, so they are no
-         longer downloaded on every cold start: the terminal requests them on
-         first mount through this idempotent hook. -->
-    <script>
-      (function() {
-        let nerdFontsPromise = null;
-        window.__pichamberEnsureNerdFonts = function() {
-          if (nerdFontsPromise) {
-            return nerdFontsPromise;
-          }
-          const fonts = [
-            {
-              name: 'JetBrainsMono Nerd Font',
-              url: 'https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/JetBrainsMonoNerdFont-Regular.woff2'
-            },
-            {
-              name: 'FiraCode Nerd Font',
-              url: 'https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/FiraCodeNerdFont-Regular.woff2'
-            }
-          ];
-
-          const fontPromises = fonts.map(font => {
-            const fontFace = new FontFace(font.name, `url(${font.url}) format('woff2')`);
-            document.fonts.add(fontFace);
-            return fontFace.load().catch(err => {
-              console.warn(`Failed to load font: ${font.name}`, err);
-            });
-          });
-
-          nerdFontsPromise = Promise.allSettled(fontPromises).then(() => {
-            document.documentElement.classList.add('fonts-loaded');
-          });
-          return nerdFontsPromise;
-        };
-      })();
     </script>
 
     <!-- Polyfill for process before loading React -->

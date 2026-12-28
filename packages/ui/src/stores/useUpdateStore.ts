@@ -96,6 +96,13 @@ async function checkForWebUpdates(
     }
 
     const data = await response.json();
+    if (data?.offline === true) {
+      return {
+        available: false,
+        offline: true,
+        currentVersion: typeof data.currentVersion === 'string' ? data.currentVersion : (client.currentVersion ?? 'unknown'),
+      };
+    }
     return {
       available: data.available ?? false,
       version: data.version,
@@ -144,6 +151,17 @@ const checkRuntime = async (runtime: ClientRuntime): Promise<UpdateCheck> => {
     checkForDesktopUpdates().catch(() => null),
     isLocal ? checkForWebUpdates('desktop', { currentVersion: appVersion }) : checkForWebUpdates('web'),
   ]);
+  if (isLocal && (info?.offline || apiInfo?.offline)) {
+    return {
+      info: {
+        available: false,
+        offline: true,
+        currentVersion: appVersion ?? info?.currentVersion ?? apiInfo?.currentVersion ?? 'unknown',
+      },
+      serverInfo: null,
+      nextCheckInSec: undefined,
+    };
+  }
   return { info, serverInfo: isLocal ? null : apiInfo, nextCheckInSec: apiInfo?.nextSuggestedCheckInSec };
 };
 
@@ -242,12 +260,15 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
 subscribeRuntimeEndpointChanged((detail) => {
   if (detail.runtimeKey === detail.previousRuntimeKey) return;
   checkGeneration += 1;
-  const isServerResult = useUpdateStore.getState().runtimeType === 'web';
+  const { runtimeType, info } = useUpdateStore.getState();
+  // A browser's only result is its server's; a local desktop offline result
+  // also belongs to the previous server, not the app's own updater feed.
+  const clearClientInfo = runtimeType === 'web' || info?.offline === true;
   useUpdateStore.setState({
     checking: false,
     serverInfo: null,
     lastChecked: null,
     error: null,
-    ...(isServerResult ? { info: null, available: false } : {}),
+    ...(clearClientInfo ? { info: null, available: false } : {}),
   });
 });

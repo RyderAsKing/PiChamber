@@ -204,6 +204,22 @@ describe('the command of a sandboxed daemon', () => {
     expect((await readFile(credentialFile, 'utf8')).trim()).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('passes PI_OFFLINE=1 into the sandbox when PICHAMBER_OFFLINE=1 while keeping PICHAMBER_OFFLINE out of sandbox env', async () => {
+    env.PICHAMBER_OFFLINE = '1';
+    const supervisor = await createSupervisor();
+    const { options } = await launch(supervisor);
+    expect(options.env.PI_OFFLINE).toBe('1');
+    expect(options.env.PICHAMBER_OFFLINE).toBeUndefined();
+    expect(Object.keys(options.env).filter((name) => name.startsWith('PICHAMBER_')).sort()).toEqual(['PICHAMBER_DATA_DIR', 'PICHAMBER_PI_AGENT_DIR']);
+  });
+
+  it('does not force PI_OFFLINE in the sandbox when PICHAMBER_OFFLINE is unset or false', async () => {
+    env.PICHAMBER_OFFLINE = 'false';
+    const supervisor = await createSupervisor();
+    const { options } = await launch(supervisor);
+    expect(options.env.PI_OFFLINE).toBeUndefined();
+  });
+
   it('is another daemon\'s once the hosts or folders change', async () => {
     const keyFor = async (options) => (await createSupervisor({ sandbox: await prepare(options) })).paths.profileKey;
     const key = await keyFor();

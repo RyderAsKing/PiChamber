@@ -84,6 +84,15 @@ describe('web update fallback polling', () => {
     });
   }
 
+  test('reports offline mode as not applied even without an error field', async () => {
+    fetchImplementation = async () => new Response(JSON.stringify({ offline: true }), { status: 200 });
+
+    const result = await waitForUpdateApplied('1.0.0', 100, 0);
+
+    expect(result).toEqual({ applied: false, error: 'Offline mode is enabled.' });
+    expect(fetchCalls).toBe(1);
+  });
+
   test('reports lost authentication as an unknown outcome', async () => {
     fetchImplementation = async () => new Response(null, { status: 403 });
 

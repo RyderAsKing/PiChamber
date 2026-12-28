@@ -2,7 +2,6 @@ import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
-import { useProviderLogo } from '@/hooks/useProviderLogo';
 import { cn } from '@/lib/utils';
 import type { PiProvider } from '@/lib/pi/types';
 
@@ -15,7 +14,6 @@ interface ProviderCardProps {
 export const ProviderCard: React.FC<ProviderCardProps> = ({ provider, onSelect }) => {
   const modelCount = provider.models.length;
   const modelLabel = modelCount === 1 ? '1 model' : `${modelCount} models`;
-  const { hasLogo } = useProviderLogo(provider.id);
 
   return (
     <button
@@ -30,13 +28,7 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({ provider, onSelect }
       )}
     >
       <div className="flex items-start justify-between gap-2">
-        {hasLogo ? (
-          <ProviderLogo providerId={provider.id} className="size-8 shrink-0 rounded-md object-contain" />
-        ) : (
-          <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-            <Icon name="cloud" className="size-4" aria-hidden />
-          </span>
-        )}
+        <ProviderLogo providerId={provider.id} className="size-8 shrink-0" />
         {provider.authenticated ? (
           <span className="inline-flex items-center gap-1 typography-micro font-medium text-[var(--status-success)]">
             <Icon name="check" className="size-3.5" aria-hidden />

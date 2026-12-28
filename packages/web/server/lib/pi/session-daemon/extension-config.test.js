@@ -493,6 +493,21 @@ describe('packages', () => {
     expect(ran).toEqual([]);
   });
 
+  it('refuses npm package installs and updates in offline mode while allowing git updates and removals', async () => {
+    const { service, ran, idOf } = await createPackages();
+    await expect(service.installPackage(user, { name: 'pi-new', scope: 'user', offline: true })).rejects.toMatchObject({ code: 'OFFLINE_MODE' });
+    await expect(service.updatePackage(user, { id: idOf('npm:pi-btw'), offline: true })).rejects.toMatchObject({ code: 'OFFLINE_MODE' });
+    expect(ran).toEqual([]);
+
+    // Git updates and package removals are not blocked by the npm offline guard.
+    await service.updatePackage(user, { id: idOf('https://github.com/acme/tool'), offline: true });
+    await service.removePackage(user, { id: idOf('npm:pi-btw') });
+    expect(ran).toEqual([
+      ['update', 'https://tok@github.com/acme/tool'],
+      ['remove', 'npm:pi-btw', false],
+    ]);
+  });
+
   describe.each([
     ['install', 'PACKAGE_INSTALL_FAILED', ({ service }) => service.installPackage(user, { name: 'pi-new', scope: 'user' })],
     ['update', 'PACKAGE_UPDATE_FAILED', ({ service, idOf }) => service.updatePackage(user, { id: idOf('npm:pi-btw') })],

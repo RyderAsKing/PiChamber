@@ -271,6 +271,7 @@ export async function startWebUiServer(options = {}) {
   let piSandboxManager = null;
   const serverDistribution = detectLinuxDistribution();
   const deploymentKind = process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host';
+  const offlineMode = options.offline === true || isEnvFlagEnabled(process.env.PICHAMBER_OFFLINE);
 
   const requireApiAuth = createApiGate({ tunnelAuthController, uiAuthController });
   registerServerStatusRoutes(app, {
@@ -282,6 +283,7 @@ export async function startWebUiServer(options = {}) {
       serverDistribution: serverDistribution ?? undefined,
     },
     apiOnly,
+    offlineMode,
     serverStartedAt,
     getServerPort: boundPort,
     getServerId: serverIdResolver.getServerId,
@@ -313,6 +315,7 @@ export async function startWebUiServer(options = {}) {
       pichamberVersion: PICHAMBER_VERSION,
       piVersion: PI_SDK_VERSION,
       deploymentKind,
+      offlineMode,
       platform: process.platform,
       arch: process.arch,
       distribution: serverDistribution,
@@ -371,6 +374,7 @@ export async function startWebUiServer(options = {}) {
     supervisorOptions: ({ roots } = {}) => ({
       port: boundPort() ?? port,
       version: PICHAMBER_VERSION,
+      offline: offlineMode,
       onDaemonReady: combineDaemonReadyHooks(
         pluginDaemonSync.onDaemonReadyFor({ roots }),
         titleDaemonSync.onDaemonReady,
@@ -384,6 +388,7 @@ export async function startWebUiServer(options = {}) {
     uiSettingsStore,
     settingsStore: piSettingsStore,
     onPiChamberSettingsChanged: titleDaemonSync.changed,
+    offlineMode,
     onSessionDeleted: async (sessionId) => {
       if (await pluginService.forgetSession(sessionId)) pluginDaemonSync.changed();
     },
@@ -394,7 +399,9 @@ export async function startWebUiServer(options = {}) {
   // Marketplace: npm search and the featured list (lib/marketplace/DOCUMENTATION.md).
   // PICHAMBER_NPM_REGISTRY_URL / PICHAMBER_NPM_DOWNLOADS_URL point it at a
   // mirror or a test fixture; PICHAMBER_FEATURED_URL=off stops refreshing the
-  // featured list from the repository.
+  // featured list from the repository; PICHAMBER_OFFLINE=1 disables server
+  // remote featured refreshes, npm marketplace lookups, and update endpoints
+  // (the standalone `pichamber update` CLI command runs outside the server).
   const featuredUrlSetting = process.env.PICHAMBER_FEATURED_URL;
   registerMarketplaceRoutes(app, {
     service: createMarketplaceService({
@@ -404,9 +411,10 @@ export async function startWebUiServer(options = {}) {
       }),
       featuredSource: createFeaturedSource({
         cachePath: dataPath(path.join('pi', 'featured.json')),
-        remoteUrl: featuredUrlSetting === 'off' ? null : featuredUrlSetting || DEFAULT_FEATURED_URL,
+        remoteUrl: offlineMode || featuredUrlSetting === 'off' ? null : featuredUrlSetting || DEFAULT_FEATURED_URL,
       }),
       bundledPackageNames: () => pluginService.bundledPackageNames(),
+      offline: offlineMode,
     }),
   });
   // Cloudflare Tunnel external access (managed-remote and managed-local modes).
@@ -436,6 +444,7 @@ export async function startWebUiServer(options = {}) {
     dataDir: PICHAMBER_DATA_DIR,
     port: typeof resolvedPort === 'number' ? resolvedPort : port,
     version: PICHAMBER_VERSION,
+    offline: offlineMode,
     onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
   });
   if (typeof resolvedPort === 'number') {

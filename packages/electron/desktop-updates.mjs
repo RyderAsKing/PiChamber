@@ -19,6 +19,11 @@ import { emitToAllWindows, persistWindowState, setTaskbarProgress } from './wind
 const { autoUpdater } = updaterPkg;
 const coordinator = createDesktopUpdateCoordinator({ autoUpdater, state, compareVersions: compareReleaseVersions });
 
+const isOfflineModeEnabled = () => {
+  const value = process.env.PICHAMBER_OFFLINE;
+  return typeof value === 'string' && ['1', 'true'].includes(value.trim().toLowerCase());
+};
+
 // The end-to-end build serves one generic feed without channels.
 let usesReleaseChannels = false;
 
@@ -78,6 +83,16 @@ export const setupAutoUpdater = () => {
 };
 
 export const checkForUpdates = async () => {
+  if (isOfflineModeEnabled()) {
+    return {
+      available: false,
+      offline: true,
+      currentVersion: APP_VERSION,
+      version: null,
+      body: null,
+      date: null,
+    };
+  }
   assertCanUpdate();
   const { available, updateInfo, nextVersion } = await coordinator.check({
     currentVersion: APP_VERSION,
@@ -94,6 +109,9 @@ export const checkForUpdates = async () => {
 };
 
 export const downloadUpdate = async () => {
+  if (isOfflineModeEnabled()) {
+    throw new Error('Updates are disabled in offline mode.');
+  }
   assertCanUpdate();
   setTaskbarProgress(0.01);
   emitProgress('Started', { contentLength: null });

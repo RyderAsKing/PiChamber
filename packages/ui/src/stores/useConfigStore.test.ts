@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { deferred, setGlobal, settle } from '@/test-kit/page';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
+import { resetSystemInfoCache } from '@/lib/system-info';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { resetModelMetadataForTests } from './config/modelMetadata';
 import { useConfigStore } from './useConfigStore';
@@ -25,6 +26,7 @@ let server: {
   settings: Record<string, unknown>;
   pi?: Record<string, unknown>;
   modelsDev: unknown;
+  offlineMode?: boolean | 'down';
   hold?: Promise<void>;
 };
 let asked: string[];
@@ -34,6 +36,10 @@ setGlobal('fetch', async (input: string | URL) => {
   const url = new URL(String(input));
   const path = url.host === 'pi.test' ? url.pathname.replace('/api/pi/', '') : url.host;
   asked.push(path);
+  if (path === '/api/system/info') {
+    if (server.offlineMode === 'down') return new Response(null, { status: 503 });
+    return Response.json({ pichamberVersion: '1.1.4', offlineMode: server.offlineMode === true });
+  }
   if (path === 'runtime') {
     if (server.health === 'ready') return Response.json({ state: 'ready', protocolVersion: 1, capabilities: [] });
     return Response.json({ error: { code: server.health === 'starting' ? 'DAEMON_STARTING' : 'DAEMON_UNAVAILABLE' } }, { status: 503 });
@@ -86,6 +92,7 @@ beforeEach(() => {
   asked = [];
   localStorage.clear();
   resetPiRuntimeHealthCache();
+  resetSystemInfoCache();
   resetModelMetadataForTests();
   useProjectsStore.setState({ projects: [{ id: 'app', path: APP }, { id: 'site', path: SITE }], activeProjectId: 'app' });
   useDirectoryStore.setState({ currentDirectory: APP });
@@ -387,5 +394,37 @@ describe('model details from models.dev', () => {
     await settle(() => quiet());
     expect(count('models.dev')).toBe(1);
     setGlobal('requestIdleCallback', undefined);
+  });
+
+  test('are skipped in offline mode and recover cleanly when switching to an online runtime', async () => {
+    server.modelsDev = details;
+    server.offlineMode = true;
+    await settle(() => store().initializeApp());
+    await pass(5_000);
+    expect(count('models.dev')).toBe(0);
+    // Pi's own model limits still resolve without contacting models.dev.
+    expect(store().getModelMetadata('acme', 'fast')).toMatchObject({ id: 'fast', providerId: 'acme', limit: { context: 1000 } });
+    await settle(() => store().ensureModelMetadata());
+    expect([count('models.dev'), store().modelsMetadata.size]).toEqual([0, 0]);
+
+    // Switching to an online runtime resets offline state and lets models.dev load.
+    server.offlineMode = false;
+    await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `online-${(visits += 1)}` }));
+    store().invalidateModelMetadataCache();
+    await settle(() => store().ensureModelMetadata());
+    expect([count('models.dev'), store().modelsMetadata.size]).toEqual([1, 1]);
+  });
+
+  test('fail closed when system info is unreachable and recover once it succeeds', async () => {
+    server.modelsDev = details;
+    server.offlineMode = 'down';
+    await settle(() => store().ensureModelMetadata());
+    expect([count('models.dev'), store().modelsMetadata.size]).toEqual([0, 0]);
+
+    // Recover once `/api/system/info` responds online after the short probe cooldown.
+    server.offlineMode = false;
+    await pass(5_000);
+    await settle(() => store().ensureModelMetadata());
+    expect([count('models.dev'), store().modelsMetadata.size]).toEqual([1, 1]);
   });
 });

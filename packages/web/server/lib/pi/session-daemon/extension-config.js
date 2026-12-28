@@ -111,6 +111,11 @@ const groupOf = ({ origin, source }) => {
   return source === 'builtin' || source === 'auto' ? source : 'settings';
 };
 
+const isPiOfflineEnv = () => {
+  const value = process.env.PI_OFFLINE;
+  return typeof value === 'string' && ['1', 'true', 'yes'].includes(value.trim().toLowerCase());
+};
+
 /**
  * Everywhere below, `target` is `{ cwd, directory?, trusted }`: the project a
  * request names and whether it is trusted, and `cwd`, where the global view
@@ -120,6 +125,7 @@ export const createExtensionConfig = ({
   agentDir,
   createSettingsManager = ({ cwd, projectTrusted }) => SettingsManager.create(cwd, agentDir, { projectTrusted }),
   createPackageManager = (options) => new DefaultPackageManager(options),
+  isOffline = isPiOfflineEnv,
 }) => {
   const builtinExtensions = [...LOADED_BUILTIN_EXTENSIONS, ...DEEP_LOADED_BUILTIN_EXTENSIONS].map(({ name }) => name);
 
@@ -346,7 +352,7 @@ export const createExtensionConfig = ({
    * when the queued npm step starts, so trust revoked while it waited stops it.
    * Resolves `{ installedId }`, the new package's list id.
    */
-  const installPackage = async (target, { name, scope }, {
+  const installPackage = async (target, { name, scope, offline }, {
     serializeInstall = (run) => run(),
     withWriteLock = (write) => write(target),
     resolveTarget = () => target,
@@ -354,6 +360,7 @@ export const createExtensionConfig = ({
     // A bare npm name only: no version, and no git, URL, or local source.
     if (!isValidNpmPackageName(name)) throw invalid('Only an npm package name can be installed.');
     if (!['user', 'project'].includes(scope)) throw invalid();
+    if (offline === true || isOffline()) throw failure('OFFLINE_MODE', 'npm packages cannot be installed in offline mode.');
     const source = `npm:${name}`;
     const installedId = packageId(scope, source);
     const options = { local: scope === 'project' };
@@ -400,6 +407,9 @@ export const createExtensionConfig = ({
       const found = findPackage(current, id);
       if (packageKind(found.pkg.source) === 'local') throw invalid('A local package has nothing to update.');
       if (isPinned(found.pkg.source)) throw failure('PACKAGE_PINNED', 'The package is pinned to a version.');
+      if ((payload?.offline === true || isOffline()) && packageKind(found.pkg.source) === 'npm') {
+        throw failure('OFFLINE_MODE', 'npm packages cannot be updated in offline mode.');
+      }
       return found;
     };
     findUpdatable(target);
