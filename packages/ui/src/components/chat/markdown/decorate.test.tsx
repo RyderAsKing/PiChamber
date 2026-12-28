@@ -41,17 +41,58 @@ test.each([
   expect(copied).toBe(text);
 });
 
-test('external links skip DuckDuckGo favicons when offline or unresolved, and render them online', async () => {
-  const ctx = { mermaidExport: true, deferCodeLineNumberSync: false, renderMermaid: () => ({}) };
-  // Unresolved / offline mode: never creates an external DuckDuckGo favicon image.
+test('external links skip DuckDuckGo favicons when offline or unresolved, and backfill them once online resolves', async () => {
+  const ctx = { mermaidExport: true, deferCodeLineNumberSync: false, renderMermaid: () => ({}), onPreviewLoopback: () => {} };
+  // Unresolved online runtime: skips favicon before /api/system/info answers,
+  // then adds it automatically once online mode is confirmed without duplicating preview controls.
+  const pendingInfo: { resolve?: (value: Response) => void } = {};
+  const pendingPromise = new Promise<Response>((resolve) => { pendingInfo.resolve = resolve; });
+  const originalFetch = globalThis.fetch;
+  setGlobal('fetch', async (input: string | URL) => {
+    const url = new URL(String(input), 'https://pi.test');
+    if (url.pathname === '/api/system/info') {
+      return await pendingPromise;
+    }
+    return Response.json({});
+  });
+  try {
+    const pendingPage = await mount(
+      <div>
+        <a href="https://example.com/docs">Docs</a>
+        <a href="http://127.0.0.1:4321">Local</a>
+      </div>,
+    );
+    const root = pendingPage.container as unknown as HTMLElement;
+    const detach = attachMarkdownInteractions(root, ctx);
+    decorateMarkdown(root, ctx);
+    expect(pendingPage.select('img')).toHaveLength(0);
+    expect(pendingPage.select('[data-md-action="preview-loopback"]')).toHaveLength(1);
+
+    pendingInfo.resolve?.(Response.json({ pichamberVersion: '1.1.4', offlineMode: false }));
+    await settle(() => {});
+    expect(pendingPage.select('img')).toHaveLength(2);
+    const backfilledImg = pendingPage.select('img')[0] as unknown as HTMLImageElement | undefined;
+    expect(backfilledImg?.src ?? backfilledImg?.getAttribute('src')).toBe('https://icons.duckduckgo.com/ip3/example.com.ico');
+    // Re-running decorateMarkdown stays idempotent (one favicon per link and one loopback preview button).
+    decorateMarkdown(root, ctx);
+    expect(pendingPage.select('img')).toHaveLength(2);
+    expect(pendingPage.select('[data-md-action="preview-loopback"]')).toHaveLength(1);
+    detach();
+    await pendingPage.unmount();
+  } finally {
+    setGlobal('fetch', originalFetch);
+  }
+
+  // Offline runtime: never creates an external DuckDuckGo favicon image.
   offlineMode = true;
+  await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `decorate-offline-${(runtimeCounter += 1)}` }));
   await fetchSystemInfo();
   const offlinePage = await mount(<div><a href="https://example.internal/docs">Docs</a></div>);
   decorateMarkdown(offlinePage.container as unknown as HTMLElement, ctx);
   expect(offlinePage.select('img')).toHaveLength(0);
   await offlinePage.unmount();
 
-  // Online runtime: favicon decoration renders normally.
+  // Online runtime already resolved: favicon decoration renders immediately.
   offlineMode = false;
   await settle(() => switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `decorate-online-${(runtimeCounter += 1)}` }));
   await fetchSystemInfo();

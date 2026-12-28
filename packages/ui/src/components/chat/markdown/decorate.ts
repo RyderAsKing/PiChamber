@@ -1,7 +1,7 @@
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { saveOrShareFile } from '@/lib/nativeFileSave';
 import { getExternalFaviconUrl, isExternalHttpUrl, isLoopbackHttpUrl } from '@/lib/url';
-import { ensureOfflineModeResolved, getKnownOfflineMode } from '@/lib/system-info';
+import { ensureOfflineModeResolved, getKnownOfflineMode, subscribeOfflineMode } from '@/lib/system-info';
 import { dropdownMenuItemClass, dropdownMenuPopupClass } from '@/components/ui/dropdown-menu.styles';
 import type { IconName } from '@/components/icon/icons';
 import { getMermaidViewerController } from './mermaidViewer';
@@ -407,34 +407,67 @@ const decorateMermaid = (root: HTMLElement, ctx: DecorateContext): void => {
 // External links: favicon + loopback preview button
 // ---------------------------------------------------------------------------
 
+const applyLinkFavicon = (anchor: HTMLAnchorElement, offlineMode: boolean | null): void => {
+  const state = anchor.getAttribute('data-md-link-favicon');
+  if (state === 'done') return;
+  const href = anchor.getAttribute('href') ?? '';
+  if (!isExternalHttpUrl(href)) return;
+  if (offlineMode === null) {
+    anchor.setAttribute('data-md-link-favicon', 'pending');
+    return;
+  }
+  if (offlineMode) {
+    anchor.setAttribute('data-md-link-favicon', 'skipped-offline');
+    return;
+  }
+  anchor.setAttribute('data-md-link-favicon', 'done');
+  const faviconUrl = getExternalFaviconUrl(href);
+  if (!faviconUrl || anchor.previousElementSibling?.hasAttribute('data-md-link-favicon-wrap')) return;
+  const favWrap = document.createElement('span');
+  favWrap.setAttribute('data-md-link-favicon-wrap', 'true');
+  favWrap.className =
+    'mr-1 inline-flex size-[18px] items-center justify-center rounded border border-[var(--border)] bg-[var(--interactive-hover)] align-middle';
+  const img = document.createElement('img');
+  img.src = faviconUrl;
+  img.alt = '';
+  img.setAttribute('aria-hidden', 'true');
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.className = 'size-3.5 rounded-sm';
+  img.addEventListener('error', () => favWrap.remove(), { once: true });
+  favWrap.appendChild(img);
+  anchor.parentNode?.insertBefore(favWrap, anchor);
+};
+
+const decoratePendingLinkFavicons = (root: HTMLElement): void => {
+  const offlineMode = getKnownOfflineMode();
+  if (offlineMode === null) return;
+  const selector = offlineMode
+    ? 'a[data-md-link-favicon="pending"]'
+    : 'a[data-md-link-favicon="pending"], a[data-md-link-favicon="skipped-offline"]';
+  const anchors = root.querySelectorAll<HTMLAnchorElement>(selector);
+  for (const anchor of Array.from(anchors)) {
+    applyLinkFavicon(anchor, offlineMode);
+  }
+};
+
 const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
   const anchors = root.querySelectorAll<HTMLAnchorElement>('a[href]');
+  let offlineMode: boolean | null | undefined;
   for (const anchor of Array.from(anchors)) {
-    if (anchor.getAttribute('data-md-link-decorated') === 'true') continue;
     const href = anchor.getAttribute('href') ?? '';
     if (!isExternalHttpUrl(href)) continue;
-    anchor.setAttribute('data-md-link-decorated', 'true');
 
-    const offlineMode = getKnownOfflineMode();
-    if (offlineMode === null) ensureOfflineModeResolved();
-    const faviconUrl = offlineMode === false ? getExternalFaviconUrl(href) : null;
-    if (faviconUrl) {
-      const favWrap = document.createElement('span');
-      favWrap.className =
-        'mr-1 inline-flex size-[18px] items-center justify-center rounded border border-[var(--border)] bg-[var(--interactive-hover)] align-middle';
-      const img = document.createElement('img');
-      img.src = faviconUrl;
-      img.alt = '';
-      img.setAttribute('aria-hidden', 'true');
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.className = 'size-3.5 rounded-sm';
-      img.addEventListener('error', () => favWrap.remove(), { once: true });
-      favWrap.appendChild(img);
-      anchor.parentNode?.insertBefore(favWrap, anchor);
+    if (anchor.getAttribute('data-md-link-favicon') !== 'done') {
+      if (offlineMode === undefined) {
+        offlineMode = getKnownOfflineMode();
+        if (offlineMode === null) ensureOfflineModeResolved();
+      }
+      applyLinkFavicon(anchor, offlineMode);
     }
 
-    if (ctx.onPreviewLoopback && isLoopbackHttpUrl(href)) {
+    if (ctx.onPreviewLoopback && isLoopbackHttpUrl(href) && anchor.getAttribute('data-md-link-preview') !== 'true') {
+      anchor.setAttribute('data-md-link-preview', 'true');
       const preview = document.createElement('button');
       preview.type = 'button';
       preview.className = `ml-1 align-middle ${ICON_BTN_CLASS}`;
@@ -578,6 +611,13 @@ export const attachMarkdownInteractions = (
     }
   };
 
+  decoratePendingLinkFavicons(container);
+  const unsubscribeOffline = subscribeOfflineMode(() => {
+    decoratePendingLinkFavicons(container);
+  });
   container.addEventListener('click', handleClick);
-  return () => container.removeEventListener('click', handleClick);
+  return () => {
+    unsubscribeOffline();
+    container.removeEventListener('click', handleClick);
+  };
 };

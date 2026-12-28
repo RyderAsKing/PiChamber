@@ -337,16 +337,17 @@ export function createSessionDaemon({
     else detail.sendSnapshot(socket, sessionId, { resync });
   };
 
-  const describeHealth = () => ({
+  const describeHealth = (payload) => ({
     state: 'ready',
     sessionId: residency.currentSessionId,
     lastSequence: stream.sequence,
     streamEpoch: stream.epoch,
     // A server stops an idle project daemon only when this is zero.
     residentSessions: residency.size,
-    // A server replaces a leftover daemon whose PI_OFFLINE mode changed only
-    // once this is zero, so working turns are never cut off.
-    busySessions: residency.busyCount,
+    // Computed only when a server is deciding whether to replace a leftover
+    // daemon whose PI_OFFLINE mode changed, so routine health probes do not
+    // poll extension liveness providers (session-liveness.js).
+    ...(payload?.includeBusySessions ? { busySessions: residency.countBusy() } : {}),
     capabilities: ['events.streamEpoch', ...Object.keys(commands).filter((command) => command !== 'runtime.health')],
     ...healthMetadata,
     ...(profileKey ? { profileKey } : {}),

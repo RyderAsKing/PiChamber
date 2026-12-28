@@ -251,7 +251,8 @@ export const createPiSessionDaemonSupervisor = ({
     if (state.state === 'failed') throw new PiSessionDaemonUnavailableError(state.error.code);
     let health;
     try {
-      health = await ask(credential, 'runtime.health');
+      const includeBusySessions = !isOfflineModeMatch({ state });
+      health = await ask(credential, 'runtime.health', includeBusySessions ? { includeBusySessions: true } : undefined);
     } catch (error) {
       throw toUnavailable(error);
     }

@@ -226,6 +226,7 @@ describe('a daemon that cannot be reached', () => {
     await busyOnline.start();
     const busyOld = await readState(busyOnline);
     let simulatedBusy = 1;
+    const healthPayloads = [];
     const offlineDeferred = createPiSessionDaemonSupervisor({
       env: { ...baseEnv, PICHAMBER_OFFLINE: '1' },
       cwd,
@@ -233,8 +234,11 @@ describe('a daemon that cannot be reached', () => {
       idleReplacePollMs: 50,
       request: async (options) => {
         const result = await requestSessionDaemon(options);
-        if (options.command === 'runtime.health' && result.daemonPid === busyOld.pid) {
-          return { ...result, busySessions: simulatedBusy };
+        if (options.command === 'runtime.health') {
+          healthPayloads.push({ pid: result.daemonPid, includeBusySessions: Boolean(options.payload?.includeBusySessions) });
+          if (result.daemonPid === busyOld.pid) {
+            return { ...result, busySessions: simulatedBusy };
+          }
         }
         return result;
       },
@@ -242,9 +246,11 @@ describe('a daemon that cannot be reached', () => {
     });
     cleanups.push(() => offlineDeferred.stop().catch(() => {}));
 
-    // Must reuse while busy rather than cutting off the working turn.
+    // Must reuse while busy rather than cutting off the working turn, asking the
+    // mismatched daemon for busySessions (including extension background work).
     expect(await offlineDeferred.start()).toMatchObject({ state: 'ready', reused: true });
     expect((await readState(offlineDeferred)).pid).toBe(busyOld.pid);
+    expect(healthPayloads.filter((entry) => entry.pid === busyOld.pid).every((entry) => entry.includeBusySessions)).toBe(true);
 
     // Once the session becomes idle, the background poll replaces it with a PI_OFFLINE=1 daemon.
     simulatedBusy = 0;
@@ -257,6 +263,10 @@ describe('a daemon that cannot be reached', () => {
       }
     }, { timeout: 30_000, interval: 100 }).toBe(true);
     await waitForExit(busyOld.pid);
+    // Routine probes against the matching offline daemon do not request busySessions.
+    const freshPid = (await readState(offlineDeferred)).pid;
+    expect(await offlineDeferred.health()).toMatchObject({ state: 'ready' });
+    expect(healthPayloads.filter((entry) => entry.pid === freshPid).every((entry) => !entry.includeBusySessions)).toBe(true);
     await offlineDeferred.stop();
   });
 

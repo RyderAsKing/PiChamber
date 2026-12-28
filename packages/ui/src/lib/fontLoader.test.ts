@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { setGlobal } from '@/test-kit/page';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { resetSystemInfoCache } from '@/lib/system-info';
-import { loadMonoFont, loadUiFont, resetFontLoaderForTests } from './fontLoader';
+import { loadMonoFont, loadTerminalNerdFonts, loadUiFont, resetFontLoaderForTests } from './fontLoader';
 
 let systemInfoState: 'online' | 'offline' | 'down' = 'online';
 let loadedUrls: string[] = [];
@@ -50,19 +50,23 @@ beforeEach(() => {
 });
 
 describe('fontLoader offline behavior', () => {
-  test('skips jsDelivr web font fetches when offline or when system info fails', async () => {
+  test('skips jsDelivr web font and terminal Nerd Font fetches when offline or when system info fails', async () => {
     systemInfoState = 'offline';
     await loadUiFont('inter');
     await loadMonoFont('jetbrains-mono');
+    await loadTerminalNerdFonts();
     expect(loadedUrls).toEqual([]);
+    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(false);
 
     systemInfoState = 'down';
     resetSystemInfoCache();
     await loadUiFont('inter');
+    await loadTerminalNerdFonts();
     expect(loadedUrls).toEqual([]);
+    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(false);
   });
 
-  test('loads jsDelivr fonts on an online runtime and never fetches for system fonts', async () => {
+  test('loads jsDelivr fonts and terminal Nerd Fonts on an online runtime and never fetches for system fonts', async () => {
     await loadUiFont('system');
     await loadMonoFont('system-mono');
     expect(loadedUrls).toEqual([]);
@@ -70,5 +74,28 @@ describe('fontLoader offline behavior', () => {
     await loadUiFont('inter');
     expect(loadedUrls.length).toBeGreaterThan(0);
     expect(loadedUrls.every((url) => url.includes('cdn.jsdelivr.net'))).toBe(true);
+
+    loadedUrls = [];
+    await loadTerminalNerdFonts();
+    expect(loadedUrls).toHaveLength(2);
+    expect(loadedUrls.every((url) => url.includes('nerdfont-webfonts'))).toBe(true);
+    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(true);
+
+    // Subsequent calls are idempotent once loaded.
+    loadedUrls = [];
+    await loadTerminalNerdFonts();
+    expect(loadedUrls).toEqual([]);
+  });
+
+  test('loads terminal Nerd Fonts after switching from an offline runtime to an online runtime', async () => {
+    systemInfoState = 'offline';
+    await loadTerminalNerdFonts();
+    expect(loadedUrls).toEqual([]);
+
+    systemInfoState = 'online';
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `fonts-online-${(runtimeCounter += 1)}` });
+    await loadTerminalNerdFonts();
+    expect(loadedUrls).toHaveLength(2);
+    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(true);
   });
 });
