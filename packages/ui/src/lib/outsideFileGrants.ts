@@ -12,14 +12,17 @@ export const getOutsideFileGrant = (path: string): string | undefined => {
 
 /**
  * Whether the server opens a file for a project: one in it, or in an extra folder of its sandbox. Never cached: a
- * file Pi has just written must count, and a refused or failed request must not read as "missing".
+ * file Pi has just written must count, and a refused or failed request must not read as "missing". A file it opens
+ * needs no grant, and with one it could not be edited, so a grant from before is dropped.
  */
 export const readFileState = async (path: string, directory: string): Promise<'exists' | 'missing' | 'unavailable'> => {
   try {
     const params = new URLSearchParams({ path, optional: 'true', directory });
     const response = await runtimeFetch(`/api/fs/stat?${params}`, { cache: 'no-store' });
     if (!response.ok) return 'unavailable';
-    return (await response.json() as { exists?: unknown }).exists === false ? 'missing' : 'exists';
+    if ((await response.json() as { exists?: unknown }).exists === false) return 'missing';
+    grantsByPath.delete(normalizeFilePath(path));
+    return 'exists';
   } catch {
     return 'unavailable';
   }

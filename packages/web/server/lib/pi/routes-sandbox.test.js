@@ -191,6 +191,11 @@ describe('a sandboxed project', () => {
       expect(await ctx.manager.extraFoldersFor(directory)).toEqual([folder(real), folder(real, 'readWrite')]);
     }
     for (const directory of [ctx.b, ctx.root, 'code/a', undefined]) expect(await ctx.manager.extraFoldersFor(directory)).toEqual([]);
+    // Nothing opens by the old setting while a saved one is being applied.
+    const applying = ctx.manager.reconcile();
+    expect(await ctx.manager.extraFoldersFor(ctx.a)).toEqual([]);
+    await applying;
+    expect(await ctx.manager.extraFoldersFor(ctx.a)).toHaveLength(2);
     // The setting is kept while the sandbox is off, but it opens nothing.
     await ctx.call('PUT', '/sandbox/projects/proj-a', { mode: 'off' });
     expect(await ctx.manager.extraFoldersFor(ctx.a)).toEqual([]);

@@ -321,6 +321,12 @@ describe('an open file', () => {
     await edit('two');
     await save();
     expect(onDisk('shared/a.txt')).toBe('two');
+    // The setting can change while the file, which it does not touch, is open.
+    for (const access of ['read', 'readWrite'] as const) {
+      files.extraFolders['/repo/shared'] = access;
+      await pass(2_500);
+      expect([page.has('Read only'), page.all('Editor').length]).toEqual(access === 'read' ? [true, 0] : [false, 1]);
+    }
     await select('shared/page.html');
     await settle(20);
     await choose('Show page preview');

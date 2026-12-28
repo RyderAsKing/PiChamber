@@ -105,6 +105,11 @@ export class FileDocument {
     return { directory: this.root, ...(outsideFileGrant ? { allowOutsideWorkspace: true, outsideFileGrant } : {}) };
   }
 
+  /** What may be done with the file, by the server's answer to a request made with `options`. */
+  private accessFrom(options: object, extraFolder: ExtraFolderAccess | null = null) {
+    return { extraFolder, readOnly: extraFolder === 'read' || 'outsideFileGrant' in options };
+  }
+
   /** An editor shows the file until the returned function is called. */
   open = () => {
     this.shown = true;
@@ -136,13 +141,13 @@ export class FileDocument {
     try {
       if (!this.reachable) return;
       const options = this.readOptions;
-      const { content: raw, revision, extraFolder = null } = await this.files.readFile(this.path, options);
+      const { content: raw, revision, extraFolder } = await this.files.readFile(this.path, options);
       if (load !== this.load || this.dirty) return;
       if (looksLikeBinaryText(raw)) return this.set({ status: 'ready', kind: 'binary', content: '', draft: '' });
       const content = normalizeEditorLineEndings(raw);
       this.revision = revision;
       this.lineEnding = detectFileLineEnding(raw);
-      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, extraFolder, readOnly: extraFolder === 'read' || 'outsideFileGrant' in options });
+      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, ...this.accessFrom(options, extraFolder) });
     } catch (error) {
       if (load !== this.load || !this.reachable) return;
       if (isNoFileError(error)) {
@@ -159,8 +164,13 @@ export class FileDocument {
     const isAsset = kind === 'image' || kind === 'pdf';
     if (status !== 'ready' || (this.revision === undefined && !isAsset) || this.dirty || this.running || !this.reachable) return;
     const known = this.revision;
-    const now = await this.files.statFile(this.path, { ...this.readOptions, knownRevision: known }).catch(() => null);
-    if (!now?.revision || now.revision === known || this.revision !== known || this.dirty) return;
+    const options = this.readOptions;
+    const now = await this.files.statFile(this.path, { ...options, knownRevision: known }).catch(() => null);
+    if (!now?.revision || this.revision !== known || this.dirty) return;
+    // A changed sandbox setting does not touch the file.
+    const access = this.accessFrom(options, now.extraFolder);
+    if (access.extraFolder !== this.state.extraFolder || access.readOnly !== this.state.readOnly) this.set(access);
+    if (now.revision === known) return;
     if (isAsset) this.revision = now.revision;
     if (known !== undefined) await this.reload();
   }
