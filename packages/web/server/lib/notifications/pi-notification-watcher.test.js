@@ -232,6 +232,7 @@ describe('webhooks and session.input', () => {
     daemon.send(...idle);
     daemon.send(...busy);
     daemon.send(...lifecycle('error'));
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
     await watcher.stop();
     const addedAfterStop = createDaemon('epoch-stopped');
     pool.register('added-stopped', { runtime: addedAfterStop, directories: ['/stopped'] });
@@ -336,6 +337,7 @@ describe('webhooks and session.input', () => {
       daemon.send(...busy);
       daemon.send(...lifecycle('error'));
       daemon.send('session.input', { pending: { count: 1, kind: 'input', since: 100 } });
+      await vi.waitFor(() => expect(webhookSeen).toHaveLength(1));
       await watcher.stop();
       expect(desktopSeen).toEqual([]);
       return webhookSeen;
@@ -386,6 +388,7 @@ describe('webhooks and session.input', () => {
     daemon.drop();
     await vi.waitFor(() => expect(daemon.subscriptions).toHaveLength(2));
     daemon.send('session.input', { pending: { count: 1, kind: 'approval', since: 500 } });
+    await vi.waitFor(() => expect(webhookSeen).toEqual([['session-1', 'approval', 500]]));
     await first.stop();
 
     // Simulate a full server restart: brand-new watcher reads persisted state file.
@@ -394,11 +397,15 @@ describe('webhooks and session.input', () => {
     await second.start();
     daemon.send('session.updated', { title: 'Temporary title' });
     daemon.send('session.input', { pending: { count: 1, kind: 'approval', since: 500 } });
+    // Backward clock step (distinct smaller `since`) still alerts and replaces persisted wait id.
+    daemon.send('session.input', { pending: { count: 1, kind: 'input', since: 250 } });
+    daemon.send('session.input', { pending: { count: 2, kind: 'input', since: 250 } });
     daemon.send('session.input', { pending: { count: 1, kind: 'input', since: 900 } });
     daemon.send('session.deleted');
     // After session.deleted, cached title is cleared too.
     daemon.send(...busy);
     daemon.send(...idle);
+    await vi.waitFor(() => expect(webhookSeen).toHaveLength(4));
     await second.stop();
 
     expect(desktopSeen).toEqual([
@@ -406,6 +413,7 @@ describe('webhooks and session.input', () => {
     ]);
     expect(webhookSeen).toEqual([
       ['session-1', 'approval', 500],
+      ['session-1', 'input', 250],
       ['session-1', 'input', 900],
       ['session-1', undefined, undefined],
     ]);
@@ -440,10 +448,83 @@ describe('webhooks and session.input', () => {
     // Queue counter releases cleanly after draining, so subsequent alerts still deliver.
     daemon.send(...busy);
     daemon.send(...idle);
+    await vi.waitFor(() => expect(delivered.length).toBe(65));
     await watcher.stop();
 
     expect(delivered.length).toBe(65);
     expect(warn.mock.calls.some(([msg]) => msg.includes('webhook queue is full'))).toBe(true);
+  });
+
+  test('stop() discards unstarted queued webhook alerts and aborts the active request immediately', async () => {
+    const daemon = createDaemon('epoch-stop');
+    const pool = createPiDaemonPool({ getMainRuntime: () => daemon });
+    let startedCount = 0;
+    let aborted = false;
+    const watcher = createPiNotificationWatcher({
+      daemonPool: pool,
+      webhookConfigStore: { read: async () => defaultWebhookConfig() },
+      deliverWebhook: async ({ signal }) => {
+        startedCount += 1;
+        await new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new Error('cancelled'));
+          }, { once: true });
+        });
+      },
+      webhookTimeoutMs: 5_000,
+    });
+    await watcher.start();
+
+    for (let index = 0; index < 10; index += 1) {
+      daemon.send(...busy);
+      daemon.send(...idle);
+    }
+    await vi.waitFor(() => expect(startedCount).toBe(1));
+
+    const startedStop = Date.now();
+    await watcher.stop();
+    expect(Date.now() - startedStop).toBeLessThan(500);
+    expect(aborted).toBe(true);
+    expect(startedCount).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('recovers existing pending input waits via sessions.pendingInput on attach without duplicating recorded waits', async () => {
+    const dir = await makeTempDir();
+    const stateStore = createWebhookStateStore({ file: join(dir, 'notifications', 'webhook-state.json') });
+    await stateStore.recordInputNotified('already-alerted', 100);
+
+    const daemon = createDaemon('epoch-pending-attach');
+    daemon.request = async (method) => {
+      if (method === 'sessions.pendingInput') {
+        return {
+          sessions: [
+            { sessionId: 'already-alerted', directory: '/repo', pending: { count: 1, kind: 'input', since: 100 } },
+            { sessionId: 'waiting-before-enable', directory: '/repo', pending: { count: 1, kind: 'approval', since: 200 } },
+          ],
+        };
+      }
+      return {};
+    };
+    const pool = createPiDaemonPool({ getMainRuntime: () => daemon });
+    let config = defaultWebhookConfig({ enabled: false, url: '' });
+    const delivered = [];
+    const watcher = createPiNotificationWatcher({
+      daemonPool: pool,
+      webhookConfigStore: { read: async () => config },
+      webhookStateStore: stateStore,
+      deliverWebhook: async ({ alert }) => { delivered.push([alert.sessionId, alert.inputKind, alert.since]); },
+    });
+    afterTest(() => watcher.stop());
+    await watcher.start();
+    expect(delivered).toEqual([]);
+
+    // Enabling webhooks attaches to the daemon and recovers only the unalerted wait.
+    config = defaultWebhookConfig({ enabled: true });
+    await watcher.reconcile();
+    await vi.waitFor(() => expect(delivered).toEqual([['waiting-before-enable', 'approval', 200]]));
+    await watcher.stop();
   });
 
   test('receives real raw daemon frames end-to-end and delivers HTTP webhooks for completion and input_needed', async () => {

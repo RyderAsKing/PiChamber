@@ -67,7 +67,11 @@ const normalizeUrl = (value, fallback = '') => {
   if (parsed.username || parsed.password) {
     throw new WebhookConfigError('Webhook URL must not contain embedded credentials; use the auth token field instead.');
   }
-  return parsed.toString();
+  const serialized = parsed.toString();
+  if (serialized.length > MAX_URL_CHARS) {
+    throw new WebhookConfigError(`Webhook URL must be at most ${MAX_URL_CHARS} characters.`);
+  }
+  return serialized;
 };
 
 const normalizeAuthToken = (changes, currentToken = '') => {
@@ -186,16 +190,14 @@ const normalizeStateEntries = (raw) => {
 
 const trimStateEntries = (entries) => {
   if (entries.size <= MAX_TRACKED_INPUT_SESSIONS) return entries;
-  const newest = [...entries.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, MAX_TRACKED_INPUT_SESSIONS);
-  return new Map(newest);
+  return new Map([...entries.entries()].slice(-MAX_TRACKED_INPUT_SESSIONS));
 };
 
 /**
- * Persists the latest alerted `session.input` `since` timestamp per session so
+ * Persists the latest alerted `session.input` `since` identifier per session so
  * server restarts and daemon reconnects never send duplicate input-needed alerts
- * for the same wait.
+ * for the same wait, while still alerting on a new wait even if the host clock
+ * steps backward.
  */
 export const createWebhookStateStore = ({ file }) => {
   const read = async () => {
@@ -217,8 +219,8 @@ export const createWebhookStateStore = ({ file }) => {
     if (typeof sessionId !== 'string' || !sessionId.trim()) return;
     if (typeof since !== 'number' || !Number.isFinite(since) || since <= 0) return;
     const entries = await read();
-    const previous = entries.get(sessionId);
-    if (previous !== undefined && since <= previous) return;
+    if (entries.get(sessionId) === since) return;
+    entries.delete(sessionId);
     entries.set(sessionId, since);
     await persist(entries);
   });

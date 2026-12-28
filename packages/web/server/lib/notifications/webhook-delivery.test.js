@@ -372,5 +372,30 @@ describe('sendWebhookNotification', () => {
       }),
     })).rejects.toThrow('Webhook request timed out.');
     expect(aborted).toBe(true);
+
+    // Pre-aborted and mid-flight external AbortSignal cancel promptly.
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    await expect(sendWebhookNotification({
+      config: { preset: 'generic', url: 'https://hooks.example/a', authToken: '', includeSessionDetails: false },
+      alert: { event: 'test' },
+      signal: alreadyAborted.signal,
+      fetchImpl: async () => { throw new Error('should not be called'); },
+    })).rejects.toThrow('Webhook request cancelled.');
+
+    const shutdown = new AbortController();
+    let shutdownAborted = false;
+    const inflight = sendWebhookNotification({
+      config: { preset: 'generic', url: 'https://hooks.example/a', authToken: '', includeSessionDetails: false },
+      alert: { event: 'test' },
+      timeoutMs: 5_000,
+      signal: shutdown.signal,
+      fetchImpl: (_url, { signal }) => new Promise(() => {
+        signal.addEventListener('abort', () => { shutdownAborted = true; });
+      }),
+    });
+    shutdown.abort();
+    await expect(inflight).rejects.toThrow('Webhook request cancelled.');
+    expect(shutdownAborted).toBe(true);
   });
 });

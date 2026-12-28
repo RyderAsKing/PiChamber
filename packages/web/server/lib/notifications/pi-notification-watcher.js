@@ -111,7 +111,7 @@ const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted }) => {
 // One daemon's subscription: its own replay cursor (sequence and stream
 // epoch are per daemon), retry timer, and close. A subscription that
 // resolves after `close()` is closed at once.
-const createDaemonConnection = ({ runtime, retryMs, onEvent }) => {
+const createDaemonConnection = ({ runtime, retryMs, onEvent, recoverPendingInput = false }) => {
   let closed = false;
   let closeSubscription = null;
   let retryTimer = null;
@@ -126,6 +126,25 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent }) => {
       retryTimer = null;
       void connect();
     }, retryMs);
+  };
+
+  const syncPendingInput = async () => {
+    if (closed || !recoverPendingInput || typeof runtime.request !== 'function') return;
+    try {
+      const response = await runtime.request('sessions.pendingInput');
+      if (closed || !Array.isArray(response?.sessions)) return;
+      for (const entry of response.sessions) {
+        if (closed || !entry || typeof entry.sessionId !== 'string') continue;
+        onEvent({
+          name: 'session.input',
+          sessionId: entry.sessionId,
+          directory: entry.directory,
+          payload: { pending: entry.pending },
+        });
+      }
+    } catch {
+      // Best-effort recovery: older daemons or test doubles may not expose sessions.pendingInput.
+    }
   };
 
   const connect = async () => {
@@ -144,7 +163,10 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent }) => {
         onError: scheduleReconnect,
       });
       if (closed) close?.();
-      else closeSubscription = close;
+      else {
+        closeSubscription = close;
+        await syncPendingInput();
+      }
     } catch {
       scheduleReconnect();
     }
@@ -194,6 +216,9 @@ export const createPiNotificationWatcher = ({
   let active = false;
   let stateLoadPromise = null;
   let unsubscribePool = null;
+  const stopController = new AbortController();
+  let resolveStopSignal;
+  const stopSignalPromise = new Promise((resolve) => { resolveStopSignal = resolve; });
   const connections = new Map();
   const notifiedInputSince = new Map();
   let desktopChain = Promise.resolve();
@@ -206,8 +231,7 @@ export const createPiNotificationWatcher = ({
     if (!stateLoadPromise) {
       stateLoadPromise = webhookStateStore.read().then((persisted) => {
         for (const [sessionId, since] of persisted) {
-          const current = notifiedInputSince.get(sessionId);
-          if (current === undefined || since > current) {
+          if (!notifiedInputSince.has(sessionId)) {
             notifiedInputSince.set(sessionId, since);
           }
         }
@@ -251,27 +275,29 @@ export const createPiNotificationWatcher = ({
   };
 
   const enqueueWebhook = (alert) => {
-    if (!webhookConfigStore) return;
+    if (stopped || !webhookConfigStore) return;
     if (webhookQueuedCount >= MAX_WEBHOOK_QUEUE) {
       console.warn('[Notifications] webhook queue is full; dropping alert');
       return;
     }
     webhookQueuedCount += 1;
     webhookChain = webhookChain.then(async () => {
+      if (stopped) return;
       await ensureStateLoaded();
+      if (stopped) return;
       const config = await webhookConfigStore.read();
-      if (config.enabled !== true || !config.url) return;
+      if (stopped || config.enabled !== true || !config.url) return;
       if (!isWebhookEventEnabled(config, alert.event)) return;
 
       if (alert.event === 'input_needed') {
-        const previousSince = notifiedInputSince.get(alert.sessionId);
-        if (previousSince !== undefined && alert.since <= previousSince) return;
+        if (notifiedInputSince.get(alert.sessionId) === alert.since) return;
         notifiedInputSince.set(alert.sessionId, alert.since);
         if (webhookStateStore) {
           await webhookStateStore.recordInputNotified(alert.sessionId, alert.since).catch((error) => {
             console.warn(`[Notifications] failed to persist webhook dedupe state: ${error?.message ?? 'unknown error'}`);
           });
         }
+        if (stopped) return;
       }
 
       const send = typeof deliverWebhook === 'function' ? deliverWebhook : sendWebhookNotification;
@@ -280,20 +306,26 @@ export const createPiNotificationWatcher = ({
         timeoutId = setTimeout(() => reject(new Error('Webhook request timed out.')), webhookTimeoutMs);
         timeoutId.unref?.();
       });
+      const attempt = Promise.resolve().then(() => send({
+        config,
+        alert,
+        publicUrl,
+        timeoutMs: webhookTimeoutMs,
+        signal: stopController.signal,
+      }));
+      // Prevent unhandled rejections if shutdown stops waiting before a custom sender settles.
+      attempt.catch(() => {});
       try {
         await Promise.race([
-          send({
-            config,
-            alert,
-            publicUrl,
-            timeoutMs: webhookTimeoutMs,
-          }),
+          attempt,
           timeout,
+          stopSignalPromise,
         ]);
       } finally {
         clearTimeout(timeoutId);
       }
     }).catch((error) => {
+      if (stopped) return;
       console.warn(`[Notifications] webhook delivery failed: ${error?.message ?? 'unknown error'}`);
     }).finally(() => {
       webhookQueuedCount = Math.max(0, webhookQueuedCount - 1);
@@ -342,7 +374,12 @@ export const createPiNotificationWatcher = ({
     const opening = [];
     for (const [key, runtime] of live) {
       if (connections.has(key)) continue;
-      const connection = createDaemonConnection({ runtime, retryMs, onEvent: tracker.accept });
+      const connection = createDaemonConnection({
+        runtime,
+        retryMs,
+        onEvent: tracker.accept,
+        recoverPendingInput: Boolean(webhookConfigStore),
+      });
       connections.set(key, connection);
       opening.push(connection.connect());
     }
@@ -396,6 +433,8 @@ export const createPiNotificationWatcher = ({
     stop: async () => {
       stopped = true;
       active = false;
+      stopController.abort();
+      resolveStopSignal();
       unsubscribePool?.();
       unsubscribePool = null;
       for (const connection of connections.values()) connection.close();

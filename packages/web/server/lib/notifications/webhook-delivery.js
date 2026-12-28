@@ -166,9 +166,13 @@ export const sendWebhookNotification = async ({
   alert,
   publicUrl = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal = null,
   fetchImpl = fetch,
   now = Date.now,
 }) => {
+  if (signal?.aborted) {
+    throw new WebhookDeliveryError('Webhook request cancelled.');
+  }
   const initialRequest = buildWebhookRequest({ config, alert, publicUrl, now });
   const initialUrl = new URL(initialRequest.url);
   let currentUrl = initialUrl;
@@ -185,6 +189,19 @@ export const sendWebhookNotification = async ({
   // Attach a no-op rejection handler so a late timeout after normal completion
   // can never surface as an unhandled rejection.
   timedOut.catch(() => {});
+
+  let onExternalAbort;
+  const cancelled = new Promise((_, reject) => {
+    onExternalAbort = () => {
+      controller.abort();
+      reject(new WebhookDeliveryError('Webhook request cancelled.'));
+    };
+  });
+  cancelled.catch(() => {});
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   const timer = setTimeout(onTimeout, timeoutMs);
   timer.unref?.();
 
@@ -201,9 +218,13 @@ export const sendWebhookNotification = async ({
             signal: controller.signal,
           }),
           timedOut,
+          cancelled,
         ]);
       } catch (error) {
         if (error instanceof WebhookDeliveryError) throw error;
+        if (signal?.aborted) {
+          throw new WebhookDeliveryError('Webhook request cancelled.');
+        }
         if (controller.signal.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
           throw new WebhookDeliveryError('Webhook request timed out.');
         }
@@ -260,5 +281,6 @@ export const sendWebhookNotification = async ({
     }
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 };

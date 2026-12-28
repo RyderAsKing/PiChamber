@@ -27,12 +27,15 @@ Draft sessions (`draft: true`) are ignored.
 `session.input` (`{ pending: { count, kind, since } }`) emits an `input_needed`
 alert (`input` or `approval`) to the **webhook sink only** — never to the
 desktop `notify` callback, because open desktop/web clients already surface
-input-needed notifications locally. Each wait is identified by `since`; the
-watcher persists the latest alerted `since` per session in
+input-needed notifications locally. Each wait is identified by exact `since`
+value (so a distinct new wait still alerts even after a backward clock step);
+the watcher persists the latest alerted `since` per session in
 `<dataDir>/notifications/webhook-state.json` (`0600`, bounded to the 500 most
-recent sessions) so count updates, daemon reconnects, and full server restarts
-never send duplicate alerts for the same wait. Deleting a session clears its
-tracked entry.
+recently updated sessions) so count updates, daemon reconnects, and full server
+restarts never send duplicate alerts for the same wait. When attaching a daemon
+with webhooks wired, the watcher also queries `sessions.pendingInput` so
+already-waiting sessions alert promptly while preserving dedupe for previously
+alerted waits. Deleting a session clears its tracked entry.
 
 ## Independent local and webhook queues
 
@@ -112,6 +115,11 @@ in place and no migration runs.
 The watcher reconnects each daemon with that daemon's own sequence and
 stream epoch, so replayed terminal events remain deduplicated by the
 active-turn state and replayed `session.input` events remain deduplicated by
-the persisted `since` map. A daemon that fails retries alone; the others keep
-delivering. Callback and webhook failures or timeouts are caught and logged
-without blocking the other delivery queue or crashing the watcher.
+the persisted `since` map. `input_needed` alerts are **at-most-once**: the
+dedupe marker is persisted before sending so a failed or timed-out delivery
+consumes that wait and is logged without automatic retry. A daemon that fails
+retries alone; the others keep delivering. Callback and webhook failures or
+timeouts are caught and logged without blocking the other delivery queue or
+crashing the watcher. During `stop()`, unstarted queued webhook alerts are
+discarded and any in-flight webhook request is aborted so server shutdown is
+never delayed by an unresponsive endpoint.

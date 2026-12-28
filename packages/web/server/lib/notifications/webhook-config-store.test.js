@@ -105,6 +105,7 @@ describe('createWebhookConfigStore', () => {
     ['invalid preset', { preset: 'slack' }, /preset must be one of/],
     ['non-string url', { url: 42 }, /URL must be a string/],
     ['oversized url', { url: `https://example.com/${'a'.repeat(2040)}` }, /at most 2048/],
+    ['percent-encoded oversized url', { url: `https://example.com/${'é'.repeat(400)}` }, /at most 2048/],
     ['url with newline', { url: 'https://example.com/a\nb' }, /invalid characters/],
     ['url with tab', { url: 'https://example.com/a\tb' }, /invalid characters/],
     ['malformed url', { url: 'not a url' }, /valid http:\/\/ or https:\/\//],
@@ -158,17 +159,19 @@ describe('createWebhookStateStore', () => {
 
     expect(await store.read()).toEqual(new Map());
 
-    await store.recordInputNotified('s1', 1000);
-    await store.recordInputNotified('s1', 900);
-    expect((await store.read()).get('s1')).toBe(1000);
-    await store.recordInputNotified('s1', 1000);
     await store.recordInputNotified('s1', 2000);
+    await store.recordInputNotified('s1', 2000);
+    expect((await store.read()).get('s1')).toBe(2000);
+    // Distinct wait after backward clock step replaces the persisted wait id.
+    await store.recordInputNotified('s1', 1000);
+    expect((await store.read()).get('s1')).toBe(1000);
+    await store.recordInputNotified('s1', 3000);
     await store.recordInputNotified('', 3000);
     await store.recordInputNotified('s2', -1);
     await store.recordInputNotified('s2', Number.NaN);
 
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ notifiedInputSince: { s1: 2000 } });
-    expect(await store.read()).toEqual(new Map([['s1', 2000]]));
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ notifiedInputSince: { s1: 3000 } });
+    expect(await store.read()).toEqual(new Map([['s1', 3000]]));
     if (process.platform !== 'win32') {
       expect((await stat(file)).mode & 0o777).toBe(0o600);
     }
