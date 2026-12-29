@@ -314,6 +314,13 @@ describe('live events after a read', () => {
     });
   }
 
+  test('a reply of a run without a prompt, as an extension starts one, joins the last turn', () => {
+    const feed = new SessionFeed({ messages: [stored('entry', 'user'), stored('done', 'assistant', { parentId: 'entry' })] });
+    feed.start('assistant-s1-8', 'assistant', { parentId: undefined });
+    expect(projectTurnRecords(records(feed)).turns.map(({ assistantMessages }) => assistantMessages.map(({ info }) => info.id)))
+      .toEqual([['done', 'assistant-s1-8']]);
+  });
+
   test('a resumed reply joins the stored prompt even when that prompt was never seen live', () => {
     const feed = new SessionFeed({ lastSequence: 10, isStreaming: true, lifecycle: 'busy', messages: [stored('entry', 'user')] });
     feed.start('assistant-s1-11', 'assistant', { parentId: 'user-s1-3' });

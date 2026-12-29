@@ -188,12 +188,16 @@ export const aliasSyntheticUserIfPersisted = (
   session.messages.set(key, stored ?? message);
 };
 
+const lastPromptId = (session: PiReducerSessionState): string | undefined => (
+  findLast(uniqueSessionMessages(session), (message) => message.role === 'user')?.id
+);
+
 export const resolveParentId = (session: PiReducerSessionState, parentId?: string | null): string | undefined => {
   if (!parentId) return undefined;
   const known = session.messages.get(parentId)?.id;
   if (known) return known;
   if (!isLiveUserMessageId(parentId, session.sessionId)) return parentId;
-  return findLast(uniqueSessionMessages(session), (message) => message.role === 'user')?.id ?? parentId;
+  return lastPromptId(session) ?? parentId;
 };
 
 /**
@@ -231,7 +235,9 @@ export const startMessage = (session: PiReducerSessionState, payload: PiMessageS
     sessionId: session.sessionId,
     directory: session.directory,
     role,
-    parentId: resolveParentId(session, payload.parentId),
+    // A run that an extension starts has no prompt of its own. Its replies
+    // belong to the last one, as in the stored transcript.
+    parentId: resolveParentId(session, payload.parentId) ?? (role === 'assistant' ? lastPromptId(session) : undefined),
     createdAt: payload.startedAt,
     text: role === 'user' ? payload.text ?? '' : '',
     thinking: '',
