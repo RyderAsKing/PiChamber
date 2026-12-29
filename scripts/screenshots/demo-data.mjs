@@ -17,9 +17,16 @@ export const SESSIONS = {
   crew: demoSession('eb8', 'The crew finished: the tester found a failing invoice test.'),
   board: demoSession('eb9', 'Five of seven release checks pass; the invoice tests still fail.'),
   links: demoSession('eba', 'Both exports are done.'),
+  extraFolder: demoSession('ebc', 'The notes ask for a light mark on dark themes.'),
   math: demoSession('ebb', 'The Pythagorean theorem relates the sides'),
   separator: demoSession('ebd', 'The reply ends with their signature:'),
   damaged: demoSession('ebe', 'Session file could not be read'),
+};
+
+/** In the folder Night Shift's sandbox can read, outside the project. */
+export const EXTRA_FOLDER_FILE = {
+  path: 'code/design-notes/logo.md',
+  content: '# Logo\n\n- Use a light mark on dark themes.\n- Keep the background transparent.\n- Never stretch the mark.\n',
 };
 
 export const INSIDE_LINK = 'Project icon';

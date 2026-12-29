@@ -15,6 +15,7 @@ interface FontOptionDefinition<T extends string> {
     description: string;
     stack: string;
     notes?: string;
+    /** Web fonts fetched when chosen. Absent for Inter, which ships with the app (styles/inter.css), and system fonts. */
     source?: FontFaceSource;
 }
 
@@ -22,9 +23,8 @@ export const UI_FONT_OPTIONS: FontOptionDefinition<UiFontOption>[] = [
     {
         id: 'inter',
         label: 'Inter',
-        description: 'Modern UI sans with excellent readability at small sizes.',
-        stack: '"Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-        source: { family: 'Inter', packageName: '@fontsource/inter', filePrefix: 'inter', weights: [400, 500, 600] }
+        description: 'The default. Readable at small sizes, and included with PiChamber.',
+        stack: '"Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     },
     {
         id: 'geist-sans',
@@ -154,7 +154,7 @@ const buildFontMap = <T extends string>(options: FontOptionDefinition<T>[]) =>
 export const UI_FONT_OPTION_MAP = buildFontMap(UI_FONT_OPTIONS);
 export const CODE_FONT_OPTION_MAP = buildFontMap(CODE_FONT_OPTIONS);
 
-export const DEFAULT_UI_FONT: UiFontOption = 'system';
+export const DEFAULT_UI_FONT: UiFontOption = 'inter';
 export const DEFAULT_MONO_FONT: MonoFontOption = 'system-mono';
 
 export const isUiFontOption = (value: unknown): value is UiFontOption =>

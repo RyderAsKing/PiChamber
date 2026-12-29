@@ -42,8 +42,13 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
   let animatedUntil = 0;
   let ownScroll = { top: 0, until: 0 };
   let heldUntil = 0;
+  let placeKeptUntil = 0;
   let lastTop = 0;
   let lastWidth = 0;
+
+  const findMessage = (messageId: string) => chat?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
+  /** Where a message starts in the chat, wherever the chat is scrolled to. */
+  const placeOf = (message: Element) => message.getBoundingClientRect().top + (chat?.scrollTop ?? 0);
 
   /** The empty space under the last message counts as the end. */
   const isNearEnd = (element: HTMLElement) =>
@@ -86,7 +91,8 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
     const isScrollingDown = chat.scrollTop > lastTop + 0.5;
     lastTop = chat.scrollTop;
     if (!canScroll(chat)) isFollowing = true;
-    else if (isNearEnd(chat)) isFollowing ||= isScrollingDown || distanceFromEnd(chat) <= OWN_SCROLL_PX;
+    // A panel that closes can bring the end to a reader who did not go there.
+    else if (isNearEnd(chat)) isFollowing ||= isScrollingDown || (Date.now() >= placeKeptUntil && distanceFromEnd(chat) <= OWN_SCROLL_PX);
     else {
       const isOwn = Date.now() < ownScroll.until && Math.abs(chat.scrollTop - ownScroll.top) < OWN_SCROLL_PX;
       // While the end is held, only a gesture lets go: rows that get their
@@ -128,6 +134,49 @@ const createChatFollow = (show: React.Dispatch<React.SetStateAction<View>>) => {
       if (reason === 'animation') animatedUntil = Date.now() + ANIMATION_MS;
       keepUp();
       update();
+    },
+    /**
+     * A panel above a message is about to close by itself. A reader at the end
+     * stays there, wherever the message is. One further up keeps the message
+     * where they see it. False when that cannot be: the message is not drawn
+     * or out of their view, as they may be reading the panel, or the chat is
+     * scrolled by less than the panel takes away.
+     */
+    closeAbove: (panelId: string, messageId: string): boolean => {
+      if (isFollowing) {
+        holdEnd();
+        return true;
+      }
+      const scroller = chat;
+      const panel = scroller?.querySelector(`#${CSS.escape(panelId)}`);
+      const message = findMessage(messageId);
+      if (!scroller || !panel || !message) return false;
+      if (scroller.scrollTop < panel.getBoundingClientRect().height) return false;
+      const view = scroller.getBoundingClientRect();
+      const { top, bottom } = message.getBoundingClientRect();
+      if (bottom <= view.top || top >= view.bottom) return false;
+      placeKeptUntil = Date.now() + ANIMATION_MS;
+      let place = placeOf(message);
+      let scrolledTo = scroller.scrollTop;
+      // What a whole-pixel scroll position could not take, for the next frame.
+      let owed = 0;
+      const keepPlace = () => {
+        const now = findMessage(messageId);
+        if (!now || chat !== scroller || isFollowing) return;
+        // At the end and further up than before, the browser moved the chat:
+        // it got too short. That is taken back; the reader's own scroll is not.
+        const isCutShort = scroller.scrollTop < scrolledTo && distanceFromEnd(scroller) < 1;
+        const from = isCutShort ? scrolledTo : scroller.scrollTop;
+        const next = placeOf(now);
+        owed += next - place;
+        place = next;
+        if (owed !== 0) scroller.scrollTop = from + owed;
+        scrolledTo = scroller.scrollTop;
+        owed -= scrolledTo - from;
+        if (Date.now() < placeKeptUntil) requestAnimationFrame(keepPlace);
+      };
+      requestAnimationFrame(keepPlace);
+      return true;
     },
     attach: (element: HTMLElement) => {
       chat = element;
@@ -229,6 +278,7 @@ export const useChatAutoFollow = ({
     container,
     ...view,
     contentChanged: chat.contentChanged,
+    closeAbove: chat.closeAbove,
     goToEnd: chat.follow,
     release: chat.release,
   };

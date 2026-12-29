@@ -93,9 +93,11 @@ describe('a session read from the server while it is already here', () => {
     expect(merged.extensionNotices).toEqual([notice]);
   });
 
-  test('an older read does not bring back a working line that has ended', () => {
-    const merged = mergeHydratedSession(session({ extensionWorking: { message: 'Indexing' } }), session({ lastSequence: 7 }));
+  test('an older read does not bring back a working line or a retry that has ended', () => {
+    const older = session({ extensionWorking: { message: 'Indexing' }, lifecycle: 'retry', retry: { attempt: 1, message: 'overloaded' } } as Partial<Detail>);
+    const merged = mergeHydratedSession(older, session({ lastSequence: 7 }));
     expect(merged.extensionWorking).toBeUndefined();
+    expect([merged.lifecycle, merged.retry]).toEqual(['idle', undefined]);
   });
 
   test('takes what the session is doing, its command and its status line from whichever is newer', () => {

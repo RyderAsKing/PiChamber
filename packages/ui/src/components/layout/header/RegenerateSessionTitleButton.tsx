@@ -47,10 +47,10 @@ export const RegenerateSessionTitleButton: React.FC<RegenerateSessionTitleButton
       disabled={isRegenerating}
       aria-label={label}
       title={label}
-      className="flex shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:pointer-events-none"
+      className="flex shrink-0 items-center justify-center text-subtle-foreground hover:text-foreground disabled:pointer-events-none"
     >
       {/* Busy is the agent's working mark, never a spinner. */}
-      {isRegenerating ? <WorkingMark size="sm" className="size-4" /> : <Icon name="refresh" className="size-4" />}
+      {isRegenerating ? <WorkingMark size="sm" className="size-3.5" /> : <Icon name="refresh" className="size-3.5" />}
     </button>
   );
 };

@@ -5,7 +5,8 @@ import { UpdateDialog } from '@/components/ui/UpdateDialog';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Icon } from "@/components/icon/Icon";
-import { runtimeFetch } from '@/lib/runtime-fetch';
+import { fetchSystemInfo } from '@/lib/system-info';
+import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
 import { isCapacitorApp } from '@/lib/platform';
 import type { UpdateInfo } from '@/lib/desktop';
@@ -37,6 +38,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
   );
   const [showChecking, setShowChecking] = React.useState(false);
   const [piChamberVersion, setPiChamberVersion] = React.useState<string | null>(null);
+  const [offlineMode, setOfflineMode] = React.useState<boolean | null>(null);
   const updateStore = useUpdateStore(useShallow((s) => ({
     info: s.info,
     serverInfo: s.serverInfo,
@@ -60,7 +62,10 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
   const currentVersion = piChamberVersion || updateStore.info?.currentVersion || 'unknown';
   const clientVersion = updateStore.info?.currentVersion
     || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'unknown');
-  const serverVersion = updateStore.serverInfo?.currentVersion || piChamberVersion || 'unknown';
+  const reportedServerVersion = updateStore.serverInfo?.currentVersion;
+  const serverVersion = (reportedServerVersion && reportedServerVersion !== 'unknown' ? reportedServerVersion : null)
+    || piChamberVersion
+    || 'unknown';
   const clientUpdateAvailable = updateStore.available;
   const serverUpdateAvailable = hasSeparateServer && (updateStore.serverInfo?.available ?? false);
   const anyUpdateAvailable = clientUpdateAvailable || serverUpdateAvailable;
@@ -71,33 +76,41 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     ? 'web'
     : updateStore.runtimeType;
 
+  const [systemInfoAttempt, setSystemInfoAttempt] = React.useState(0);
+  React.useEffect(() => subscribeRuntimeEndpointChanged(() => {
+    setPiChamberVersion(null);
+    setOfflineMode(null);
+    setSystemInfoAttempt((attempt) => attempt + 1);
+  }), []);
+
   React.useEffect(() => {
     let cancelled = false;
 
-    const loadPiChamberVersion = async () => {
+    const loadSystemInfo = async () => {
       try {
-        const response = await runtimeFetch('/api/system/info', {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) return;
-        const data = await response.json().catch(() => null) as { pichamberVersion?: unknown } | null;
-        const version = typeof data?.pichamberVersion === 'string' && data.pichamberVersion.trim().length > 0
-          ? data.pichamberVersion.trim()
-          : null;
-        if (!cancelled) setPiChamberVersion(version);
+        const data = await fetchSystemInfo();
+        if (!cancelled) {
+          setPiChamberVersion(data.pichamberVersion ?? null);
+          setOfflineMode(data.offlineMode === true);
+        }
       } catch {
-        if (!cancelled) setPiChamberVersion(null);
+        if (!cancelled) {
+          setPiChamberVersion(null);
+          setOfflineMode(null);
+        }
       }
     };
 
-    void loadPiChamberVersion();
+    void loadSystemInfo();
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [systemInfoAttempt]);
 
+  const isOffline = offlineMode === true
+    || updateStore.info?.offline === true
+    || (hasSeparateServer && updateStore.serverInfo?.offline === true);
 
   // Track if we initiated a check to show toast on completion
   const didInitiateCheck = React.useRef(false);
@@ -112,10 +125,11 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
         setShowChecking(false);
         // Show toast if check completed with no update available
         if (didInitiateCheck.current) {
-          // A failed check returns no result; it must not read as "up to date".
+          // A failed or offline check returns no result; it must not read as "up to date".
           const { info, serverInfo } = useUpdateStore.getState();
+          const resultOffline = isOffline || info?.offline === true || (hasSeparateServer && serverInfo?.offline === true);
           const checkComplete = info !== null && (!hasSeparateServer || serverInfo !== null);
-          if (!anyUpdateAvailable && !updateStore.error && checkComplete) {
+          if (!anyUpdateAvailable && !updateStore.error && checkComplete && !resultOffline) {
             toast.success("You are on the latest version");
           }
           didInitiateCheck.current = false;
@@ -123,7 +137,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
       }, MIN_CHECKING_DURATION);
       return () => clearTimeout(timer);
     }
-  }, [updateStore.checking, showChecking, anyUpdateAvailable, updateStore.error, hasSeparateServer]);
+  }, [updateStore.checking, showChecking, anyUpdateAvailable, updateStore.error, hasSeparateServer, isOffline]);
 
   const isChecking = updateStore.checking || showChecking;
 
@@ -137,6 +151,8 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     );
   } else if (hasSeparateServer && anyUpdateAvailable) {
     versionStatus = <span className="text-[var(--primary-base)]">{"Updates available"}</span>;
+  } else if (isOffline) {
+    versionStatus = <span>{"Offline mode"}</span>;
   } else if (!anyUpdateAvailable) {
     // A failed check returns no result; only a full result reads as "up to date".
     const checkComplete = updateStore.info !== null && (!hasSeparateServer || updateStore.serverInfo !== null);
@@ -201,7 +217,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
             <Button size="sm"
               variant="outline"
               onClick={() => updateStore.checkForUpdates()}
-              disabled={isChecking}
+              disabled={isChecking || (!hasSeparateServer && isOffline)}
             >
               {"Check for updates"}
             </Button>

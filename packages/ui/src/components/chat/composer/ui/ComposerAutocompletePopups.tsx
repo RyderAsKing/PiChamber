@@ -175,7 +175,6 @@ function FilePicker({ query, onSelect, ...picker }: PickerProps & { onSelect: (f
     <ComposerPicker
       {...picker}
       label="Files"
-      className="max-w-[640px]"
       options={options}
       loading={searching}
       emptyText={failed ? 'Files could not be searched' : typed ? 'No matches found' : 'Type to search files'}

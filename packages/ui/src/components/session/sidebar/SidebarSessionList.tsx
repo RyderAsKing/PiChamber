@@ -1,15 +1,16 @@
 import React from 'react';
-import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionShelves } from './hooks/useSessionShelves';
 import { useTimelineBoundaries } from './hooks/useTimelineBoundaries';
+import { ListMotion } from './ListMotion';
 import { useSidebar } from './sidebarContext';
 import { SidebarFolderTree } from './SidebarFolderTree';
+import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { PagedRows, SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
 import { listArchived, listSessions } from './sidebarSections';
-import { BottomShelves, SessionCards, SidebarThreadsList } from './SidebarThreadsList';
+import { SidebarThreadsList } from './SidebarThreadsList';
 import { getTimelineBoundaries, groupTimelineItems, resolveTimelineWeekStart, TIMELINE_BUCKET_LABELS } from './timelineBuckets';
 import type { ProjectSection, SessionListItem } from './types';
 
@@ -29,6 +30,8 @@ const Timeline: React.FC<{ items: readonly SessionListItem[]; isVisible: boolean
 interface SidebarSessionListProps {
   viewMode: SidebarViewMode;
   isVisible: boolean;
+  /** Names the folder and search the sessions are narrowed to. */
+  scope: string;
   /** The sessions to list, already narrowed to the chosen folder and the search. */
   sections: readonly ProjectSection[];
   /** For the Archived shelf; empty where archived sessions are listed in place. */
@@ -38,9 +41,9 @@ interface SidebarSessionListProps {
   onEditFolder: (id: string) => void;
 }
 
-/** The scrolling part of the sidebar: the sessions, laid out as the view asks. */
-export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode, isVisible, sections, archivedSections, folder, onEditFolder }) => {
-  const { mobileVariant, query, newSession } = useSidebar();
+/** The sidebar's sessions, laid out as the view asks. */
+export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode, isVisible, scope, sections, archivedSections, folder, onEditFolder }) => {
+  const { query, newSession } = useSidebar();
   const pinnedIds = useSessionPinnedStore((state) => state.ids);
   const items = React.useMemo(() => listSessions(sections, pinnedIds), [pinnedIds, sections]);
   const archived = React.useMemo(() => listArchived(archivedSections), [archivedSections]);
@@ -49,6 +52,8 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
   const shelves = useSessionShelves(items, { enabled: isThreads || isTree, workingShelf: isThreads });
 
   let list: React.ReactNode;
+  // Threads and By folder bring the layout with them, inside what their rows need.
+  let hasLayout = false;
   if (isTree ? sections.length === 0 && archived.length === 0 : items.length === 0 && (!isThreads || archived.length === 0)) {
     list = query ? (
       <div className="py-6 text-center text-muted-foreground">
@@ -64,6 +69,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
       </SidebarSessionLikeButton>
     );
   } else if (shelves) {
+    hasLayout = true;
     list = isThreads
       ? <SidebarThreadsList shelves={shelves} archived={archived} />
       : <SidebarFolderTree sections={sections} shelves={shelves} archived={archived} onEditFolder={onEditFolder} />;
@@ -81,24 +87,18 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
     list = <PagedRows items={items} first={30} step={30}>{(visible) => <SessionCards items={visible} />}</PagedRows>;
   }
 
+  const order = React.useMemo(() => [
+    items.map(({ node, isPinned }) => `${node.session.id}:${shelves?.sectionById.get(node.session.id) ?? isPinned}`),
+    archived.map(({ node }) => node.session.id),
+    // A folder keeps its own order. The order of the folders is left out: dragging moves those.
+    sections.map(({ project, sessions }) => `${project.id}:${sessions.map((node) => node.session.id).join()}`).sort(),
+  ].join('|'), [archived, items, sections, shelves]);
+
   return (
-    // Without [overflow-anchor:none] the browser holds "Show more" in place and
-    // the new rows seem to come in above it.
-    <ScrollableOverlay
-      useScrollShadow
-      hideTopScrollShadow
-      scrollShadowSize={mobileVariant ? 12 : 20}
-      outerClassName="flex-1 min-h-0"
-      className="oc-sidebar-scroller pb-1 pt-2 [overflow-anchor:none]"
-    >
-      <div className="flex min-h-full flex-col gap-1 px-2">
-        {viewMode === 'workspace' ? (
-          <>
-            <div>{list}</div>
-            <BottomShelves archived={archived} showFolder={!folder} />
-          </>
-        ) : shelves ? list : <div>{list}</div>}
-      </div>
-    </ScrollableOverlay>
+    <ListMotion order={order} scope={`${viewMode}|${isVisible}|${scope}`} className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {hasLayout ? list : (
+        <SidebarListLayout archived={viewMode === 'workspace' ? archived : undefined} showFolder={!folder}>{list}</SidebarListLayout>
+      )}
+    </ListMotion>
   );
 };

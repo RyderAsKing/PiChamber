@@ -97,6 +97,8 @@ interface UIValues {
   pendingDiffScope: PendingDiffScope | null;
   pendingFileNavigation: { path: string; line: number; column: number } | null;
   pendingFileFocusPath: string | null;
+  /** The server and folder that the pending file was asked for in. */
+  pendingFilePlace: { runtimeKey: string; directory: string } | null;
   isMobile: boolean;
   isCommandPaletteOpen: boolean;
   isHelpDialogOpen: boolean;
@@ -199,6 +201,7 @@ const createInitialValues = (): UIValues => ({
   pendingDiffScope: null,
   pendingFileNavigation: null,
   pendingFileFocusPath: null,
+  pendingFilePlace: null,
   isMobile: false,
   isCommandPaletteOpen: false,
   isHelpDialogOpen: false,
@@ -401,6 +404,11 @@ interface UIActions {
   closeContextRailPanel: (directory: string, railId: string) => void;
   openContextPanelTab: (directory: string, tab: ContextPanelTabDescriptor) => void;
   openContextDiff: (directory: string, filePath: string, staged?: boolean, scope?: PendingDiffScope | null) => void;
+  /**
+   * For an opener that has to check a file first: call this before the wait, and open only if the returned function
+   * still answers true. It does not once another file was asked for, or another tab picked.
+   */
+  beginFileOpen: () => () => boolean;
   openContextFile: (directory: string, filePath: string) => void;
   openContextFileAtLine: (directory: string, filePath: string, line: number, column?: number) => void;
   openContextOverview: (directory: string) => void;
@@ -463,6 +471,8 @@ interface UIActions {
 type UIStore = UIValues & PlainSetters & UIActions;
 
 const directoryKey = (directory: string): string => normalizeContextPanelDirectoryKey((directory || '').trim());
+
+const filePlace = (directory: string) => ({ runtimeKey: useFilesViewTabsStore.getState().activeRuntimeKey, directory });
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
@@ -572,6 +582,9 @@ const createUIStore = (
       if (get()[key] !== value) set({ [key]: value });
     }];
   })) as PlainSetters;
+
+  /** Goes up with each file asked for and each tab opened or picked; see `beginFileOpen`. */
+  let fileOpenTurn = 0;
 
   /** Changes one folder's panel; returning the state it was given changes nothing. */
   const updatePanel = (
@@ -685,7 +698,10 @@ const createUIStore = (
     closeContextRailPanel: (directory, railId) =>
       get().closeContextPanelTab(directory, buildContextPanelTabID('extension-panel', railId)),
 
-    openContextPanelTab: (directory, tab) => updatePanel(directory, (panel) => upsertContextPanelTab(panel, tab)),
+    openContextPanelTab: (directory, tab) => {
+      fileOpenTurn += 1;
+      updatePanel(directory, (panel) => upsertContextPanelTab(panel, tab));
+    },
 
     openContextDiff: (directory, path, staged = false, scope = null) => {
       const key = directoryKey(directory);
@@ -704,11 +720,17 @@ const createUIStore = (
       });
     },
 
+    beginFileOpen: () => {
+      const turn = ++fileOpenTurn;
+      const { activeRuntimeKey } = useFilesViewTabsStore.getState();
+      return () => turn === fileOpenTurn && activeRuntimeKey === useFilesViewTabsStore.getState().activeRuntimeKey;
+    },
+
     openContextFile: (directory, filePath) => {
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
-      set({ pendingFileFocusPath: path, pendingFileNavigation: null });
+      set({ pendingFileFocusPath: path, pendingFileNavigation: null, pendingFilePlace: filePlace(directory) });
     },
 
     openContextFileAtLine: (directory, filePath, line, column) => {
@@ -718,6 +740,7 @@ const createUIStore = (
       set({
         pendingFileFocusPath: null,
         pendingFileNavigation: { path, line: lineOrColumn(line), column: lineOrColumn(column) },
+        pendingFilePlace: filePlace(directory),
       });
     },
 
@@ -769,6 +792,7 @@ const createUIStore = (
     setActiveContextPanelTab: (directory, tabID) => updatePanel(directory, (panel) => {
       const isShowing = panel.activeTabId === tabID && panel.isOpen;
       if (isShowing || !panel.tabs.some((tab) => tab.id === tabID)) return panel;
+      fileOpenTurn += 1;
       return {
         ...panel,
         isOpen: true,

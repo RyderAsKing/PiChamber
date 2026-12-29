@@ -43,16 +43,16 @@ const SpaceRow: React.FC<SpaceRowProps> = ({ selected, icon, label, onClick, tit
       aria-pressed={selected}
       style={{ touchAction: 'manipulation' }}
       className={cn(
-        'relative flex w-full items-center gap-1.5 rounded-xl px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
-        mobileVariant && 'py-1.5',
+        'relative flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+        mobileVariant && 'rounded-xl py-2',
         indented && 'pl-6',
-        selected ? 'bg-interactive-selection text-foreground' : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
+        selected ? 'bg-interactive-active text-foreground' : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
       )}
     />
   );
   const content = (
     <>
-      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+      <span className="flex min-w-0 flex-1 items-center gap-2">
         {icon}
         {typeof label === 'string' ? <span className={sidebarRowLabelClassName}>{label}</span> : label}
       </span>
@@ -170,7 +170,7 @@ export const SidebarSpacesBar: React.FC<{
   const isBusy = useBusyDirectories();
   const sorting = useFolderSorting();
   return (
-    <div className="select-none space-y-0.5 border-b border-border/40 px-2 pb-2 pt-1">
+    <div className="select-none space-y-0.5 px-2 pb-2 pt-1">
       <SpaceRow
         selected={allSelected}
         onClick={() => onSelect(null, null)}

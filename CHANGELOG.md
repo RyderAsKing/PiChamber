@@ -6,6 +6,27 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+## [1.2.0-rc.2] - 2026-12-29
+
+The second 1.2.0 candidate: a more even look with a reworked message box, webhook notifications for self-hosted servers, an offline mode, and fixes for hidden replies, files on phones, and Windows startup.
+
+- **Optional self-hosted webhook notifications (#367).** Configure a server-side webhook under Settings → Notifications using the generic JSON `POST`, `ntfy`, or `Gotify` format, with separate toggles for work completed, work failed, and input needed. Webhooks run independently of desktop and browser notifications, deduplicate input-needed alerts across reconnects and restarts, omit session titles and directories by default, and include clickable session links when `PICHAMBER_PUBLIC_URL` is set.
+- **Desktop notifications no longer depend on an open window (#367).** The desktop app's local server could not read Pi's live events, so only an open window could tell you that work completed or failed. The server now sends these alerts itself, and each one still shows once.
+- **A clearer, more even look (#371).** The chat and its panel sit as one sheet on the app frame, the open session, settings page, and panel button stand out as a raised row, and text sizes, spacing, and icons follow one scale. Inter now comes with PiChamber and is the interface font for new installs. An existing one keeps its font until you pick Inter in Settings, under Appearance.
+- **Snoozed and Archived stay in view (#371).** They sit below the session list instead of at its end, so you no longer scroll past every session to reach them.
+- **The session list moves instead of jumping (#371).** Rows slide into place when a session is archived, snoozed, or sorted, and on desktop the message box slides down on the first message. With reduced motion set, nothing slides.
+- **The wallpaper stays still on phones (#371).** Opening the keyboard redrew the pattern and moved it, and the message box covered part of the new-session heading.
+- **A calmer message box (#371).** Stop stays in the corner while Pi works, with the follow-up button beside it instead of over your text. Queued and reverted messages sit in a slim tray on top of the box, attached pictures show themselves, and the box grows to 10 lines before it scrolls. The lists for `/`, `@`, and `#` are as wide as the box with one line per entry, and the buttons below the text show when the pointer or keyboard is on them.
+- **Offline mode (`PICHAMBER_OFFLINE=1`) (#345).** Set `PICHAMBER_OFFLINE=1` (or `true`) to turn off PiChamber's outbound third-party calls in one switch: marketplace and featured catalog lookups, web/desktop/mobile update checks, npm package installs and updates, browser `models.dev` metadata and unbundled provider logos (with tinted initial fallback marks and bundled logos still working), chat-link favicons, jsDelivr web-font and terminal Nerd Font downloads, and Pi daemon automatic package installs and `rg`/`fd` downloads (via `PI_OFFLINE=1`). User-configured AI providers, `git clone` and git remotes, dictation model downloads, and the manual `pichamber update` command still use the network when triggered.
+- **The activity list stays open until Pi is done (#361).** Each time Pi wrote a line between two tools, the list of its steps closed and opened again. It now stays open while Pi works and closes once, when the answer is complete. If you scrolled up to read, the text stays where it is, and the list stays open if you are still reading it. A list you opened or closed yourself stays that way.
+- **Replies show when an extension continues the work (#370).** When an extension made Pi carry on by itself, such as after compacting the session, its thinking, tools, and answer stayed hidden until you reloaded.
+- **A retry that is over stays over (#370).** After reconnecting, a session that had finished retrying could show its next run as another retry.
+- **A read file opens on a phone (#365).** Pressing a Read file row in the chat showed the project's file list instead of the file, unless Pi had read it from a certain line.
+- **The file you picked last stays open (#365).** A file outside the project that took a moment to check could open over the one you picked after it.
+- **PiChamber starts on Windows after a process id is reused (#355).** When Windows gave the old session daemon's process id to another program, PiChamber showed "Unable to reach server" until a file was deleted by hand. It now checks when the process started, as on Linux and macOS.
+- **Windows shows why the session daemon refused a request (#362).** The reason could get lost, so PiChamber reported the daemon as unavailable. A server that was shutting down could also stop a daemon that a newer server had taken over.
+- **Files in a sandboxed project's extra folders open (#364).** The Files panel listed them through a symlink in the project, but opening one failed with "Access to file denied", and chat links said the file was outside the project. They now open, and you can edit them where the folder is set to read and write.
+
 ## [1.2.0-rc.1] - 2026-12-25
 
 The first 1.2.0 candidate: most of the app was rewritten in fewer lines, and a review of all of it fixed long-standing bugs in chat, sessions, Git, the terminal, settings, and the desktop app. Views open faster, the desktop app starts sooner, and the unused relay is gone. Please report anything that worked in 1.1.4 and no longer does.

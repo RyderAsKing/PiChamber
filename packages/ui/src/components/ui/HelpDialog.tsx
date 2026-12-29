@@ -196,7 +196,7 @@ export const HelpDialog: React.FC = () => {
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 md:gap-x-10">
             {shortcuts.map((section) => (
               <div key={section.categoryKey} className="min-w-0 break-inside-avoid">
-                <h3 className="typography-meta font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+                <h3 className="typography-ui-label font-medium text-foreground mb-2">
                   {section.categoryKey}
                 </h3>
                 <div className="space-y-1">

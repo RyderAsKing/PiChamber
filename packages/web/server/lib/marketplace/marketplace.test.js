@@ -64,7 +64,7 @@ const startNpm = async (packages) => {
 };
 
 /** The marketplace routes, reading the made-up npm. */
-const startMarketplace = async ({ packages = [], builtin = list(), remote = false, bundled = [], cache, timeoutMs } = {}) => {
+const startMarketplace = async ({ packages = [], builtin = list(), remote = false, bundled = [], cache, timeoutMs, offline = false } = {}) => {
   const npm = await startNpm(packages);
   const folder = await mkdtemp(join(tmpdir(), 'pichamber-marketplace-'));
   afterTest(() => rm(folder, { recursive: true, force: true, maxRetries: 3 }));
@@ -79,7 +79,7 @@ const startMarketplace = async ({ packages = [], builtin = list(), remote = fals
     const featuredSource = createFeaturedSource({
       builtinPath,
       cachePath: cache ? join(folder, 'cache.json') : cachePath,
-      remoteUrl: remote ? `${npm.url}/featured.json` : null,
+      remoteUrl: remote && !offline ? `${npm.url}/featured.json` : null,
       now,
     });
     registerMarketplaceRoutes(app, {
@@ -88,6 +88,7 @@ const startMarketplace = async ({ packages = [], builtin = list(), remote = fals
         featuredSource,
         bundledPackageNames: async () => bundled,
         now,
+        offline,
       }),
     });
     const base = await serve(app);
@@ -367,5 +368,37 @@ describe('featured packages', () => {
   test('a broken kept copy is ignored', async () => {
     const { get } = await startMarketplace({ cache: '{broken' });
     expect(await updatedAndSource(get)).toEqual(['2026-01-01', 'builtin']);
+  });
+});
+
+describe('offline mode', () => {
+  test('fails closed with 503 MARKETPLACE_OFFLINE without contacting npm or logging a warning', async () => {
+    const { get, npm } = await startMarketplace({
+      offline: true,
+      remote: true,
+      builtin: list({ featured: [{ name: 'pi-first', note: 'Pick' }, { name: 'evil-pkg', note: 'Hidden' }], hidden: ['evil-pkg'] }),
+    });
+
+    expect(await get('/search?q=lens')).toEqual({ status: 503, body: { error: { code: 'MARKETPLACE_OFFLINE' } } });
+    expect(await get('/package?name=pi-first')).toEqual({ status: 503, body: { error: { code: 'MARKETPLACE_OFFLINE' } } });
+    expect(await get('/versions?names=pi-first')).toEqual({ status: 503, body: { error: { code: 'MARKETPLACE_OFFLINE' } } });
+    expect(await get('/featured')).toEqual({
+      status: 200,
+      body: {
+        packages: [{
+          name: 'pi-first',
+          keywords: [],
+          pichamberKeyword: false,
+          links: { npm: 'https://www.npmjs.com/package/pi-first' },
+          note: 'Pick',
+          unavailable: true,
+        }],
+        updated: '2026-01-01',
+        source: 'builtin',
+        offline: true,
+      },
+    });
+    expect(npm.requests).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

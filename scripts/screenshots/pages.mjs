@@ -442,6 +442,15 @@ export const PAGES = {
       || $$('img').some((image) => image.complete && /favicon\.svg/.test(image.alt + image.src)))),
   }),
   'chat-file-link-outside': desktop(sessionPage(SESSIONS.links, { settled: all(clickReplyLink(OUTSIDE_LINK), exists('[data-sonner-toast]')) })),
+  // The project's sandbox can read this file's folder, so the Files viewer opens it without editing.
+  'extra-folder-file': sessionPage(SESSIONS.extraFolder, {
+    settled: inPage(({ $, clickOnce, hasText }) => {
+      const row = $('button[title*="/logo.md"]');
+      clickOnce(row ? 'file' : 'activity', row ?? $('[data-turn-activity-toggle]'));
+      // The code view draws in a shadow root.
+      return hasText('Read only') && Boolean($('diffs-container')?.shadowRoot?.textContent.includes('Never stretch the mark.'));
+    }),
+  }),
   'chat-math': sessionPage(SESSIONS.math, { settled: inPage(({ $$ }) => $$('.katex').length >= 5) }),
   'turn-activity': sessionPage(SESSIONS.tools, { settled: exists('[data-turn-activity-summary]') }),
   'turn-activity-open': sessionPage(SESSIONS.tools, {

@@ -6,6 +6,7 @@ import { dropdownMenuPopupClass } from '@/components/ui/dropdown-menu.styles';
 import { nearestDiscreteIndex, thinkingLevelLabel } from '@/lib/pi/thinking';
 import type { PiThinkingLevel } from '@/lib/pi/types';
 import { cn } from '@/lib/utils';
+import { composerLabelButtonClass } from './composer/ui/footerControls';
 
 interface ThinkingLevelProps {
   levels: readonly PiThinkingLevel[];
@@ -114,10 +115,11 @@ export function ThinkingLevelControl({ levels, value, onChange, keepLabel, onOpe
       type="button"
       onClick={onOpenSheet}
       className={cn(
-        'model-controls__variant-trigger flex min-w-0 cursor-pointer items-center gap-1.5 transition-opacity hover:opacity-70',
+        'model-controls__variant-trigger',
+        composerLabelButtonClass(Boolean(onOpenSheet)),
         // On phones the short level label stays whole; the model name beside
         // it truncates (and scrolls) first when the footer is tight.
-        onOpenSheet ? 'h-9 shrink-0 focus:outline-none' : 'h-7',
+        onOpenSheet && 'shrink-0',
         value ? 'text-foreground' : 'text-muted-foreground',
       )}
       aria-label={`Thinking: ${label}`}

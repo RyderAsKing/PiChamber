@@ -15,7 +15,7 @@ export interface PickerOption {
   hint?: string;
   /** What kind of thing it is, at the end of the row. */
   badge?: string;
-  /** A second line, left out on phones. */
+  /** Quiet text after the title, left out on phones. */
   description?: string;
   /** Starts a new group with a line above it. */
   separated?: boolean;
@@ -43,7 +43,6 @@ interface ComposerPickerProps {
   loading?: boolean;
   emptyText: string;
   header?: React.ReactNode;
-  className?: string;
   onClose: () => void;
   onListboxChange?: (listbox: PickerListbox | null) => void;
 }
@@ -77,7 +76,7 @@ const useRoomAbove = (ref: React.RefObject<HTMLElement | null>, enabled: boolean
 };
 
 /** The list above the composer that `/`, `@` and `#` open. The editor keeps the focus and hands it the keys. */
-export function ComposerPicker({ ref, label, options, initialIndex = 0, loading = false, emptyText, header, className, onClose, onListboxChange }: ComposerPickerProps) {
+export function ComposerPicker({ ref, label, options, initialIndex = 0, loading = false, emptyText, header, onClose, onListboxChange }: ComposerPickerProps) {
   const isPhone = useUIStore((state) => state.isMobile);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const selectedRef = React.useRef<HTMLDivElement>(null);
@@ -126,18 +125,14 @@ export function ComposerPicker({ ref, label, options, initialIndex = 0, loading 
   return (
     <div
       ref={containerRef}
-      className={cn(
-        'absolute bottom-full left-0 z-[100] mb-2 flex max-h-80 w-full min-w-0 max-w-[520px] flex-col overflow-hidden rounded-xl border border-border/80 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-lg',
-        className,
-      )}
+      className="absolute bottom-full left-0 z-[100] mb-2 flex max-h-80 w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border/80 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-lg"
       style={{ maxHeight }}
     >
       {header}
       <ScrollableOverlay id={listboxId} role="listbox" aria-label={label} preventOverscroll outerClassName="min-h-0 flex-1" className="p-1">
         {options.map((option, index) => {
           const isSelected = index === selected;
-          const quiet = isSelected ? 'text-interactive-selection-foreground/75' : 'text-muted-foreground';
-          return (
+                    return (
             <React.Fragment key={option.key}>
               {option.separated ? <div className="mx-2 my-1 border-t border-border/60" /> : null}
               <div
@@ -146,24 +141,25 @@ export function ComposerPicker({ ref, label, options, initialIndex = 0, loading 
                 role="option"
                 aria-selected={isSelected}
                 className={cn(
-                  'cursor-pointer rounded-lg px-2.5 py-1.5',
-                  isSelected ? 'bg-interactive-selection text-interactive-selection-foreground' : 'text-foreground',
+                  'flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-foreground',
+                  isPhone ? 'h-9' : 'h-8',
+                  isSelected && 'bg-interactive-active',
                 )}
                 // The editor keeps the focus, and with it a phone its keyboard.
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={option.onPick}
                 onMouseMove={() => { if (!isSelected) select(index); }}
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  {option.icon}
-                  <span className={cn('min-w-0 truncate typography-ui-label', option.mono && 'font-mono font-medium')}>{option.title}</span>
+                {option.icon}
+                <div className="flex min-w-0 flex-1 items-baseline gap-2">
+                  <span className={cn('truncate typography-ui-label', option.description ? 'max-w-[60%] shrink-0' : 'min-w-0', option.mono && 'font-mono font-medium')}>{option.title}</span>
                   {/* rtl drops the start of a long folder, keeping the part nearest the file. */}
                   {option.hint ? (
-                    <span className={cn('min-w-0 flex-1 truncate typography-meta [direction:rtl] [text-align:left]', quiet)}><bdi>{option.hint}</bdi></span>
+                    <span className="min-w-0 flex-1 truncate typography-meta text-muted-foreground [direction:rtl] [text-align:left]"><bdi>{option.hint}</bdi></span>
                   ) : null}
-                  {option.badge ? <span className={cn('ml-auto shrink-0 typography-micro', quiet)}>{option.badge}</span> : null}
+                  {option.description && !isPhone ? <span className="min-w-0 flex-1 truncate typography-meta text-muted-foreground">{option.description}</span> : null}
+                  {option.badge ? <span className="ml-auto shrink-0 typography-micro text-muted-foreground">{option.badge}</span> : null}
                 </div>
-                {option.description && !isPhone ? <div className={cn('truncate typography-micro', quiet)}>{option.description}</div> : null}
               </div>
             </React.Fragment>
           );
@@ -174,7 +170,7 @@ export function ComposerPicker({ ref, label, options, initialIndex = 0, loading 
           </div>
         ) : null}
       </ScrollableOverlay>
-      {isPhone ? null : (
+      {isPhone || options.length === 0 ? null : (
         <div className="border-t border-border/60 px-3 py-1.5 typography-micro text-muted-foreground">↑↓ Navigate · Enter Select · Esc Close</div>
       )}
     </div>

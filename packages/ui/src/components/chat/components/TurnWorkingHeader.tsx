@@ -12,6 +12,7 @@ import { WorkingPlaceholder } from '../message/parts/WorkingPlaceholder';
 import { formatTurnDuration } from '../message/turnDuration';
 import { formatTurnActivityClauses, formatTurnActivityFailures, type TurnActivitySummary } from '../lib/turns/summarizeTurnActivity';
 import type { TurnRecord } from '../lib/turns/types';
+import { activityPanelId } from './turnActivityDisclosure';
 
 interface TurnWorkingHeaderProps {
     turn: TurnRecord;
@@ -89,7 +90,7 @@ const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
             : hasActivity
               ? 'Agent activity'
               : null;
-    const activityId = `turn-${turnId}-activity`;
+    const activityId = activityPanelId(turnId);
     const clauses = !isAwaitingRecovery && activitySummary
         ? formatTurnActivityClauses(activitySummary)
         : [];
@@ -146,7 +147,7 @@ const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
                         type="button"
                         className={cn(
                             'group/turn-activity -mx-1.5 flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5',
-                            'typography-markdown leading-6 text-muted-foreground',
+                            'typography-ui-label leading-6 text-muted-foreground',
                             'hover:bg-interactive-hover hover:text-foreground',
                         )}
                         aria-expanded={isActivityExpanded}
@@ -171,7 +172,7 @@ const TurnWorkingHeader: React.FC<TurnWorkingHeaderProps> = ({
                     </button>
                 ) : statusLabel ? (
                     <span
-                        className="typography-markdown inline-flex min-w-0 items-center leading-5 text-muted-foreground"
+                        className="typography-ui-label inline-flex min-w-0 items-center leading-5 text-muted-foreground"
                         role="status"
                         aria-label={statusLabel}
                         {...labelMarkers}

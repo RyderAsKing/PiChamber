@@ -43,15 +43,15 @@ export const SidebarNav: React.FC<{ onNewSession: () => void }> = ({ onNewSessio
         <button
           type="button"
           onClick={onNewSession}
-          className="group flex min-w-0 flex-1 items-center gap-1.5 text-left text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          className="group flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           // Start the icon on the session rows' content line.
           // Past OS window chrome or the titlebar overlay it only keeps a 3px nudge.
           style={{
             paddingLeft: `max(3px, calc(${sidebarContentInsetX} - max(var(--oc-titlebar-left-inset, ${titlebarLeftInsetFallback}), var(--oc-titlebar-overlay-width, 0px))))`,
           }}
         >
-          <Icon name="chat-new" className={cn(sidebarRowIconClassName, 'text-current')} />
-          <span className={sidebarRowLabelClassName}>{"New session"}</span>
+          <Icon name="chat-new" className={cn(sidebarRowIconClassName, 'text-muted-foreground group-hover:text-foreground')} />
+          <span className={cn(sidebarRowLabelClassName, 'font-medium')}>{"New session"}</span>
         </button>
         <Tooltip>
           <TooltipTrigger asChild>

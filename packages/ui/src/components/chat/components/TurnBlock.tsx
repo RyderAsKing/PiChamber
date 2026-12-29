@@ -44,9 +44,13 @@ export const TurnBlock = React.memo(({ turn: projectedTurn, session }: {
     const hasActivity = activityParts.length > 0;
     const answerMessageId = findAnswerMessageId(turn);
     const { isExpanded, toggle } = useTurnActivityDisclosure({
+        turnId,
         hasActivity,
         isWorking,
-        hasAnswer: answerMessageId !== undefined,
+        mayContinue,
+        // Asked before the reply is settled: a turn that ended on a tool shows
+        // it. One that ended on an error does too, also after a full reply.
+        endsOnMessageId: assistantMessages.at(-1)?.info.finish === 'error' ? undefined : findAnswerMessageId(projectedTurn),
         holdsReply: turn.foldedReplyPartId !== undefined,
     });
 

@@ -300,7 +300,7 @@ export const ProvidersPage: React.FC = () => {
                 onChange={(event) => setProviderQuery(event.target.value)}
                 placeholder="Search providers"
                 aria-label="Search providers"
-                className="h-9 w-[18rem] max-w-full pl-8"
+                className="h-8 w-[18rem] max-w-full pl-8"
               />
               {providerQuery ? (
                 <button

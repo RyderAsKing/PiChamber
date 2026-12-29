@@ -20,6 +20,7 @@ import { usePluginSessionStore } from '@/plugins/sessionStore';
 import { resetCommandCatalogForRuntimeSwitch } from '@/stores/useCommandCatalogStore';
 import { resetFilesystemCaches } from '@/lib/fsApi';
 import { resetSttStatusCache } from '@/lib/dictation/stt-status';
+import { resetSystemInfoCache } from '@/lib/system-info';
 import { resetPiRuntimeHealthCache } from '@/lib/pi/transport';
 import { resetGitHttpCachesForRuntimeSwitch } from '@/lib/gitApiHttp';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -51,12 +52,14 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   resetFilesystemCaches();
   resetPiRuntimeHealthCache();
   resetSttStatusCache();
+  resetSystemInfoCache();
   useSkillsStore.getState().resetForRuntimeSwitch();
   // Plugin state belongs to the previous server.
   usePluginsStore.getState().resetForRuntimeSwitch();
   usePluginSessionStore.getState().resetForRuntimeSwitch();
   useExtensionConfigStore.getState().resetForRuntimeSwitch();
   useMarketplaceStore.getState().resetForRuntimeSwitch();
+  useConfigStore.getState().invalidateModelMetadataCache();
   useConfigStore.setState({
     providers: [],
     isConnected: false,

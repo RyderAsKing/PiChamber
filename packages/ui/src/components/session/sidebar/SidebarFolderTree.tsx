@@ -19,14 +19,15 @@ import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useFolderSorting } from './hooks/useFolderSorting';
 import { formatSessionsNeedingInputLabel, hasPendingInput } from './sessionAttention';
+import { ListMotionContext } from './listMotionContext';
 import { SessionRow } from './SessionRow';
 import { SessionRowVariantContext, treeRowGapClassName } from './sessionRowVariant';
 import type { SessionShelves } from './sessionShelves';
 import { SessionShelfRowContext } from './sessionShelfRowContext';
 import { useSidebar } from './sidebarContext';
-import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
+import { SessionCards, SidebarListLayout } from './SidebarListLayout';
+import { DisclosureChevron, SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
 import { readStoredSet, writeStored } from './sidebarStorage';
-import { BottomShelves, SessionCards } from './SidebarThreadsList';
 import { HOME_PROJECT_ID, type ProjectSection, type SessionListItem, type SessionNode } from './types';
 import { sidebarRowIconClassName, sidebarRowLabelClassName } from './utils';
 
@@ -102,6 +103,7 @@ interface FolderProps {
 
 const Folder: React.FC<FolderProps> = ({ section: { project, sessions }, collapsed, sortable, onToggle, onEdit }) => {
   const { alwaysShowActions, newSession } = useSidebar();
+  const move = React.useContext(ListMotionContext);
   const isHome = project.id === HOME_PROJECT_ID;
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
   const stickyHeaders = useSessionDisplayStore((state) => state.stickyZoneHeaders);
@@ -147,7 +149,7 @@ const Folder: React.FC<FolderProps> = ({ section: { project, sessions }, collaps
               // Dropping the focus lets the hover actions hide when the pointer leaves.
               event.currentTarget.blur();
               // A keyboard press has no click count, and no mouse press before it to reset the ref.
-              if (!pressOpensMenuRef.current || event.detail === 0) onToggle(project.id);
+              if (!pressOpensMenuRef.current || event.detail === 0) move(() => onToggle(project.id));
             }}
             className={cn(
               treeRowGapClassName,
@@ -173,7 +175,7 @@ const Folder: React.FC<FolderProps> = ({ section: { project, sessions }, collaps
                 !alwaysShowActions && 'group-hover/project:pl-14 group-focus-within/project:pl-14',
               )}
             >
-              <Icon name={collapsed ? 'arrow-right-s' : 'arrow-down-s'} className={sidebarRowIconClassName} />
+              <DisclosureChevron open={!collapsed} />
             </span>
           </button>
         </TooltipTrigger>
@@ -219,6 +221,7 @@ const Folder: React.FC<FolderProps> = ({ section: { project, sessions }, collaps
         <ContextMenuTrigger
           render={(
             <div
+              data-motion-key={`folder:${project.id}`}
               className={cn(
                 'group/project select-none text-left',
                 // The ::before covers the scroller's top padding above a stuck header.
@@ -279,24 +282,25 @@ export const SidebarFolderTree: React.FC<{
 
   return (
     <SessionShelfRowContext.Provider value={shelves}>
-      <div className="flex min-h-full flex-1 flex-col gap-1">
-        {!searching && shelves.pinned.length > 0 ? (
-          <section aria-label="Pinned" data-session-shelf="pinned">
-            <SidebarSectionHeading label="Pinned" first />
-            <SessionCards items={shelves.pinned} />
-          </section>
-        ) : null}
-        <SessionRowVariantContext.Provider value="tree">
-          <DndContext {...sorting}>
-            <SortableContext items={folders.map((section) => section.project.id)} strategy={verticalListSortingStrategy}>
-              {folders.map(folder)}
-            </SortableContext>
-          </DndContext>
-          {home ? folder(home) : null}
-          <SidebarSessionLikeButton icon="add" onClick={() => sessionEvents.requestDirectoryDialog()}>Add folder</SidebarSessionLikeButton>
-        </SessionRowVariantContext.Provider>
-        {searching ? null : <BottomShelves snoozed={shelves.snoozed} archived={archived} />}
-      </div>
+      <SidebarListLayout snoozed={searching ? undefined : shelves.snoozed} archived={searching ? undefined : archived}>
+        <div className="flex flex-col gap-1">
+          {!searching && shelves.pinned.length > 0 ? (
+            <section aria-label="Pinned" data-session-shelf="pinned">
+              <SidebarSectionHeading label="Pinned" first />
+              <SessionCards items={shelves.pinned} />
+            </section>
+          ) : null}
+          <SessionRowVariantContext.Provider value="tree">
+            <DndContext {...sorting}>
+              <SortableContext items={folders.map((section) => section.project.id)} strategy={verticalListSortingStrategy}>
+                {folders.map(folder)}
+              </SortableContext>
+            </DndContext>
+            {home ? folder(home) : null}
+            <SidebarSessionLikeButton icon="add" onClick={() => sessionEvents.requestDirectoryDialog()}>Add folder</SidebarSessionLikeButton>
+          </SessionRowVariantContext.Provider>
+        </div>
+      </SidebarListLayout>
     </SessionShelfRowContext.Provider>
   );
 };

@@ -308,6 +308,31 @@ describe('an open file', () => {
 
   const choose = async (item: string) => { await page.click('File actions'); await settle(20); await wholePage.click(item); await settle(60); };
 
+  test('in an extra folder is edited only where the project may write, and never shown as a page', async () => {
+    files.put('/repo/docs/a.txt', 'read me');
+    files.put('/repo/shared/a.txt', 'one');
+    files.put('/repo/shared/page.html', '<p>hi</p>');
+    files.extraFolders = { '/repo/docs': 'read', '/repo/shared': 'readWrite' };
+    await open(['shared/page.html', 'shared/a.txt', 'docs/a.txt']);
+    expect([page.has('Read only'), page.all('Editor').length, page.has('read me')]).toEqual([true, 0, true]);
+    await select('shared/a.txt');
+    await settle(20);
+    expect(page.has('Read only')).toBe(false);
+    await edit('two');
+    await save();
+    expect(onDisk('shared/a.txt')).toBe('two');
+    // The setting can change while the file, which it does not touch, is open.
+    for (const access of ['read', 'readWrite'] as const) {
+      files.extraFolders['/repo/shared'] = access;
+      await pass(2_500);
+      expect([page.has('Read only'), page.all('Editor').length]).toEqual(access === 'read' ? [true, 0] : [false, 1]);
+    }
+    await select('shared/page.html');
+    await settle(20);
+    await choose('Show page preview');
+    expect(page.has('This page is outside the project, so only its source can be shown.')).toBe(true);
+  });
+
   test('a web page, a note, and data can be looked at as such, and stay that way', async () => {
     files.put('/repo/index.html', '<p>');
     files.put('/repo/note.md', '# Hi');
@@ -504,5 +529,44 @@ describe('beside a chat', () => {
     expect(editor().value).toBe('one\ntwo\nthree');
     await page.click('Back');
     expect(page.has('Project files')).toBe(true);
+    // From a tool row in the chat, and again after going back.
+    for (let times = 0; times < 2; times += 1) {
+      await settle(() => useUIStore.getState().openContextFile('/repo', '/repo/b.ts'));
+      await settle(20);
+      expect(editor().value).toBe(onDisk('b.ts')!);
+      await page.click('Back');
+      expect(page.has('Editor')).toBe(false);
+    }
+  });
+
+  test.each<[string, wanted: boolean, ask: () => void]>([
+    ['this project', true, () => useUIStore.getState().openContextFile('/repo', '/repo/b.ts')],
+    ['this project, at a line', true, () => useUIStore.getState().openContextFileAtLine('/repo', '/repo/b.ts', 1, 1)],
+    ['the home folder, by its name', true, () => {
+      useDirectoryStore.setState({ homeDirectory: '/repo', isHomeReady: true });
+      useUIStore.getState().openContextFile('~', '/repo/b.ts');
+    }],
+    ['another project', false, () => useUIStore.getState().openContextFile('/other', '/other/b.ts')],
+    ['another project, at a line', false, () => useUIStore.getState().openContextFileAtLine('/other', '/other/b.ts', 1, 1)],
+    ['another server', false, () => {
+      useUIStore.getState().openContextFile('/repo', '/repo/b.ts');
+      useFilesViewTabsStore.getState().resetForRuntimeSwitch('elsewhere');
+    }],
+    ['another server, before its project is known', false, () => {
+      useUIStore.getState().openContextFile('/repo', '/repo/b.ts');
+      useFilesViewTabsStore.getState().resetForRuntimeSwitch('elsewhere');
+      useDirectoryStore.setState({ currentDirectory: '' });
+    }],
+  ])('on a phone, a file asked for before the view loaded opens only in its place: %s', async (_name, wanted, ask) => {
+    const { activeRuntimeKey } = useFilesViewTabsStore.getState();
+    const { homeDirectory, isHomeReady } = useDirectoryStore.getState();
+    files.put('/other/b.ts', 'other');
+    ask();
+    await open([], { chrome: 'mobile' });
+    expect(useFilesViewTabsStore.getState().byRoot['/repo']?.openPaths ?? []).toEqual(wanted ? ['/repo/b.ts'] : []);
+    expect(page.has('Editor')).toBe(wanted);
+    expect(useUIStore.getState()).toMatchObject({ pendingFileFocusPath: null, pendingFileNavigation: null });
+    useFilesViewTabsStore.setState({ activeRuntimeKey });
+    useDirectoryStore.setState({ homeDirectory, isHomeReady });
   });
 });

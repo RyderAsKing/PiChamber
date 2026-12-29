@@ -260,7 +260,7 @@ export const SidebarFilesTree: React.FC<{
             // The column can be narrow; the label says what is searched.
             placeholder="Search"
             aria-label="Search files"
-            className="h-7 rounded-md bg-transparent pl-7 pr-7 typography-meta ring-0 md:typography-meta placeholder:text-subtle-foreground focus:ring-1"
+            className="h-7 rounded-md bg-transparent pl-7 pr-7 typography-meta ring-0 placeholder:text-subtle-foreground focus:ring-1"
           />
           {isSearch ? (
             <button

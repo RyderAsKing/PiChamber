@@ -69,6 +69,7 @@ export const createMarketplaceService = ({
   registry,
   featuredSource,
   bundledPackageNames = async () => [],
+  offline = false,
   now = () => Date.now(),
 }) => {
   const searchCache = createTtlCache({ ttlMs: SEARCH_TTL_MS, maxEntries: MAX_CACHE_ENTRIES, now });
@@ -92,6 +93,7 @@ export const createMarketplaceService = ({
    * of the next page, or `null` at the end.
    */
   const search = async ({ query, from = 0, pichamberOnly = false } = {}) => {
+    if (offline) throw new MarketplaceError('MARKETPLACE_OFFLINE');
     const text = normalizeQuery(query);
     const offset = Number.isInteger(from) && from >= 0 && from <= MAX_FROM ? from : 0;
     // npm filters on one keyword reliably; with two it loosens. Ask for the
@@ -138,6 +140,17 @@ export const createMarketplaceService = ({
   const featured = async () => {
     const { featured: list, excluded } = await excludedNames();
     const shown = list.featured.filter((entry) => !excluded.has(entry.name));
+    if (offline) {
+      const packages = shown.map((entry) => ({
+        name: entry.name,
+        keywords: [],
+        pichamberKeyword: false,
+        links: { npm: `https://www.npmjs.com/package/${entry.name}` },
+        ...(entry.note ? { note: entry.note } : {}),
+        unavailable: true,
+      }));
+      return { packages, updated: list.updated, source: list.source, offline: true };
+    }
     const packages = await mapLimited(shown, CONCURRENCY, async (entry) => {
       try {
         const [manifest, downloads] = await Promise.all([latest(entry.name), weeklyDownloads(entry.name)]);
@@ -164,6 +177,7 @@ export const createMarketplaceService = ({
 
   /** One package's page. Hidden and bundled names answer not found. */
   const packageDetail = async (name) => {
+    if (offline) throw new MarketplaceError('MARKETPLACE_OFFLINE');
     if (!isValidNpmName(name)) throw new MarketplaceError('INVALID_MARKETPLACE_REQUEST');
     const { excluded } = await excludedNames();
     if (excluded.has(name)) throw new MarketplaceError('MARKETPLACE_PACKAGE_NOT_FOUND');
@@ -178,6 +192,7 @@ export const createMarketplaceService = ({
    * out, which means unknown, not "no update".
    */
   const versions = async (names) => {
+    if (offline) throw new MarketplaceError('MARKETPLACE_OFFLINE');
     if (!Array.isArray(names) || names.length > MAX_VERSION_NAMES || !names.every(isValidNpmName)) {
       throw new MarketplaceError('INVALID_MARKETPLACE_REQUEST');
     }

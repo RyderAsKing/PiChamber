@@ -79,6 +79,28 @@ describe('formatDiagnosticsReport', () => {
     expect(report).toContain('- Sandbox: launcher available (limits not accepted)');
     expect(report).not.toContain('- Sandbox: available\n');
   });
+
+  test('includes Offline mode status when provided by server diagnostics', () => {
+    const offlineReport = formatDiagnosticsReport(
+      baseDiagnostics({
+        server: {
+          ...baseDiagnostics().server,
+          offlineMode: true,
+        },
+      }),
+    );
+    expect(offlineReport).toContain('- Offline mode: enabled');
+
+    const onlineReport = formatDiagnosticsReport(
+      baseDiagnostics({
+        server: {
+          ...baseDiagnostics().server,
+          offlineMode: false,
+        },
+      }),
+    );
+    expect(onlineReport).toContain('- Offline mode: disabled');
+  });
 });
 
 describe('diagnostics tone', () => {

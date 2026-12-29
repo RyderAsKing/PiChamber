@@ -56,13 +56,13 @@ export const createUpdateJobStore = ({
   // The job file outlives the worker (it sits in the data folder, a volume
   // in a container), and a later process can get the worker's pid, so the
   // pid must still belong to the worker that recorded it.
-  const isWorkerRunning = async ({ workerPid, workerStart }) => {
+  const isWorkerRunning = async ({ workerPid, workerStart, updatedAt }) => {
     try {
       processLike.kill(workerPid, 0);
     } catch (error) {
       if (error?.code !== 'EPERM') return false;
     }
-    return isRecordedProcess({ pid: workerPid, startId: workerStart }, { readStart });
+    return isRecordedProcess({ pid: workerPid, startId: workerStart, recordedAt: updatedAt }, { readStart });
   };
 
   /** The job as it stands: failed when nobody works on it any more. */

@@ -87,63 +87,53 @@ export const RevertedMessageDock: React.FC<RevertedMessageDockProps> = React.mem
     if (!sessionId || items.length === 0) return null;
 
     return (
-        <div className="pb-2 w-full px-1">
-            <div className="rounded-xl border border-border/60 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-sm overflow-hidden">
-                <button
-                    type="button"
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-[var(--interactive-hover)] transition-colors"
-                    onClick={() => setCollapsed((value) => !value)}
-                    aria-expanded={!collapsed}
-                >
-                    <span className="typography-ui-label font-medium text-foreground flex-shrink-0">
-                        {"Reverted"} messages {items.length}
-                    </span>
-                    <Icon
-                        name="arrow-down-s"
-                        className={cn("ml-auto h-4 w-4 text-muted-foreground transition-transform", !collapsed && "rotate-180")}
-                        aria-hidden="true"
-                    />
-                </button>
-                {!collapsed && (
-                    <div className="px-3 pb-3 flex flex-col gap-1.5 max-h-[10.5rem] overflow-y-auto">
-                        {items.map((item) => (
-                            <div key={item.id} className="flex min-w-0 items-center gap-2 py-1">
-                                <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground">
-                                    {item.text}
-                                </span>
-                                <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="xs"
-                                    disabled={Boolean(restoringId || forkingId)}
-                                    onClick={() => { void handleFork(item.id); }}
-                                >
-                                    {forkingId === item.id ? (
-                                        <WorkingMark size="sm" className="h-3 w-3" />
-                                    ) : (
-                                        <Icon name="git-branch" className="h-3 w-3" aria-hidden="true" />
-                                    )}
-                                    {"Fork"}
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="xs"
-                                    disabled={Boolean(restoringId || forkingId)}
-                                    onClick={() => { void handleRestore(item.id); }}
-                                >
-                                    {restoringId === item.id ? (
-                                        <WorkingMark size="sm" className="h-3 w-3" />
-                                    ) : (
-                                        <Icon name="arrow-go-forward" className="h-3 w-3" aria-hidden="true" />
-                                    )}
-                                    {"Restore"}
-                                </Button>
-                            </div>
-                        ))}
-                    </div>
-                )}
-            </div>
+        <div className="py-1">
+            <button
+                type="button"
+                className="flex h-7 w-full cursor-pointer items-center gap-2 px-3 text-left typography-micro text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:text-foreground"
+                onClick={() => setCollapsed((value) => !value)}
+                aria-expanded={!collapsed}
+            >
+                <span className="shrink-0">{items.length === 1 ? '1 reverted message' : `${items.length} reverted messages`}</span>
+                <Icon
+                    name="arrow-down-s"
+                    className={cn("ml-auto size-3.5 transition-transform", !collapsed && "rotate-180")}
+                    aria-hidden="true"
+                />
+            </button>
+            {!collapsed && (
+                <div className="flex max-h-[9rem] flex-col overflow-y-auto pb-0.5 pl-3 pr-1.5">
+                    {items.map((item) => (
+                        <div key={item.id} className="flex min-h-7 min-w-0 items-center gap-1">
+                            <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground">
+                                {item.text}
+                            </span>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="shrink-0 text-muted-foreground focus-visible:bg-interactive-active focus-visible:text-foreground"
+                                disabled={Boolean(restoringId || forkingId)}
+                                onClick={() => { void handleFork(item.id); }}
+                            >
+                                {forkingId === item.id ? <WorkingMark size="sm" className="h-3 w-3" /> : null}
+                                {"Fork"}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="shrink-0 text-muted-foreground focus-visible:bg-interactive-active focus-visible:text-foreground"
+                                disabled={Boolean(restoringId || forkingId)}
+                                onClick={() => { void handleRestore(item.id); }}
+                            >
+                                {restoringId === item.id ? <WorkingMark size="sm" className="h-3 w-3" /> : null}
+                                {"Restore"}
+                            </Button>
+                        </div>
+                    ))}
+                </div>
+            )}
         </div>
     );
 });

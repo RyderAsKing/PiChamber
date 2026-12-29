@@ -6,6 +6,7 @@ const STATUS_BY_CODE = {
   INVALID_MARKETPLACE_REQUEST: 400,
   MARKETPLACE_PACKAGE_NOT_FOUND: 404,
   MARKETPLACE_UNAVAILABLE: 502,
+  MARKETPLACE_OFFLINE: 503,
 };
 
 const optionalString = (value, max) => value === undefined || (typeof value === 'string' && value.length <= max);

@@ -163,6 +163,114 @@ describe('a daemon that cannot be reached', () => {
   });
 
   it.each([
+    ['PICHAMBER_OFFLINE=1', { PICHAMBER_OFFLINE: '1' }, undefined, '1'],
+    ['PICHAMBER_OFFLINE=true', { PICHAMBER_OFFLINE: 'true' }, undefined, '1'],
+    ['offline option', {}, true, '1'],
+    ['PICHAMBER_OFFLINE=0', { PICHAMBER_OFFLINE: '0' }, undefined, undefined],
+    ['PICHAMBER_OFFLINE unset', {}, undefined, undefined],
+  ])('propagates PI_OFFLINE=%s only when offline mode is enabled (%s)', async (_label, extraEnv, offline, expected) => {
+    const { cwd, dataDir } = await createMachine();
+    let spawnEnv;
+    const baseEnv = { ...process.env, PICHAMBER_DATA_DIR: dataDir, ...extraEnv };
+    delete baseEnv.PI_OFFLINE;
+    const supervisor = createPiSessionDaemonSupervisor({
+      env: baseEnv,
+      cwd,
+      dataDir,
+      offline,
+      processLike: { ...departedServer, kill() { throw spawnError('ESRCH'); } },
+      spawn: (_command, _args, options) => {
+        spawnEnv = options.env;
+        return { pid: 1, unref() {} };
+      },
+      wait: async () => {},
+      startupTimeoutMs: 50,
+      daemonReadyTimeoutMs: 50,
+      request: refused,
+    });
+    await expect(supervisor.start()).rejects.toMatchObject({ code: 'DAEMON_START_TIMEOUT' });
+    expect(spawnEnv.PI_OFFLINE).toBe(expected);
+  });
+
+  it('replaces a leftover idle daemon when PI_OFFLINE changes, but waits when it is busy', async () => {
+    const { cwd, dataDir } = await createMachine();
+    const baseEnv = { ...process.env, PICHAMBER_DATA_DIR: dataDir };
+    delete baseEnv.PI_OFFLINE;
+    delete baseEnv.PICHAMBER_OFFLINE;
+
+    // Idle case: an offline server taking over an idle leftover online daemon replaces it immediately.
+    const onlineDeparted = createPiSessionDaemonSupervisor({ env: baseEnv, cwd, dataDir, processLike: departedServer, ...PATIENT });
+    cleanups.push(() => onlineDeparted.stop().catch(() => {}));
+    await onlineDeparted.start();
+    const idleOld = await readState(onlineDeparted);
+    expect(idleOld.piOffline).toBe(false);
+
+    const offlineTakeover = createPiSessionDaemonSupervisor({
+      env: { ...baseEnv, PICHAMBER_OFFLINE: '1' },
+      cwd,
+      dataDir,
+      ...PATIENT,
+    });
+    cleanups.push(() => offlineTakeover.stop().catch(() => {}));
+    expect(await offlineTakeover.start()).toMatchObject({ state: 'ready', reused: false });
+    await waitForExit(idleOld.pid);
+    const freshOffline = await readState(offlineTakeover);
+    expect(freshOffline.piOffline).toBe(true);
+    expect(freshOffline.pid).not.toBe(idleOld.pid);
+    await offlineTakeover.stop();
+
+    // Busy case: simulate a working session on the leftover online daemon and verify
+    // the offline server keeps serving it without cutting it off until busySessions drops to 0.
+    const busyOnline = createPiSessionDaemonSupervisor({ env: baseEnv, cwd, dataDir, processLike: departedServer, ...PATIENT });
+    cleanups.push(() => busyOnline.stop().catch(() => {}));
+    await busyOnline.start();
+    const busyOld = await readState(busyOnline);
+    let simulatedBusy = 1;
+    const healthPayloads = [];
+    const offlineDeferred = createPiSessionDaemonSupervisor({
+      env: { ...baseEnv, PICHAMBER_OFFLINE: '1' },
+      cwd,
+      dataDir,
+      idleReplacePollMs: 50,
+      request: async (options) => {
+        const result = await requestSessionDaemon(options);
+        if (options.command === 'runtime.health') {
+          healthPayloads.push({ pid: result.daemonPid, includeBusySessions: Boolean(options.payload?.includeBusySessions) });
+          if (result.daemonPid === busyOld.pid) {
+            return { ...result, busySessions: simulatedBusy };
+          }
+        }
+        return result;
+      },
+      ...PATIENT,
+    });
+    cleanups.push(() => offlineDeferred.stop().catch(() => {}));
+
+    // Must reuse while busy rather than cutting off the working turn, asking the
+    // mismatched daemon for busySessions (including extension background work).
+    expect(await offlineDeferred.start()).toMatchObject({ state: 'ready', reused: true });
+    expect((await readState(offlineDeferred)).pid).toBe(busyOld.pid);
+    expect(healthPayloads.filter((entry) => entry.pid === busyOld.pid).every((entry) => entry.includeBusySessions)).toBe(true);
+
+    // Once the session becomes idle, the background poll replaces it with a PI_OFFLINE=1 daemon.
+    simulatedBusy = 0;
+    await expect.poll(async () => {
+      try {
+        const state = await readState(offlineDeferred);
+        return state.pid !== busyOld.pid && state.piOffline === true;
+      } catch {
+        return false;
+      }
+    }, { timeout: 30_000, interval: 100 }).toBe(true);
+    await waitForExit(busyOld.pid);
+    // Routine probes against the matching offline daemon do not request busySessions.
+    const freshPid = (await readState(offlineDeferred)).pid;
+    expect(await offlineDeferred.health()).toMatchObject({ state: 'ready' });
+    expect(healthPayloads.filter((entry) => entry.pid === freshPid).every((entry) => !entry.includeBusySessions)).toBe(true);
+    await offlineDeferred.stop();
+  });
+
+  it.each([
     ['at once', () => { throw spawnError('ENOENT'); }],
     ['a moment later', () => {
       const child = Object.assign(new EventEmitter(), { pid: undefined, unref() {} });
@@ -221,7 +329,9 @@ describe('what an earlier server left behind', () => {
     await utimes(supervisor.paths[file], past, past);
     expect(await supervisor.start()).toMatchObject({ state: 'ready', reused: false });
     // The new daemon records its own start beside its pid.
-    if (process.platform !== 'win32') expect((await readState(supervisor)).pidStart).toMatch(/^(\d+(@[0-9a-f-]+)?|darwin-\d+)$/);
+    if (process.platform === 'linux' || process.platform === 'darwin' || process.platform === 'win32') {
+      expect((await readState(supervisor)).pidStart).toMatch(/^(\d+(@[0-9a-f-]+)?|darwin-\d+|win32-\d+)$/);
+    }
   });
 
   it('stops a start while the process that wrote the state file runs', async () => {

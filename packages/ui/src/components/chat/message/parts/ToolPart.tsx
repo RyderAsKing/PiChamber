@@ -67,7 +67,7 @@ const ToolCallDetails: React.FC<{ part: ToolPartType; toolName: string; director
 
     return (
         <div className={cn('flex min-w-0 flex-1 items-center text-[var(--tools-description)]', TOOL_ROW_DESCRIPTION_CLASS)}>
-            <span className="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5">
+            <span className="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-md bg-interactive-hover px-1.5 py-0.5">
                 {path ? <ToolPath path={path} animate={animate} /> : null}
                 {text ? <Text variant={animate ? 'generate-effect' : 'static'} className="min-w-0 truncate" title={text}>{text}</Text> : null}
                 {hasLines ? (

@@ -22,7 +22,7 @@ test.each([
     headers: expect.objectContaining({
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Expose-Headers': 'x-pichamber-file-revision,x-pichamber-file-exists',
+      'Access-Control-Expose-Headers': 'x-pichamber-file-revision,x-pichamber-file-exists,x-pichamber-extra-folder',
       Vary: 'Origin',
     }),
   });

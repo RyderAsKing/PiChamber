@@ -11,14 +11,15 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { copyTextToClipboard } from '@/lib/clipboard';
+import { loadTerminalNerdFonts } from '@/lib/fontLoader';
 import { isTerminalCopyKey, readClipboardText } from '@/lib/terminalClipboard';
 import { getXtermTerminalOptions, type TerminalTheme } from '@/lib/terminalTheme';
 import type { TerminalChunk } from '@/stores/useTerminalStore';
 import { attachTouchGestures, setSoftKeyboard } from './touchGestures';
 
-/** The page starts its 2 MB symbol font once a terminal needs it. Waits briefly, so that a cached one is measured. */
+/** The page starts its 2 MB symbol font once a terminal needs it (online only). Waits briefly, so that a cached one is measured. */
 const loadSymbolFont = () => Promise.race([
-  (window as { __pichamberEnsureNerdFonts?: () => Promise<void> }).__pichamberEnsureNerdFonts?.().catch(() => undefined),
+  loadTerminalNerdFonts().catch(() => undefined),
   new Promise((resolve) => setTimeout(resolve, 2000)),
 ]);
 

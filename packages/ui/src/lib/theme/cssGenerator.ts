@@ -1,7 +1,7 @@
 import type { Theme } from '@/types/theme';
 import { SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey } from '@/lib/typography';
 import { deriveSubtle, ensureContrast } from './contrast';
-import { withInkStates } from './inkStates';
+import { raisedSelection, withInkStates } from './inkStates';
 
 type Variables = Record<string, string | undefined>;
 
@@ -90,6 +90,7 @@ const appVariables = (theme: Theme): Variables => {
   const { surface, interactive, primary, status, syntax, pr, markdown, chat, tools, charts } = theme.colors;
   const { fonts, transitions } = theme.config ?? {};
   const primaryHover = primary.hover || darken(primary.base, 10);
+  const raised = raisedSelection(theme);
   const chartSeries = Array.isArray(charts?.series) ? charts.series : [];
 
   return {
@@ -115,6 +116,8 @@ const appVariables = (theme: Theme): Variables => {
     'interactive-focus-ring': interactive.focusRing,
     'interactive-hover': interactive.hover,
     'interactive-active': interactive.active,
+    'interactive-raised': raised?.fill ?? interactive.selection,
+    'interactive-raised-shadow': raised?.shadow ?? 'none',
 
     'status-error': status.error,
     'status-error-background': status.errorBackground,

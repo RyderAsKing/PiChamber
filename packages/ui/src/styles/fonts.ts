@@ -7,4 +7,6 @@
 // KaTeX font files — the built CSS then 404s the fonts at runtime.
 import 'katex/dist/katex.min.css';
 
-// Default fonts use system stacks. Optional user-selected fonts are loaded on demand.
+// The default interface font, a JS import for the same reason. The other fonts
+// in Settings are loaded on demand (lib/fontLoader.ts).
+import './inter.css';

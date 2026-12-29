@@ -5,7 +5,7 @@ import request from 'supertest';
 import { describe, expect, test, vi } from 'vitest';
 
 import { createApiGate } from '../ui-auth/routes.js';
-import { registerSystemRoutes } from './system-routes.js';
+import { registerServerStatusRoutes, registerSystemRoutes } from './system-routes.js';
 
 const createApp = ({ requireAuth = (_req, _res, next) => next(), getDiagnostics } = {}) => {
   const app = express();
@@ -106,5 +106,40 @@ describe('POST /api/system/probe-url', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+describe('GET /api/system/info offlineMode', () => {
+  const createStatusApp = (overrides = {}) => {
+    const app = express();
+    registerServerStatusRoutes(app, {
+      origin: {
+        pichamberVersion: '1.1.4',
+        runtime: 'web',
+        deploymentKind: 'host',
+        serverPlatform: 'linux',
+      },
+      apiOnly: false,
+      serverStartedAt: '2026-01-01T00:00:00.000Z',
+      getServerPort: () => 3000,
+      getServerId: async () => 'srv-1',
+      gracefulShutdown: async () => {},
+      requireApiAuth: (_req, _res, next) => next(),
+      ...overrides,
+    });
+    return app;
+  };
+
+  test('reports offlineMode false by default', async () => {
+    const response = await request(createStatusApp()).get('/api/system/info');
+    expect(response.status).toBe(200);
+    expect(response.body.offlineMode).toBe(false);
+    expect(response.body.pichamberVersion).toBe('1.1.4');
+  });
+
+  test('reports offlineMode true when enabled', async () => {
+    const response = await request(createStatusApp({ offlineMode: true })).get('/api/system/info');
+    expect(response.status).toBe(200);
+    expect(response.body.offlineMode).toBe(true);
   });
 });

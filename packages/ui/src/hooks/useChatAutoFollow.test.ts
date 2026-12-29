@@ -1,4 +1,4 @@
-import { act, mountHook, setGlobal } from '@/test-kit/page';
+import { act, mountHook, setGlobal, settle } from '@/test-kit/page';
 import { pass } from '@/test-kit/clock';
 import { describe, expect, test } from 'bun:test';
 
@@ -31,10 +31,18 @@ const openSession = async (options: Partial<Props> = {}) => {
   }, { messageCount: 2, isWorking: false, isMobile: false, ...options } as Props);
   const chat = {
     hook,
+    scroller,
+    top: () => box.top,
     fromEnd: () => end() - box.top,
     scrollTo: (top: number) => act(async () => { scroller.scrollTop = top; scroller.dispatchEvent(new Event('scroll')); }),
-    /** The rows or the view change size and the browser says so; the position stays. */
-    resize: (change: Partial<typeof box>) => act(async () => { Object.assign(box, change); box.top = Math.min(box.top, end()); resized(); }),
+    /** The rows or the view change size and the browser says so; the position stays, unless the chat got too short for it. */
+    resize: (change: Partial<typeof box>) => act(async () => {
+      const from = box.top;
+      Object.assign(box, change);
+      box.top = Math.min(from, end());
+      if (box.top !== from) scroller.dispatchEvent(new Event('scroll'));
+      resized();
+    }),
     gesture: (type: string, detail: object) => act(async () => { scroller.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), detail)); }),
   };
   await chat.resize({});
@@ -105,6 +113,68 @@ describe('a reader who scrolled up stays there', () => {
     await chat.scrollTo(1700);
     expect(chat.fromEnd()).toBe(0);
     expect(chat.hook.current).toMatchObject({ isPinned: true });
+  });
+});
+
+describe('when a turn ends and its activity closes above the answer', () => {
+  /** An answer 700 px into the chat, under 300 px of activity. */
+  const withAnswer = async (scrolledTo?: number) => {
+    const chat = await openSession({ isWorking: true });
+    await settled();
+    let place = 700;
+    const box = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
+    const answer = document.createElement('div');
+    answer.dataset.messageId = 'a1';
+    answer.getBoundingClientRect = () => box(place - chat.top(), 1200);
+    const activity = document.createElement('div');
+    activity.id = 'activity';
+    activity.getBoundingClientRect = () => box(place - 300 - chat.top(), 300);
+    chat.scroller.append(activity, answer);
+    chat.scroller.getBoundingClientRect = () => box(0, 600);
+    if (scrolledTo !== undefined) await chat.scrollTo(scrolledTo);
+    const close = async (steps = [120.4, 119.8, 59.8]) => {
+      const mayClose = chat.hook.current.closeAbove('activity', 'a1');
+      if (!mayClose) return false;
+      for (const step of steps) {
+        place -= step;
+        await chat.resize({ height: 2000 - (700 - place) });
+        // Real time: the place is kept on every frame.
+        await settle(20);
+      }
+      return true;
+    };
+    return { chat, close, seenAt: () => answer.getBoundingClientRect().top };
+  };
+
+  test('a reader at the end stays there', async () => {
+    const { chat, close } = await withAnswer();
+    expect(await close()).toBe(true);
+    expect(chat.fromEnd()).toBe(0);
+  });
+
+  test.each([
+    ['in the middle', 900, undefined],
+    ['in the middle, with reduced motion', 900, [300]],
+    ['just above the end', 1330, undefined],
+    ['just above the end, with reduced motion', 1330, [300]],
+  ])('a reader in the answer, %s, keeps seeing it at the same place', async (_where, scrolledTo, steps) => {
+    const { chat, close, seenAt } = await withAnswer(scrolledTo);
+    const before = seenAt();
+    expect(await close(steps)).toBe(true);
+    expect(Math.abs(seenAt() - before)).toBeLessThan(1);
+    expect(chat.hook.current.isPinned).toBe(false);
+    // Scrolling on is still theirs.
+    await chat.scrollTo(700);
+    await settled();
+    expect(chat.top()).toBe(700);
+  });
+
+  test.each([
+    ['still in the activity', 50],
+    ['who sees the answer, but too near the top of the chat to keep it in place', 200],
+  ])('a reader %s keeps the activity', async (_who, scrolledTo) => {
+    const { close } = await withAnswer(scrolledTo);
+    expect(await close()).toBe(false);
   });
 });
 

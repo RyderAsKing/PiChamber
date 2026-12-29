@@ -7,6 +7,7 @@ import { getContextFileOpenFailureMessage, validateContextFileOpen } from '@/lib
 import { getFirstChangedModifiedLineFromPatch } from '../diffPatchUtils';
 import type { DiffData } from './diffTypes';
 import { toAbsoluteFilePath } from '@/lib/path-utils';
+import { useUIStore } from '@/stores/useUIStore';
 import { getFirstChangedModifiedLine } from './diffTurnUtils';
 
 export function useDiffEditorOpener({
@@ -34,6 +35,7 @@ export function useDiffEditorOpener({
 
       setOpeningEditorFilePath(filePath);
       const runtimeKey = getRuntimeKey();
+      const isLatest = useUIStore.getState().beginFileOpen();
       try {
         let targetLine: number | null = null;
 
@@ -87,6 +89,7 @@ export function useDiffEditorOpener({
         const openValidation = await validateContextFileOpen(files, absolutePath, {
           directory: effectiveDirectory,
         });
+        if (!isLatest()) return;
         if (!openValidation.ok) {
           toast.error(getContextFileOpenFailureMessage(openValidation.reason));
           return;

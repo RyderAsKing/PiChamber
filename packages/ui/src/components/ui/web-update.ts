@@ -84,6 +84,7 @@ export const waitForUpdateApplied = (
   intervalMs = POLL_INTERVAL_MS,
 ): Promise<UpdateOutcome> => poll('/api/pi/update-check', attempts, intervalMs, (response, data) => {
   if (!response.ok || !data) return null;
+  if (data.offline === true) return { applied: false, error: 'Offline mode is enabled.' };
   if (text(data.error)) return { applied: false, error: text(data.error) };
   const version = text(data.currentVersion);
   const changed = Boolean(version && previousVersion && version !== previousVersion);

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { BOARD, CHOICES, CREW_RUNS, RELEASE_CHECKS, SHELF, readFixture } from './demo-data.mjs';
+import { BOARD, CHOICES, CREW_RUNS, EXTRA_FOLDER_FILE, RELEASE_CHECKS, SHELF, readFixture } from './demo-data.mjs';
 import { DEMO_NPM_PORT, FEATURED } from './demo-servers.mjs';
 import { writeSessions } from './sessions.mjs';
 
@@ -134,6 +134,7 @@ const writeHome = async (home) => {
     },
     // The file outside every project that the chat-file-link pages open.
     'renders/bake.glb': 'glTF',
+    [EXTRA_FOLDER_FILE.path]: EXTRA_FOLDER_FILE.content,
   });
   // Folders for the Add folder dialog to list; home holds nothing else visible but renders.
   for (const name of ['api-gateway', 'design-notes', 'sandbox']) await mkdir(join(home, 'code', name), { recursive: true });

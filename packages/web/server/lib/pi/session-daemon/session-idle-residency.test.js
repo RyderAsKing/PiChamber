@@ -276,4 +276,27 @@ describe('a session liveness provider', () => {
     await vi.waitFor(() => expect(busyRuntime.disposed).toBe(1), { interval: 1 });
     expect(busy.asked).not.toHaveBeenCalled();
   });
+
+  it('counts sessions held by background work in busySessions only when requested', async () => {
+    let working = true;
+    const { asked } = provide('background', () => working);
+    const { daemon, release } = await openSessions(['background']);
+
+    // Routine health probes do not poll liveness providers.
+    expect(await daemon.request('runtime.health')).not.toHaveProperty('busySessions');
+    expect(asked).not.toHaveBeenCalled();
+
+    // Swap-safety probes count idle sessions held alive by extension background work.
+    expect(await daemon.request('runtime.health', { includeBusySessions: true })).toMatchObject({ busySessions: 1 });
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    working = false;
+    expect(await daemon.request('runtime.health', { includeBusySessions: true })).toMatchObject({ busySessions: 0 });
+    expect(asked).toHaveBeenCalledTimes(2);
+
+    // Released sessions are urgent and no longer held.
+    working = true;
+    await release();
+    expect(await daemon.request('runtime.health', { includeBusySessions: true })).toMatchObject({ busySessions: 0 });
+  });
 });

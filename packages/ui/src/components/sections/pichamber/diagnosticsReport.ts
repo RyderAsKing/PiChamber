@@ -15,6 +15,7 @@ export interface ServerDiagnostics {
     pichamberVersion: string;
     piVersion: string | null;
     deploymentKind: 'host' | 'docker';
+    offlineMode?: boolean;
     platform: string;
     arch: string;
     distribution?: string;
@@ -142,6 +143,7 @@ export function formatDiagnosticsReport(
     `- Pi SDK: ${server.piVersion ?? 'unknown'}`,
     `- Runtime: ${server.runtime.kind} ${server.runtime.version} (${server.runtime.supported ? 'supported' : `below ${server.runtime.minimum}`})`,
     `- Platform: ${server.platform} (${server.arch})${server.distribution ? `, ${server.distribution}` : ''}, ${server.deploymentKind}`,
+    ...(typeof server.offlineMode === 'boolean' ? [`- Offline mode: ${server.offlineMode ? 'enabled' : 'disabled'}`] : []),
     `- Live daemons: ${daemons.liveCount ?? 'unknown'}`,
     `- Sandbox: ${formatSandboxStatus(daemons.sandbox)}`,
     '',

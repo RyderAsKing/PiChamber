@@ -5,7 +5,7 @@ import { OverlayScrollbar } from '@/components/ui/OverlayScrollbar';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { isInteractiveTarget } from './chatContainerNavigation';
 import { PromptNavigatorRail } from './components/PromptNavigatorRail';
-import { ContentChangeContext } from './contentChangeContext';
+import { CloseAboveContext, ContentChangeContext } from './contentChangeContext';
 import type { ChatMessageEntry, SessionActivity } from './lib/turns/types';
 import { StatusRowContainer } from './StatusRowContainer';
 
@@ -43,11 +43,12 @@ export const ChatViewport: React.FC<{
   isMobile: boolean;
   isFollowingWork: boolean;
   onContentChange: (reason?: ContentChangeReason) => void;
+  onCloseAbove: (panelId: string, messageId: string) => boolean;
   turnIds: string[];
   activeTurnId: string | null;
   onSelectTurn: (turnId: string) => void;
   olderHistory: { available: boolean; loading: boolean; load: () => void };
-}> = ({ children, scrollRef, messages, activity, isMobile, isFollowingWork, onContentChange, turnIds, activeTurnId, onSelectTurn, olderHistory }) => {
+}> = ({ children, scrollRef, messages, activity, isMobile, isFollowingWork, onContentChange, onCloseAbove, turnIds, activeTurnId, onSelectTurn, olderHistory }) => {
   const revealed = useRevealAfterPaint();
   // Only prompts with something to show get a mark on the rail.
   const prompts = React.useMemo(
@@ -84,13 +85,15 @@ export const ChatViewport: React.FC<{
           data-scrollbar="chat"
         >
           <div className="relative z-0 min-h-full">
-            <ContentChangeContext.Provider value={onContentChange}>{children}</ContentChangeContext.Provider>
+            <ContentChangeContext.Provider value={onContentChange}>
+              <CloseAboveContext.Provider value={onCloseAbove}>{children}</CloseAboveContext.Provider>
+            </ContentChangeContext.Provider>
             {/* A session can be busy before its first message is there. Later the turn shows this itself. */}
             {turnIds.length === 0 && activity.isWorking ? (
               <div className="mb-3"><StatusRowContainer /></div>
             ) : turnIds.length === 0 && activity.isAwaitingRecovery ? (
               <div className="chat-message-column mb-3">
-                <span className="typography-markdown leading-5 text-muted-foreground" role="status" data-turn-reconnecting="true">
+                <span className="typography-ui-label leading-5 text-muted-foreground" role="status" data-turn-reconnecting="true">
                   Reconnecting · last seen working
                 </span>
               </div>

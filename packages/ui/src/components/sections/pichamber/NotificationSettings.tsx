@@ -9,6 +9,7 @@ import {
   SettingsCheckboxRow,
   SETTINGS_OPTION_STACK_CLASS,
 } from '@/components/sections/shared/SettingsSection';
+import { WebhookNotificationSection } from './WebhookNotificationSection';
 
 export const NotificationSettings: React.FC = () => {
   const isDesktop = React.useMemo(() => isDesktopShell(), []);
@@ -198,6 +199,8 @@ export const NotificationSettings: React.FC = () => {
 
           </>
         )}
+
+        <WebhookNotificationSection />
 
     </>
   );

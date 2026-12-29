@@ -111,6 +111,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
       }}
       style={
         {
+          // Sonner sets its own font stack on the list.
+          fontFamily: "var(--font-sans)",
           "--normal-bg": "var(--surface-elevated)",
           "--normal-text": "var(--foreground)",
           "--normal-border": "transparent",

@@ -229,12 +229,10 @@ export const AuthLockCard: React.FC<AuthLockCardProps> = ({
       <form onSubmit={onSubmit} className={cn('flex flex-col', canUsePasskey ? 'mt-4' : 'mt-6')}>
         <div
           className={cn(
-            'flex items-center gap-1 rounded-xl py-1 pl-3.5 pr-1 transition-shadow',
-            'shadow-[0_0_0_1px_rgb(0_0_0_/_0.03),0_6px_20px_-6px_rgb(0_0_0_/_0.16)]',
+            'input-card flex items-center gap-1 rounded-xl py-1 pl-3.5 pr-1 transition-shadow',
             'focus-within:ring-1 focus-within:ring-primary/30',
             errorMessage && 'ring-1 ring-[var(--status-error)] focus-within:ring-[var(--status-error)]',
           )}
-          style={{ backgroundColor: 'var(--surface-elevated)' }}
         >
           <input
             id="pichamber-ui-password"
@@ -253,7 +251,7 @@ export const AuthLockCard: React.FC<AuthLockCardProps> = ({
                 setErrorMessage('');
               }
             }}
-            className="h-9 min-w-0 flex-1 bg-transparent typography-markdown text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50 md:typography-ui-label"
+            className="h-9 min-w-0 flex-1 bg-transparent typography-ui-label text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50"
             aria-invalid={Boolean(errorMessage) || undefined}
             aria-describedby={errorMessage ? 'oc-ui-auth-error' : undefined}
             disabled={isSubmitting}

@@ -103,3 +103,24 @@ test('waits on a lock still being written, and takes a broken one or a link once
   await expect(attempt(500)).resolves.toBe('taken');
   await expect(readFile(target, 'utf8')).resolves.toContain('"nonce":"x"');
 });
+
+test('leaves a lock another process took over while the stale owner was being checked', async () => {
+  lockFile = join(folder, 'taken-over.lock');
+  const successor = JSON.stringify({ pid: 37, startTime: '300@boot-b', nonce: 'successor', claimedAt: CLAIMED_AT });
+  await writeFile(lockFile, JSON.stringify({ pid: 36, startTime: '100@boot-a', nonce: 'stale-owner', claimedAt: CLAIMED_AT }));
+
+  let ran = false;
+  await expect(withCrossProcessLock(lockFile, async () => { ran = true; }, {
+    processLike: { pid: OWN_PID, kill: () => true },
+    readStart: async (pid) => {
+      if (pid === 37) return { id: '300@boot-b', startedAtMs: null };
+      if (pid === 36) await writeFile(lockFile, successor);
+      return { id: '200@boot-b', startedAtMs: null };
+    },
+    timeoutMs: 100,
+    retryDelayMs: 5,
+  })).rejects.toMatchObject({ code: 'LOCK_TIMEOUT' });
+
+  expect(ran).toBe(false);
+  await expect(readFile(lockFile, 'utf8')).resolves.toBe(successor);
+});

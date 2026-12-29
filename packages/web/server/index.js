@@ -34,6 +34,8 @@ import { createMarketplaceService } from './lib/marketplace/service.js';
 import { createDockerInitialLocalSettings, createPiUiSettingsStore } from './lib/pi/ui-settings-store.js';
 import { detectLinuxDistribution } from './lib/server/linux-distribution.js';
 import { createPiNotificationWatcher } from './lib/notifications/pi-notification-watcher.js';
+import { createWebhookConfigStore, createWebhookStateStore } from './lib/notifications/webhook-config-store.js';
+import { registerNotificationWebhookRoutes } from './lib/notifications/webhook-routes.js';
 import { registerWorkspaceIntegrations } from './lib/workspace/host.js';
 import { createPiSessionDaemonSupervisor } from './lib/pi/session-daemon/supervisor.js';
 import { createOpenUrlIntake } from './lib/open-url/intake.js';
@@ -271,6 +273,7 @@ export async function startWebUiServer(options = {}) {
   let piSandboxManager = null;
   const serverDistribution = detectLinuxDistribution();
   const deploymentKind = process.env.PICHAMBER_DEPLOYMENT_KIND === 'docker' ? 'docker' : 'host';
+  const offlineMode = options.offline === true || isEnvFlagEnabled(process.env.PICHAMBER_OFFLINE);
 
   const requireApiAuth = createApiGate({ tunnelAuthController, uiAuthController });
   registerServerStatusRoutes(app, {
@@ -282,6 +285,7 @@ export async function startWebUiServer(options = {}) {
       serverDistribution: serverDistribution ?? undefined,
     },
     apiOnly,
+    offlineMode,
     serverStartedAt,
     getServerPort: boundPort,
     getServerId: serverIdResolver.getServerId,
@@ -313,6 +317,7 @@ export async function startWebUiServer(options = {}) {
       pichamberVersion: PICHAMBER_VERSION,
       piVersion: PI_SDK_VERSION,
       deploymentKind,
+      offlineMode,
       platform: process.platform,
       arch: process.arch,
       distribution: serverDistribution,
@@ -371,12 +376,15 @@ export async function startWebUiServer(options = {}) {
     supervisorOptions: ({ roots } = {}) => ({
       port: boundPort() ?? port,
       version: PICHAMBER_VERSION,
+      offline: offlineMode,
       onDaemonReady: combineDaemonReadyHooks(
         pluginDaemonSync.onDaemonReadyFor({ roots }),
         titleDaemonSync.onDaemonReady,
       ),
     }),
   });
+  const webhookConfigStore = createWebhookConfigStore({ file: dataPath(path.join('notifications', 'webhook.json')) });
+  const webhookStateStore = createWebhookStateStore({ file: dataPath(path.join('notifications', 'webhook-state.json')) });
   piRuntimeRoutes = registerPiRuntimeRoutes(app, {
     daemonPool: piDaemonPool,
     sandboxManager: piSandboxManager,
@@ -384,17 +392,27 @@ export async function startWebUiServer(options = {}) {
     uiSettingsStore,
     settingsStore: piSettingsStore,
     onPiChamberSettingsChanged: titleDaemonSync.changed,
+    offlineMode,
     onSessionDeleted: async (sessionId) => {
       if (await pluginService.forgetSession(sessionId)) pluginDaemonSync.changed();
+      await webhookStateStore.forgetSession(sessionId).catch(() => {});
     },
   });
   registerPluginRoutes(app, { service: pluginService, onChange: pluginDaemonSync.changed });
+  registerNotificationWebhookRoutes(app, {
+    express,
+    configStore: webhookConfigStore,
+    getPublicUrl: () => publicUrl,
+    onConfigChanged: () => notificationWatcher?.reconcile(),
+  });
   // The new-session wallpaper picture (lib/wallpaper/DOCUMENTATION.md).
   registerWallpaperRoutes(app, { express, store: createWallpaperImageStore({ dataDir: PICHAMBER_DATA_DIR }) });
   // Marketplace: npm search and the featured list (lib/marketplace/DOCUMENTATION.md).
   // PICHAMBER_NPM_REGISTRY_URL / PICHAMBER_NPM_DOWNLOADS_URL point it at a
   // mirror or a test fixture; PICHAMBER_FEATURED_URL=off stops refreshing the
-  // featured list from the repository.
+  // featured list from the repository; PICHAMBER_OFFLINE=1 disables server
+  // remote featured refreshes, npm marketplace lookups, and update endpoints
+  // (the standalone `pichamber update` CLI command runs outside the server).
   const featuredUrlSetting = process.env.PICHAMBER_FEATURED_URL;
   registerMarketplaceRoutes(app, {
     service: createMarketplaceService({
@@ -404,9 +422,10 @@ export async function startWebUiServer(options = {}) {
       }),
       featuredSource: createFeaturedSource({
         cachePath: dataPath(path.join('pi', 'featured.json')),
-        remoteUrl: featuredUrlSetting === 'off' ? null : featuredUrlSetting || DEFAULT_FEATURED_URL,
+        remoteUrl: offlineMode || featuredUrlSetting === 'off' ? null : featuredUrlSetting || DEFAULT_FEATURED_URL,
       }),
       bundledPackageNames: () => pluginService.bundledPackageNames(),
+      offline: offlineMode,
     }),
   });
   // Cloudflare Tunnel external access (managed-remote and managed-local modes).
@@ -424,7 +443,7 @@ export async function startWebUiServer(options = {}) {
   app.post('/api/pichamber/tunnel/start', express.json({ limit: '64kb' }), requireTunnelAuth, tunnelRoute((req) => tunnelService.start(req.body ?? {})));
   app.post('/api/pichamber/tunnel/stop', requireTunnelAuth, tunnelRoute(() => tunnelService.stop()));
   registerTailscaleRoutes(app, { express, tailscaleService, uiAuthController });
-  const workspaceRuntime = registerWorkspaceIntegrations({ app, server, express, uiAuthController, dataDir: PICHAMBER_DATA_DIR, liveRevocation, security: requestSecurity });
+  const workspaceRuntime = registerWorkspaceIntegrations({ app, server, express, uiAuthController, dataDir: PICHAMBER_DATA_DIR, liveRevocation, security: requestSecurity, extraFoldersFor: piSandboxManager.extraFoldersFor });
   registerStaticRoutes(app, { apiOnly });
 
   await listen(server, port, host);
@@ -436,6 +455,7 @@ export async function startWebUiServer(options = {}) {
     dataDir: PICHAMBER_DATA_DIR,
     port: typeof resolvedPort === 'number' ? resolvedPort : port,
     version: PICHAMBER_VERSION,
+    offline: offlineMode,
     onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
   });
   if (typeof resolvedPort === 'number') {
@@ -446,17 +466,17 @@ export async function startWebUiServer(options = {}) {
     });
   }
   // Warm startup creates the daemon credential before subscriptions can read
-  // it. The watcher then owns transport retries independently of browsers so
-  // the local desktop notification still fires after reconnects. Web/CLI
-  // servers have no local delivery, so the watcher only runs when Electron
-  // supplies its native notification callback.
-  if (typeof options.onDesktopNotification === 'function') {
-    notificationWatcher = createPiNotificationWatcher({
-      daemonPool: piDaemonPool,
-      uiSettingsStore,
-      notify: options.onDesktopNotification,
-    });
-  }
+  // it. The watcher owns transport retries independently of browsers, and only
+  // subscribes to daemons when desktop notifications or server webhooks are
+  // active (toggled dynamically via `reconcile()`).
+  notificationWatcher = createPiNotificationWatcher({
+    daemonPool: piDaemonPool,
+    uiSettingsStore,
+    webhookConfigStore,
+    webhookStateStore,
+    publicUrl,
+    notify: typeof options.onDesktopNotification === 'function' ? options.onDesktopNotification : undefined,
+  });
   // Open requests from `$BROWSER` children of the daemon (lib/open-url).
   // Bound before the daemon starts so its first commands can reach it.
   const openUrlIntake = createOpenUrlIntake({

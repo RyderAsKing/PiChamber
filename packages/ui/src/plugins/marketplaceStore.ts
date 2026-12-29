@@ -15,14 +15,20 @@ import { createServerCache, EMPTY_ENTRY, type CacheEntry } from './serverCache';
  * is open. A runtime switch clears it (`apps/runtimeEndpointReset.ts`).
  */
 
+const isMarketplaceOfflineError = (error: unknown): boolean => (
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'MARKETPLACE_OFFLINE'
+);
+
 interface MarketplaceLoad<T> extends CacheEntry {
   data: T | null;
+  offline?: boolean;
 }
 
 interface MarketplaceSearchEntry extends CacheEntry {
   packages: PiMarketplacePackage[];
   total?: number;
   nextFrom: number | null;
+  offline?: boolean;
   /** A further page is loading; `status` stays `ready`. */
   loadingMore: boolean;
   /** The last page failed to load; the pages before it stay. */
@@ -82,11 +88,14 @@ export const useMarketplaceStore = create<MarketplaceStore>()((set, get) => {
           packages: [...now().packages, ...page.packages.filter((pkg) => !seen.has(pkg.name))],
           total: page.total,
           nextFrom: page.nextFrom,
+          offline: false,
           loadingMore: false,
         });
         noteVersions(page.packages);
-      } catch {
-        if (isCurrent()) putSearch(key, { ...now(), loadingMore: false, moreFailed: true });
+      } catch (error) {
+        if (isCurrent()) {
+          putSearch(key, { ...now(), loadingMore: false, moreFailed: true, offline: isMarketplaceOfflineError(error) });
+        }
       }
     });
   };
@@ -107,8 +116,9 @@ export const useMarketplaceStore = create<MarketplaceStore>()((set, get) => {
       read: (runtimeKey) => piClient.getMarketplaceFeatured({ runtimeKey }),
       merge: (data) => {
         noteVersions(data.packages);
-        return { data };
+        return { data, offline: data.offline === true };
       },
+      onError: (error) => ({ offline: isMarketplaceOfflineError(error) }),
     }),
 
     search: (query, pichamberOnly, options) => {
@@ -124,8 +134,9 @@ export const useMarketplaceStore = create<MarketplaceStore>()((set, get) => {
         read: (runtimeKey) => piClient.searchMarketplace({ query: query.trim(), from: 0, pichamberOnly }, { runtimeKey }),
         merge: (page) => {
           noteVersions(page.packages);
-          return { packages: page.packages, total: page.total, nextFrom: page.nextFrom, moreFailed: false };
+          return { packages: page.packages, total: page.total, nextFrom: page.nextFrom, offline: false, moreFailed: false };
         },
+        onError: (error) => ({ offline: isMarketplaceOfflineError(error) }),
       });
     },
 
@@ -139,8 +150,9 @@ export const useMarketplaceStore = create<MarketplaceStore>()((set, get) => {
       read: (runtimeKey) => piClient.getMarketplacePackage(name, { runtimeKey }),
       merge: (data) => {
         noteVersions([data]);
-        return { data };
+        return { data, offline: false };
       },
+      onError: (error) => ({ offline: isMarketplaceOfflineError(error) }),
     }),
 
     loadVersions: async (names) => {
@@ -153,9 +165,11 @@ export const useMarketplaceStore = create<MarketplaceStore>()((set, get) => {
           if (!isCurrent()) return;
           set((state) => ({ latest: { ...state.latest, ...versions } }));
         }
-      } catch {
-        // Unknown stays unknown: no update is offered. Ask again next time.
-        if (isCurrent()) for (const name of wanted) versionsAsked.delete(name);
+      } catch (error) {
+        // Offline stays cached until runtime switch; transient failures retry next time.
+        if (isCurrent() && !isMarketplaceOfflineError(error)) {
+          for (const name of wanted) versionsAsked.delete(name);
+        }
       }
     },
 

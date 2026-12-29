@@ -28,6 +28,17 @@ export const DesktopServicesMenu: React.FC<DesktopServicesMenuProps> = ({ open, 
   const { label, isLocal, platform } = instance;
   const { info, checking, error } = update;
 
+  let remoteUpdateStatus = error || 'This instance is up to date.';
+  if (info?.available) {
+    remoteUpdateStatus = info.version
+      ? `Version ${info.version} is available for this instance.`
+      : 'An update is available for this instance.';
+  } else if (checking) {
+    remoteUpdateStatus = 'Looking for updates...';
+  } else if (info?.offline) {
+    remoteUpdateStatus = 'Offline mode — update checks are unavailable.';
+  }
+
   return (
     <>
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
@@ -52,9 +63,7 @@ export const DesktopServicesMenu: React.FC<DesktopServicesMenuProps> = ({ open, 
               <div className="min-w-0">
                 <div className="typography-ui-label font-medium text-foreground">Remote instance update</div>
                 <div className="typography-micro text-muted-foreground">
-                  {info?.available
-                    ? `Version ${info.version || ''} is available for this instance.`
-                    : checking ? 'Looking for updates...' : error || 'This instance is up to date.'}
+                  {remoteUpdateStatus}
                 </div>
               </div>
               {info?.available ? <Button size="sm" className="shrink-0" onClick={() => setUpdateDialogOpen(true)}>Update</Button> : null}

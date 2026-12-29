@@ -116,6 +116,43 @@ describe('update job store', () => {
     await expect(store.read(id)).resolves.toMatchObject({ state: 'failed', error: expect.stringContaining('worker exited') });
   });
 
+  it('fails a legacy job without workerStart when its pid belongs to a process started after updatedAt', async () => {
+    const id = '10000000-0000-4000-8000-000000000001';
+    const recordedAt = Date.UTC(2026, 11, 22, 12, 0, 0);
+    let startedAtMs = recordedAt - 1_000;
+    const { file, store } = await createStore({
+      createId: () => '10000000-0000-4000-8000-000000000002',
+      now: () => recordedAt + 120_000,
+      processLike: { kill: () => true },
+      readStart: async () => ({ id: `win32-${startedAtMs}`, startedAtMs }),
+    });
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({
+      id,
+      state: 'installing',
+      workerPid: 36,
+      startedAt: recordedAt - 5_000,
+      updatedAt: recordedAt,
+    }));
+
+    // Same worker (started before updatedAt) and within wall-clock slack stay active.
+    await expect(store.read(id)).resolves.toMatchObject({ id, state: 'installing' });
+    startedAtMs = recordedAt + 2_000;
+    await expect(store.read(id)).resolves.toMatchObject({ id, state: 'installing' });
+
+    // A later process reusing pid 36 after updatedAt + tolerance fails the legacy job.
+    startedAtMs = recordedAt + 60_000;
+    await expect(store.read(id)).resolves.toMatchObject({
+      id,
+      state: 'failed',
+      error: expect.stringContaining('worker exited'),
+    });
+
+    const retried = await store.claim();
+    expect(retried.created).toBe(true);
+    expect(retried.job.id).toBe('10000000-0000-4000-8000-000000000002');
+  });
+
   it('fails a queued job when its worker does not start within the grace period', async () => {
     let timestamp = 100;
     const id = '10000000-0000-4000-8000-000000000001';

@@ -49,17 +49,21 @@ hours; a release carries the file as the fallback.
 - `GET /api/pi/marketplace/search?q=&from=&pichamber=1` →
   `{ packages, total?, nextFrom }`. Pages of 20. `total` only without a
   query (npm's count for the keyword).
-- `GET /api/pi/marketplace/featured` → `{ packages, updated, source }`, in
+- `GET /api/pi/marketplace/featured` → `{ packages, updated, source, offline? }`, in
   the list's order. An entry npm cannot answer for comes back as
-  `{ name, note, unavailable: true }` rather than failing the list.
+  `{ name, note, unavailable: true }` rather than failing the list. In offline
+  mode (`PICHAMBER_OFFLINE=1`), npm is never contacted, every shown entry
+  comes back `unavailable: true`, and the enclosing response carries
+  `offline: true`.
 - `GET /api/pi/marketplace/package?name=` → the package summary plus
   `license?`, `contains` (from its `pi` block), `pichamber` (its manifest
   declares a `pichamber` block with a numeric `apiVersion`) and `isPiPackage`.
 - `GET /api/pi/marketplace/versions?names=a,b` → `{ versions: { name:
   version } }` for at most 50 names. Names npm cannot answer for are left out.
 - Errors: 400 `INVALID_MARKETPLACE_REQUEST`, 404
-  `MARKETPLACE_PACKAGE_NOT_FOUND`, 502 `MARKETPLACE_UNAVAILABLE`. A failed
-  npm call is an error, never an empty list.
+  `MARKETPLACE_PACKAGE_NOT_FOUND`, 502 `MARKETPLACE_UNAVAILABLE`, 503
+  `MARKETPLACE_OFFLINE`. A failed or offline npm call is an error, never an
+  empty list.
 
 ## Invariants
 
@@ -88,6 +92,11 @@ hours; a release carries the file as the fallback.
   another registry (tests, mirrors).
 - `PICHAMBER_FEATURED_URL` replaces the remote featured list; `off` turns the
   refresh off so only the built-in copy is used.
+- `PICHAMBER_OFFLINE=1` (or `true`) turns off remote featured refreshes,
+  refuses `search`, `package`, and `versions` with `503 MARKETPLACE_OFFLINE`
+  without contacting npm (even when a mirror URL is set), returns
+  `offline: true` on `featured` without calling npm, and exposes
+  `offlineMode: true` on `GET /api/system/info`.
 
 ## Tests
 
