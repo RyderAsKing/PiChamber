@@ -824,12 +824,18 @@ describe('session commands', () => {
           await session.abort();
           session.emit('agent_settled', { aborted: true });
           session.emit('compaction_start', { reason: 'manual' });
+          // Pi awaits extension `session_compact` handlers before compaction_end;
+          // an extension continuation starts its turn right there, before the
+          // compact promise settles.
+          session.isStreaming = true;
+          session.emit('agent_start');
           session.emit('compaction_end', {
             reason: 'manual',
             result: { tokensBefore: 120_000, estimatedTokensAfter: 24_000 },
             aborted: false,
             willRetry: false,
           });
+          session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
         };
       },
     });
@@ -850,10 +856,7 @@ describe('session commands', () => {
     expect(await events.next('session.compaction', (payload) => payload.phase === 'completed').then((frame) => frame.payload))
       .toMatchObject({ reason: 'manual', willRetry: false });
 
-    // An extension continues the interrupted turn without a new user message.
-    session.isStreaming = true;
-    session.emit('agent_start');
-    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
+    // The continuation started when compaction finished, without a new user message.
     session.emit('message_update', { assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Planning the continuation' } });
     session.emit('message_update', textDelta('Checking the file'));
     session.emit('message_end', {
@@ -896,12 +899,18 @@ describe('session commands', () => {
           await session.abort();
           session.emit('agent_settled', { aborted: true });
           session.emit('compaction_start', { reason: 'manual' });
+          // Pi awaits extension `session_compact` handlers before compaction_end;
+          // an extension continuation starts its turn right there, before the
+          // compact promise settles.
+          session.isStreaming = true;
+          session.emit('agent_start');
           session.emit('compaction_end', {
             reason: 'manual',
             result: { tokensBefore: 120_000, estimatedTokensAfter: 24_000 },
             aborted: false,
             willRetry: false,
           });
+          session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
         };
       },
     });
@@ -922,9 +931,7 @@ describe('session commands', () => {
     expect(await events.next('session.compaction', (payload) => payload.phase === 'completed').then((frame) => frame.payload))
       .toMatchObject({ reason: 'manual', willRetry: false });
 
-    session.isStreaming = true;
-    session.emit('agent_start');
-    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
+    // The continuation started when compaction finished, without a new user message.
     session.emit('message_update', { assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Planning the continuation' } });
     session.emit('message_update', textDelta('Checking the file'));
     session.emit('message_end', {
@@ -1000,6 +1007,108 @@ describe('session commands', () => {
     session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_300 } });
     await events.caughtUp();
     expect(events.all('assistant.message.start').at(-1).payload.parentId).toBeUndefined();
+  });
+
+  it('does not hand a later extension-triggered turn the previous user parent after a successful manual compaction without continuation', async () => {
+    const pi = await createPi({
+      prepare: (session) => {
+        // Pi 1.9.0 awaits abort() before compaction_start and ends a successful
+        // manual compaction without starting any continuation of its own.
+        session.compact = async () => {
+          await session.abort();
+          session.emit('agent_settled', { aborted: true });
+          session.emit('compaction_start', { reason: 'manual' });
+          session.emit('compaction_end', {
+            reason: 'manual',
+            result: { tokensBefore: 120_000, estimatedTokensAfter: 24_000 },
+            aborted: false,
+            willRetry: false,
+          });
+        };
+      },
+    });
+    const daemon = await pi.start();
+    const sessionId = await daemon.create({ cwd: pi.project });
+    const events = await daemon.watch();
+    const { session } = pi;
+
+    session.isStreaming = true;
+    session.emit('agent_start');
+    session.emit('message_start', { message: { role: 'user', content: 'Keep working', timestamp: 1_000 } });
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_100 } });
+    session.emit('message_update', textDelta('Before compaction'));
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Before compaction')], usage: USAGE } });
+
+    expect(await daemon.request('sessions.compact', { sessionId })).toMatchObject({ accepted: true });
+    expect(await events.next('session.compaction', (payload) => payload.phase === 'completed').then((frame) => frame.payload))
+      .toMatchObject({ reason: 'manual', willRetry: false });
+    // The compaction request and its cleanup have settled before the next turn.
+    await new Promise((resolve) => { setImmediate(resolve); });
+    await events.caughtUp();
+
+    // A later, independent extension-triggered run starts without a user message.
+    session.isStreaming = true;
+    session.emit('agent_start');
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Independent reply')] } });
+    await events.caughtUp();
+
+    const starts = events.all('assistant.message.start').map((frame) => frame.payload);
+    const user = starts.find(({ role }) => role === 'user');
+    expect(user).toMatchObject({ role: 'user', text: 'Keep working' });
+    const [before, independent] = starts.filter(({ role }) => role === 'assistant');
+    expect(before).toMatchObject({ parentId: user.messageId });
+    expect(independent.parentId).toBeUndefined();
+  });
+
+  it('does not hand a later extension-triggered turn the previous user parent after a cancelled manual compaction', async () => {
+    const pi = await createPi({
+      prepare: (session) => {
+        // Pi 1.9.0 settles the interrupted run before compaction_start, emits an
+        // aborted compaction_end and then rejects the compact promise.
+        session.compact = async () => {
+          await session.abort();
+          session.emit('agent_settled', { aborted: true });
+          session.emit('compaction_start', { reason: 'manual' });
+          session.emit('compaction_end', { reason: 'manual', aborted: true, willRetry: false });
+          throw new Error('Compaction cancelled');
+        };
+      },
+    });
+    const daemon = await pi.start();
+    const sessionId = await daemon.create({ cwd: pi.project });
+    const events = await daemon.watch();
+    const { session } = pi;
+
+    session.isStreaming = true;
+    session.emit('agent_start');
+    session.emit('message_start', { message: { role: 'user', content: 'Keep working', timestamp: 1_000 } });
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_100 } });
+    session.emit('message_update', textDelta('Before compaction'));
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Before compaction')], usage: USAGE } });
+
+    await expect(session.compact('Extension compaction')).rejects.toThrow('Compaction cancelled');
+    // The compaction rejection and its cleanup have settled before the next turn.
+    await new Promise((resolve) => { setImmediate(resolve); });
+    await events.caughtUp();
+    expect(events.all('session.compaction').map((frame) => frame.payload)).toMatchObject([
+      { phase: 'running', reason: 'manual' },
+      { phase: 'aborted', reason: 'manual', willRetry: false },
+    ]);
+
+    // A later, independent extension-triggered run starts without a user message.
+    session.isStreaming = true;
+    session.emit('agent_start');
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Independent reply')] } });
+    await events.caughtUp();
+
+    const starts = events.all('assistant.message.start').map((frame) => frame.payload);
+    const user = starts.find(({ role }) => role === 'user');
+    expect(user).toMatchObject({ role: 'user', text: 'Keep working' });
+    const [before, independent] = starts.filter(({ role }) => role === 'assistant');
+    expect(before).toMatchObject({ parentId: user.messageId });
+    expect(independent.parentId).toBeUndefined();
   });
 
   it('runs a user shell command, one at a time, and leaves it in the transcript', async () => {
