@@ -39,12 +39,14 @@ export const ComposerActionButtons = React.memo(function ComposerActionButtons({
         onClick={isMobile ? onPrimaryAction : undefined}
         className={cn(
           controlClass,
+          'rounded-full',
+          !isMobile && 'h-7 w-7',
           // Ready to send, it fills like the other finishing actions, so
-          // a sendable draft is obvious at a glance; otherwise a faint glyph.
+          // a sendable draft is obvious at a glance; otherwise a faint disc.
           ready
-            ? 'rounded-full bg-[var(--primary-base)] text-[var(--primary-foreground)] hover:bg-[var(--primary-hover)]'
-            : 'opacity-30',
-          isShell && !isSending && 'w-auto gap-1 rounded-full px-2.5 typography-ui-label font-medium',
+            ? 'bg-[var(--primary-base)] text-[var(--primary-foreground)] hover:bg-[var(--primary-hover)]'
+            : 'bg-interactive-active text-subtle-foreground',
+          isShell && !isSending && 'w-auto gap-1 px-2.5 typography-ui-label font-medium',
           isSending && 'animate-pulse',
         )}
         aria-label={isSending ? 'Creating session…' : disabledReason ?? (isShell ? 'Run command' : 'Send message')}
@@ -54,7 +56,7 @@ export const ComposerActionButtons = React.memo(function ComposerActionButtons({
           ? <WorkingMark className="h-4 w-4" />
           : isShell
             ? <><Icon name="play" className="size-3.5" />Run</>
-            : <Icon name="send-plane-2" className={ready ? 'size-3.5' : 'size-4'} />}
+            : <Icon name="arrow-up" className="size-4" />}
       </button>
     );
   }
@@ -74,7 +76,7 @@ export const ComposerActionButtons = React.memo(function ComposerActionButtons({
           aria-label={disabledReason ?? (isShell ? 'Run command' : 'Add follow-up')}
           title={disabledReason ?? undefined}
         >
-          <Icon name="send-plane-2" className="size-4 -rotate-90" />
+          <Icon name="arrow-up" className="size-4" />
         </button>
       ) : null}
       <button

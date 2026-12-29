@@ -35,7 +35,7 @@ export const ComposerAttachmentControls = React.memo(function ComposerAttachment
         onPointerDownCapture: (event: React.PointerEvent) => { if (event.pointerType === 'touch') event.preventDefault(); },
       } : {})}
     >
-      <Icon name="add-circle" className={COMPOSER_ICON_CLASS} />
+      <Icon name="add" className={COMPOSER_ICON_CLASS} />
     </button>
   );
   if (isMobile) return button;

@@ -203,10 +203,10 @@ ones keep Retry and Remove.
 
 ## Layout
 
-- Desktop: a card with 1.5rem corners and a 6rem resting height, on
-  `--surface-elevated` with a soft shadow and no border. The extension prompt that
-  takes its place looks the same. Mini Chat keeps a one-line pill with the model
-  below it.
+- Desktop: a card with 1.25rem corners and a 6rem resting height, drawn by the
+  `input-card` utility: `--surface-elevated`, a hairline, and a soft shadow. Focus
+  only firms the hairline. The extension prompt that takes its place looks the same.
+  Mini Chat keeps a one-line pill with the model below it.
 - Above the card, in order: the target row (folder, branch, New worktree for a new
   session; git status for an open one, plus the branch on phones), then
   extension statuses. Starters are below the card and insert text, never send.

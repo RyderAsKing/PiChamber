@@ -58,7 +58,7 @@ export function ComposerFooter({ isMobile, isInline, alignToolsEnd, isSending, a
           'flex flex-shrink-0 items-center justify-between gap-x-1.5',
           // On phones Send keeps the same distance from the right and bottom
           // edges as the text and the attach button keep from the left.
-          isMobile ? 'pl-1.5 pr-3 pt-1.5 pb-3' : 'px-3 py-2',
+          isMobile ? 'pl-1.5 pr-3 pt-1.5 pb-3' : 'px-2.5 pb-2.5 pt-1.5',
         )}
         data-chat-input-footer="true"
       >

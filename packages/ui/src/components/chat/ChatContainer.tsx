@@ -35,7 +35,7 @@ import { ChatViewport } from './ChatViewport';
 import ScrollToBottomButton from './components/ScrollToBottomButton';
 import { ComposerCommandTriggers } from './composer/ui/ComposerCommandTriggers';
 import { DraftWallpaper, SessionWallpaper } from './DraftWallpaper';
-import { DraftWelcome } from './DraftWelcome';
+import { DraftHeading, DraftWelcome } from './DraftWelcome';
 import { ExtensionSurfaceOverlays } from './extension/custom/ExtensionOverlays';
 import { ExtensionSurfaceComposer } from './extension/custom/ExtensionSurfaces';
 import { useExtensionOverlayDims } from './extension/custom/useOverlayDims';
@@ -79,8 +79,8 @@ const LOAD_ERRORS: Record<string, { title: string; text: string }> = {
 const LOAD_ERROR = { title: 'Session could not be loaded', text: 'Check the connection and try loading this session again.' };
 
 /** The composer in the middle of an empty page, or at its foot on a phone. */
-const ComposerFirst: React.FC<{ children: React.ReactNode; overlays?: React.ReactNode; className?: string }> = ({
-  children, overlays, className = 'relative z-10',
+const ComposerFirst: React.FC<{ children: React.ReactNode; heading?: boolean; overlays?: React.ReactNode; className?: string }> = ({
+  children, heading = false, overlays, className = 'relative z-10',
 }) => {
   const isMiniChat = useIsMiniChat();
   const isCompact = useDeviceInfo().isMobile || isMiniChat;
@@ -92,7 +92,8 @@ const ComposerFirst: React.FC<{ children: React.ReactNode; overlays?: React.Reac
           wallpaper fades out above it rather than stopping on a hard line. */}
       <DraftWallpaper fade={isCompact ? 'bottom' : 'none'} />
       {isCompact ? <DraftWelcome /> : null}
-      <div className={cn('flex min-h-0', className, isCompact ? 'shrink-0 bg-background' : 'flex-1 items-center justify-center pb-[6vh]')}>
+      <div className={cn('flex min-h-0', className, isCompact ? 'shrink-0 bg-background' : 'flex-1 flex-col items-center justify-center pb-[8vh]')}>
+        {heading && !isCompact ? <DraftHeading className="mb-7 px-6" /> : null}
         {children}
       </div>
       {overlays}
@@ -108,7 +109,7 @@ const DraftPane: React.FC<{ autoOpenDraft: boolean }> = ({ autoOpenDraft }) => {
     if (autoOpenDraft && !isOpen && !parseRoute().sessionId) openNewSessionDraft({ automatic: true });
   }, [autoOpenDraft, isOpen, openNewSessionDraft]);
 
-  if (isOpen) return <ComposerFirst><ChatInput /></ComposerFirst>;
+  if (isOpen) return <ComposerFirst heading><ChatInput /></ComposerFirst>;
   // The draft opens on the next tick; until then a plain page is better than a flash of the logo.
   if (autoOpenDraft) return <div className={PAGE} />;
   return (

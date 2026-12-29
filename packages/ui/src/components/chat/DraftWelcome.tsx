@@ -1,28 +1,13 @@
 import React from 'react';
+import { cn } from '@/lib/utils';
 import { DraftPresetChips } from './DraftPresetChips';
 import { useInputStore } from '@/sync/input-store';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { resolveDraftWelcomeProjectLabel } from './composer/state/draftTargetProjects';
 
-const renderDraftTitle = (
-  title: string,
-  projectLabel: string | null
-): React.ReactNode => {
-  if (!projectLabel) return title;
-  const projectIndex = title.indexOf(projectLabel);
-  if (projectIndex === -1) return title;
-
-  return (
-    <>
-      {title.slice(0, projectIndex)}
-      <span className="font-medium">{projectLabel}</span>
-      {title.slice(projectIndex + projectLabel.length)}
-    </>
-  );
-};
-
-export const DraftWelcome: React.FC = () => {
+/** What a new session asks. On phones it sits above the starters; on desktop, right over the composer. */
+export const DraftHeading: React.FC<{ className?: string }> = ({ className }) => {
   const selectedProjectId = useSessionUIStore(
     (state) => state.newSessionDraft.selectedProjectId ?? null
   );
@@ -39,19 +24,18 @@ export const DraftWelcome: React.FC = () => {
   );
 
   return (
-    <div className="oc-draft-center flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
-      <h1 className="text-balance text-3xl font-normal tracking-tight text-foreground">
-        {renderDraftTitle(
-          projectLabel
-            ? `What are we working on in ${projectLabel}?`
-            : "What are we working on?",
-          projectLabel
-        )}
-      </h1>
-      <DraftPresetChips
-        onInsert={(text) => useInputStore.getState().requestStarterInsert(text)}
-        className="oc-draft-starters mt-8 max-w-md"
-      />
-    </div>
+    <h1 className={cn('text-balance text-center text-[1.75rem] font-medium leading-tight tracking-[-0.022em] text-foreground', className)}>
+      {projectLabel ? <>What are we working on in <span className="whitespace-nowrap">{projectLabel}?</span></> : 'What are we working on?'}
+    </h1>
   );
 };
+
+export const DraftWelcome: React.FC = () => (
+  <div className="oc-draft-center flex min-h-0 flex-1 flex-col items-center justify-center px-6 text-center">
+    <DraftHeading />
+    <DraftPresetChips
+      onInsert={(text) => useInputStore.getState().requestStarterInsert(text)}
+      className="oc-draft-starters mt-8 max-w-md"
+    />
+  </div>
+);
