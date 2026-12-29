@@ -211,10 +211,19 @@ ones keep Retry and Remove.
 - Desktop: a card with 1.25rem corners and a 6rem resting height, drawn by the
   `input-card` utility: `--surface-elevated`, a hairline, and a soft shadow. Focus
   only firms the hairline. The extension prompt that takes its place looks the same.
-  Mini Chat keeps a one-line pill with the model below it.
+  Mini Chat keeps a one-line box with the model below it.
 - Above the card, in order: the target row (folder, branch, New worktree for a new
   session; git status for an open one, plus the branch on phones), then
-  extension statuses. Starters are below the card and insert text, never send.
+  extension statuses, then the tray that stands on the card's top edge: reverted
+  messages and queued follow-ups, gone when both are empty. Starters are below the
+  card and insert text, never send.
+- Send sits in the corner. While a turn runs Stop takes that corner and the
+  follow-up button stands to its left once something is written, so Stop never
+  moves and nothing covers the text.
+- `ui/footerControls.ts` holds the look of every control under the text: one height,
+  a fill under the pointer and a stronger one for keyboard focus. `design-system.css`
+  removes focus rings everywhere, so a ring class here would never show.
+- The text grows to 10 lines on desktop and 5 in Mini Chat, then scrolls.
 - Phones keep the same card at rest. The send button sits as far from the corner as
   the text does (`pr-3 pb-3`), and attach opens the system picker directly.
 - `data-composer-card` marks the card for the Performance overlay, which reads its
