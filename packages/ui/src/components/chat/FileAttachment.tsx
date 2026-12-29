@@ -10,7 +10,6 @@ import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { UploadProgressIcon } from './UploadProgressIcon';
 import { Icon } from "@/components/icon/Icon";
 import { Button } from '@/components/ui/button';
-import { useDeviceInfo } from '@/lib/device';
 import { useOpenChatPreview, type PreviewImage } from './chatPreviewContext';
 
 interface DraftAttachmentCardProps {
@@ -30,8 +29,6 @@ const DraftAttachmentCard = memo(({
   imageIndex,
 }: DraftAttachmentCardProps) => {
   const showPreview = useOpenChatPreview();
-  const { isMobile, isTablet } = useDeviceInfo();
-  const alwaysShowActions = isMobile || isTablet;
   const state = file.uploadState;
   const isExpired = state?.status === 'ready' && state.expiresAt <= Date.now();
   const isImage = file.mimeType.startsWith('image/');
@@ -60,12 +57,19 @@ const DraftAttachmentCard = memo(({
       : null;
   const openPreview = showPreview && imageUrl ? () => showPreview({ images, index: imageIndex }) : undefined;
 
+  const thumbnailUrl = file.previewUrl || file.dataUrl ? imageUrl : '';
+  const picture = (
+    <span className="flex size-8 items-center justify-center">
+      {thumbnailUrl
+        ? <img src={thumbnailUrl} alt="" decoding="async" draggable={false} className="size-8 rounded-md object-cover" />
+        : <FileTypeIcon filePath={file.filename} extension={extension} className="size-5 shrink-0" />}
+    </span>
+  );
+
   return (
     <article className={cn(
-      'group relative min-w-0 overflow-hidden rounded-xl border w-full',
-      uploadError
-        ? 'border-[var(--status-error)]/50 bg-[var(--status-error-background)]/40'
-        : 'border-border/60 bg-[var(--surface-elevated)]',
+      'relative flex min-w-0 items-center overflow-hidden rounded-xl sm:pr-1',
+      uploadError ? 'bg-[var(--status-error-background)]' : 'bg-interactive-hover',
     )}>
       <span className="sr-only" aria-live="polite">{stateLabel}</span>
 
@@ -82,21 +86,18 @@ const DraftAttachmentCard = memo(({
               }
             }}
             className={cn(
-              'flex min-h-14 items-center gap-2.5 px-3 py-2',
-              uploadError ? 'pr-14' : 'pr-8',
-              openPreview && 'cursor-pointer select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+              'flex min-w-0 flex-1 items-center gap-2 rounded-xl py-1.5 pl-1.5 sm:pr-1',
+              openPreview && 'cursor-pointer select-none focus-visible:bg-interactive-active',
             )}
             aria-label={imageUrl ? `Preview ${file.filename}` : undefined}
           >
-            {isUploading ? (
-              <UploadProgressIcon filename={file.filename} progress={progress} />
-            ) : (
-              <FileTypeIcon filePath={file.filename} extension={extension} className="size-6 shrink-0" />
-            )}
+            {isUploading
+              ? <UploadProgressIcon filename={file.filename} progress={progress}>{picture}</UploadProgressIcon>
+              : <span className="shrink-0">{picture}</span>}
             <div className="min-w-0 flex-1">
               <p className="truncate typography-ui-label text-foreground" title={file.filename}>{file.filename}</p>
-              <p className="typography-meta text-muted-foreground">
-                {[extension.toUpperCase(), size].filter(Boolean).join(' · ')}
+              <p className={cn('truncate typography-micro', uploadError ? 'text-[var(--status-error)]' : 'text-muted-foreground')}>
+                {uploadError ?? [extension.toUpperCase(), size].filter(Boolean).join(' · ')}
               </p>
             </div>
           </div>
@@ -123,41 +124,28 @@ const DraftAttachmentCard = memo(({
         </span>
       ) : null}
 
-      <Button
-        variant="ghost"
-        size="xs"
-        onClick={(event) => {
-          event.stopPropagation();
-          onRemove();
-        }}
-        className={cn(
-          'absolute right-1 top-1 size-6 px-0 bg-[var(--surface-elevated)]/90 z-10',
-          alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-        )}
-        aria-label={`Remove ${file.filename}`}
-        title={`Remove ${file.filename}`}
-      >
-        <Icon name="close" className="size-3.5" />
-      </Button>
-
       {uploadError ? (
         <Button
           variant="ghost"
           size="xs"
-          onClick={(event) => {
-            event.stopPropagation();
-            onRetry();
-          }}
-          className={cn(
-            'absolute right-8 top-1 size-6 px-0 bg-[var(--surface-elevated)]/90 z-10',
-            alwaysShowActions ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
-          )}
+          onClick={onRetry}
+          className="size-6 shrink-0 px-0 text-muted-foreground focus-visible:bg-interactive-active focus-visible:text-foreground"
           aria-label={`Retry upload of ${file.filename}`}
           title="Retry upload"
         >
           <Icon name="refresh" className="size-3.5" />
         </Button>
       ) : null}
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={onRemove}
+        className="size-6 shrink-0 px-0 text-muted-foreground focus-visible:bg-interactive-active focus-visible:text-foreground"
+        aria-label={`Remove ${file.filename}`}
+        title={`Remove ${file.filename}`}
+      >
+        <Icon name="close" className="size-3.5" />
+      </Button>
     </article>
   );
 });
@@ -200,9 +188,9 @@ export const AttachedFilesList = memo(({
   return (
     <div
       className={cn(
-        // Fixed column count: a lone card takes one column, never the row.
-        'grid w-full gap-2 grid-cols-2 sm:grid-cols-3',
-        isInline ? 'px-1.5 pt-1.5 pb-1' : isMobile ? 'px-3 pt-2.5 pb-1.5' : 'px-3 pt-3 pb-1.5',
+        // Phones keep two columns; elsewhere each file is as wide as its name, up to a limit.
+        isMobile ? 'grid grid-cols-2 gap-1.5' : 'flex flex-wrap gap-1.5 *:max-w-60',
+        isInline ? 'px-1.5 pt-1.5 pb-1' : 'px-2.5 pt-2.5 pb-1.5',
         className,
       )}
       data-no-drawer-swipe="true"
