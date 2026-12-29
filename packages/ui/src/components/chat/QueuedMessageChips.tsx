@@ -25,6 +25,8 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui';
 import { cn } from '@/lib/utils';
 
+const actionClass = 'shrink-0 text-muted-foreground focus-visible:bg-interactive-active focus-visible:text-foreground';
+
 interface QueuedMessageChipProps {
     message: QueuedMessage;
     target: MessageQueueTarget;
@@ -63,75 +65,80 @@ const QueuedMessageChip = memo(({ message, target, sending, checking, canSteer, 
             ref={setNodeRef}
             // Translate only (no scaleX/scaleY) so the lifted row keeps its size.
             style={{ transform: CSS.Translate.toString(transform), transition }}
-            className={cn('flex min-w-0 flex-col gap-1 py-1', isDragging && 'z-10 opacity-60')}
+            className={cn('flex min-w-0 flex-col', isDragging && 'z-10 opacity-60')}
         >
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center sm:gap-1">
                 <button
                     type="button"
                     {...attributes}
                     {...listeners}
-                    className="flex flex-shrink-0 cursor-grab touch-none select-none items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
+                    className="flex h-7 w-5 shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-md text-subtle-foreground outline-none transition-colors hover:text-foreground focus-visible:bg-interactive-active focus-visible:text-foreground active:cursor-grabbing"
                     aria-label={"Drag to reorder"}
                 >
-                    <Icon name="draggable" className="h-4 w-4" aria-hidden="true" />
+                    <Icon name="draggable" className="size-3.5" aria-hidden="true" />
                 </button>
-                <span className="min-w-0 flex-1 truncate typography-ui-label text-foreground">
+                <span className="min-w-0 flex-1 truncate pl-0.5 typography-ui-label text-foreground">
                     {firstLine || "(empty)"}
                     {attachmentCount > 0 && (
-                        <span className="ml-1 text-muted-foreground">{attachmentCount === 1 ? "+1 file" : `+${attachmentCount} files`}</span>
+                        <span className="ml-1.5 typography-meta text-muted-foreground">{attachmentCount === 1 ? "+1 file" : `+${attachmentCount} files`}</span>
                     )}
                 </span>
-                <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => onEdit(message)}
-                    disabled={busy}
-                >
-                    <Icon name="edit" className="h-3 w-3" aria-hidden="true" />
-                    {"Edit"}
-                </Button>
                 {attempted ? (
                     <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="xs"
+                        className={actionClass}
                         onClick={() => onCheck(message)}
                         disabled={busy}
                         aria-label={"Check delivery status"}
                         title={"Check delivery status"}
                     >
-                        <Icon name="refresh" className="h-3 w-3" aria-hidden="true" />
                         {"Check status"}
                     </Button>
                 ) : !canSteer ? null : (
                     <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="xs"
+                        className={actionClass}
                         onClick={() => onSend(message)}
                         disabled={busy}
                         aria-label={"Send now with steering"}
                         title={"Send now with steering"}
                     >
-                        <Icon name="send-plane" className="h-3 w-3" aria-hidden="true" />
                         {"Steer"}
                     </Button>
                 )}
-                <button
+                <Button
                     type="button"
+                    variant="ghost"
+                    size="xs"
+                    className={cn(actionClass, 'w-6 px-0')}
+                    onClick={() => onEdit(message)}
+                    disabled={busy}
+                    aria-label={"Edit follow-up"}
+                    title={"Edit follow-up"}
+                >
+                    <Icon name="edit" className="size-3.5" aria-hidden="true" />
+                </Button>
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className={cn(actionClass, 'w-6 px-0')}
                     onClick={() => removeFromQueue(target, message.id)}
                     disabled={busy}
-                    className="flex items-center justify-center h-6 w-6 flex-shrink-0 hover:bg-[var(--interactive-hover)] rounded-full transition-colors disabled:pointer-events-none disabled:opacity-50"
                     aria-label={"Remove follow-up"}
+                    title={"Remove follow-up"}
                 >
-                    <Icon name="close" className="h-4 w-4 text-muted-foreground" />
-                </button>
+                    <Icon name="close" className="size-3.5" aria-hidden="true" />
+                </Button>
             </div>
             {(sending || checking || failed || attempted) && (
                 <p
                     className={cn(
-                        'typography-micro pl-6',
+                        'typography-micro pb-1 pl-6.5',
                         failed && !sending && !checking ? 'text-[var(--status-error)]' : attempted && !sending && !checking ? 'text-[var(--status-warning)]' : 'text-muted-foreground',
                     )}
                     role={failed || attempted ? 'status' : undefined}
@@ -287,57 +294,47 @@ export const QueuedMessageChips = memo(({ onEditMessage, onSendMessage }: Queued
     }
 
     return (
-        <div className="pb-2 w-full px-1">
-            <div className="rounded-xl border border-border/60 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] shadow-sm overflow-hidden">
-                {hasLocalQueue && target && (
-                    <>
-                        <div className="flex w-full items-center gap-2 px-3 py-2 text-left">
-                            <span className="typography-ui-label font-medium text-foreground flex-shrink-0">
-                                {"Follow-up messages"} {queuedMessages.length}
-                            </span>
-                            {runningCommand ? (
-                                <span className="ml-auto min-w-0 truncate typography-meta text-muted-foreground">
-                                    {`Sends after ${runningCommand}`}
-                                </span>
-                            ) : (
-                                <Icon name="time" className="ml-auto h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                            )}
-                        </div>
-                        <DndContext
-                            sensors={sensors}
-                            collisionDetection={closestCenter}
-                            onDragEnd={handleDragEnd}
-                        >
-                            <SortableContext
-                                items={queuedMessages.map((m) => m.id)}
-                                strategy={verticalListSortingStrategy}
-                            >
-                                <div className="px-3 pb-3 flex flex-col gap-1.5 max-h-[10.5rem] overflow-y-auto">
-                                    {queuedMessages.map((message) => (
-                                        <QueuedMessageChip
-                                            key={message.id}
-                                            message={message}
-                                            target={target}
-                                            sending={sendingIds.includes(message.id)}
-                                            checking={checkingIds.includes(message.id)}
-                                            canSteer={!runningCommand}
-                                            onEdit={handleEdit}
-                                            onSend={handleSend}
-                                            onCheck={handleCheck}
-                                        />
-                                    ))}
-                                </div>
-                            </SortableContext>
-                        </DndContext>
-                    </>
-                )}
-                {hasSdkWaiting && (
-                    <div className={cn('px-3 typography-micro text-muted-foreground', hasLocalQueue ? 'pb-3 pt-1' : 'py-2')}>
-                        {sdkSteeringWaiting > 0 && <p role="status">{steeringWaitingText}</p>}
-                        {sdkFollowUpWaiting > 0 && <p role="status">{followUpWaitingText}</p>}
+        <div className="py-1.5">
+            {hasLocalQueue && target && (
+                <>
+                    <div className="flex items-center gap-3 px-3 pb-0.5 typography-micro text-muted-foreground">
+                        <span className="shrink-0">{queuedMessages.length === 1 ? '1 follow-up' : `${queuedMessages.length} follow-ups`}</span>
+                        {runningCommand ? <span className="ml-auto min-w-0 truncate">{`Sends after ${runningCommand}`}</span> : null}
                     </div>
-                )}
-            </div>
+                    <DndContext
+                        sensors={sensors}
+                        collisionDetection={closestCenter}
+                        onDragEnd={handleDragEnd}
+                    >
+                        <SortableContext
+                            items={queuedMessages.map((m) => m.id)}
+                            strategy={verticalListSortingStrategy}
+                        >
+                            <div className="flex max-h-[9rem] flex-col overflow-y-auto pr-1.5 sm:pl-1.5">
+                                {queuedMessages.map((message) => (
+                                    <QueuedMessageChip
+                                        key={message.id}
+                                        message={message}
+                                        target={target}
+                                        sending={sendingIds.includes(message.id)}
+                                        checking={checkingIds.includes(message.id)}
+                                        canSteer={!runningCommand}
+                                        onEdit={handleEdit}
+                                        onSend={handleSend}
+                                        onCheck={handleCheck}
+                                    />
+                                ))}
+                            </div>
+                        </SortableContext>
+                    </DndContext>
+                </>
+            )}
+            {hasSdkWaiting && (
+                <div className={cn('px-3 typography-micro text-muted-foreground', hasLocalQueue && 'pt-1')}>
+                    {sdkSteeringWaiting > 0 && <p role="status">{steeringWaitingText}</p>}
+                    {sdkFollowUpWaiting > 0 && <p role="status">{followUpWaitingText}</p>}
+                </div>
+            )}
         </div>
     );
 });
