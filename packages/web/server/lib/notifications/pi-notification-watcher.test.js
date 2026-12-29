@@ -527,7 +527,34 @@ describe('webhooks and session.input', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  test('recovers existing pending input waits via sessions.pendingInput on attach without duplicating recorded waits', async () => {
+  test('a recovery that hangs holds up neither saving nor stopping, and does not bring back an older wait', async () => {
+    const daemon = createDaemon('epoch-slow-recovery');
+    let answer;
+    daemon.request = () => new Promise((resolve) => { answer = resolve; });
+    const delivered = [];
+    const watcher = createPiNotificationWatcher({
+      daemonPool: createPiDaemonPool({ getMainRuntime: () => daemon }),
+      webhookConfigStore: { read: async () => defaultWebhookConfig() },
+      deliverWebhook: async ({ alert }) => { delivered.push([alert.sessionId, alert.since]); },
+    });
+    afterTest(() => watcher.stop());
+    await watcher.start();
+    daemon.send('session.input', { pending: null }, { sessionId: 'answered' });
+    daemon.send('session.input', { pending: { count: 1, kind: 'input', since: 200 } }, { sessionId: 'asked-again' });
+    answer({
+      sessions: ['answered', 'asked-again', 'still-waiting']
+        .map((sessionId) => ({ sessionId, directory: '/repo', pending: { count: 1, kind: 'input', since: 100 } })),
+    });
+    await vi.waitFor(() => expect(delivered).toEqual([['asked-again', 200], ['still-waiting', 100]]));
+
+    await watcher.reconcile();
+    await watcher.stop();
+  });
+
+  test.each([
+    ['web', undefined],
+    ['desktop', async () => {}],
+  ])('recovers existing pending input waits when webhooks are turned on (%s) without duplicating recorded waits', async (_runtime, notify) => {
     const dir = await makeTempDir();
     const stateStore = createWebhookStateStore({ file: join(dir, 'notifications', 'webhook-state.json') });
     await stateStore.recordInputNotified('already-alerted', 100);
@@ -549,12 +576,16 @@ describe('webhooks and session.input', () => {
     const delivered = [];
     const watcher = createPiNotificationWatcher({
       daemonPool: pool,
+      notify,
+      uiSettingsStore: { read: async () => ({}) },
       webhookConfigStore: { read: async () => config },
       webhookStateStore: stateStore,
       deliverWebhook: async ({ alert }) => { delivered.push([alert.sessionId, alert.inputKind, alert.since]); },
     });
     afterTest(() => watcher.stop());
     await watcher.start();
+    // Let what was asked on attach run out while webhooks are still off.
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
     expect(delivered).toEqual([]);
 
     // Enabling webhooks attaches to the daemon and recovers only the unalerted wait.

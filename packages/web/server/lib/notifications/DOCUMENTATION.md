@@ -41,9 +41,10 @@ the watcher persists the latest alerted `since` per session in
 `<dataDir>/notifications/webhook-state.json` (`0600`, bounded to the 500 most
 recently updated sessions) so count updates, daemon reconnects, and full server
 restarts never send duplicate alerts for the same wait. When attaching a daemon
-with webhooks wired, the watcher also queries `sessions.pendingInput` so
-already-waiting sessions alert promptly while preserving dedupe for previously
-alerted waits. Deleting a session clears its tracked entry.
+with webhooks wired, and when the webhook settings are saved, the watcher also
+queries `sessions.pendingInput` so already-waiting sessions alert promptly
+while preserving dedupe for previously alerted waits. Nothing waits for that
+answer, and it is ignored for a session a live event has told of since. Deleting a session clears its tracked entry.
 
 ## Independent local and webhook queues
 

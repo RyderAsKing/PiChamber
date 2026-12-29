@@ -128,6 +128,8 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent, recoverPendingInput
   let retryTimer = null;
   let fromSequence;
   let streamEpoch;
+  /** Recoveries under way, each the sessions a live event has told of since it asked. */
+  const recoveries = new Set();
 
   const scheduleReconnect = () => {
     if (closed || retryTimer) return;
@@ -141,11 +143,13 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent, recoverPendingInput
 
   const syncPendingInput = async () => {
     if (closed || !recoverPendingInput || typeof runtime.request !== 'function') return;
+    const newer = new Set();
+    recoveries.add(newer);
     try {
       const response = await runtime.request('sessions.pendingInput');
       if (closed || !Array.isArray(response?.sessions)) return;
       for (const entry of response.sessions) {
-        if (closed || !entry || typeof entry.sessionId !== 'string') continue;
+        if (closed || !entry || typeof entry.sessionId !== 'string' || newer.has(entry.sessionId)) continue;
         onEvent({
           name: 'session.input',
           sessionId: entry.sessionId,
@@ -155,6 +159,8 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent, recoverPendingInput
       }
     } catch {
       // Best-effort recovery: older daemons or test doubles may not expose sessions.pendingInput.
+    } finally {
+      recoveries.delete(newer);
     }
   };
 
@@ -169,14 +175,20 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent, recoverPendingInput
           if (typeof frame?.streamEpoch === 'string') streamEpoch = frame.streamEpoch;
           if (Number.isSafeInteger(frame?.sequence)) fromSequence = frame.sequence;
           const event = normalizeDaemonEvent(frame);
-          if (event) onEvent(event);
+          if (!event) return;
+          if (event.name === 'session.input' || event.name === 'session.deleted') {
+            for (const newer of recoveries) newer.add(event.sessionId);
+          }
+          onEvent(event);
         },
         onError: scheduleReconnect,
       });
       if (closed) close?.();
       else {
         closeSubscription = close;
-        await syncPendingInput();
+        // Not awaited: a daemon that does not answer must not hold up saving
+        // the settings or stopping the server.
+        void syncPendingInput();
       }
     } catch {
       scheduleReconnect();
@@ -186,6 +198,7 @@ const createDaemonConnection = ({ runtime, retryMs, onEvent, recoverPendingInput
   return {
     runtime,
     connect,
+    syncPendingInput,
     close: () => {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
@@ -459,7 +472,11 @@ export const createPiNotificationWatcher = ({
         active = true;
         unsubscribePool = daemonPool.onChange(() => { void sync(); });
         await sync();
-      } else if (!shouldRun && active) {
+      } else if (shouldRun) {
+        // Desktop alerts keep the watcher running, so webhooks may just have
+        // been turned on. Waits already alerted stay deduplicated.
+        for (const connection of connections.values()) void connection.syncPendingInput();
+      } else if (active) {
         active = false;
         unsubscribePool?.();
         unsubscribePool = null;
