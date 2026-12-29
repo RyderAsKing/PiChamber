@@ -210,6 +210,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           <SidebarSessionList
             viewMode={viewMode}
             isVisible={isVisible}
+            scope={`${shownFolderId}|${shownWorktree}|${query}`}
             sections={shown}
             archivedSections={shownArchived}
             folder={space ? { projectId: space.id, directory: worktreePath ?? space.normalizedPath } : null}

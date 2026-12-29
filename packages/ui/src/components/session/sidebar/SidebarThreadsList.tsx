@@ -11,73 +11,13 @@ import {
 } from '@dnd-kit/core';
 import { cn } from '@/lib/utils';
 import { isSessionPinned, useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
-import { useSessionUIStore } from '@/sync/session-ui-store';
 import { updateSessionShelf } from './hooks/useSessionShelves';
-import { SessionRow } from './SessionRow';
 import type { SessionShelves } from './sessionShelves';
 import { SessionShelfRowContext } from './sessionShelfRowContext';
 import { useSidebar } from './sidebarContext';
-import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
-import { readStoredSet, writeStored } from './sidebarStorage';
+import { SessionCards, SidebarListLayout } from './SidebarListLayout';
+import { SidebarSectionHeading } from './sidebarRowChrome';
 import type { SessionListItem } from './types';
-
-const EXPANDED_SHELVES_KEY = 'oc.sidebar.shelves.expanded';
-// Archived can hold hundreds of sessions, so it opens on a short page.
-const ARCHIVED_FIRST_PAGE = 10;
-const ARCHIVED_PAGE = 20;
-
-export const SessionCards: React.FC<{ items: readonly SessionListItem[]; showFolder?: boolean }> = ({ items, showFolder = true }) => (
-  items.map(({ node, project }) => <SessionRow key={node.session.id} node={node} project={project} showFolder={showFolder} />)
-);
-
-/** A section at the bottom of a list that starts folded; which ones are open is kept per device. */
-const Shelf: React.FC<{ id: string; label: string; items: readonly SessionListItem[]; paged?: boolean; showFolder?: boolean }> = ({
-  id, label, items, paged = false, showFolder,
-}) => {
-  const searching = useSidebar().query !== '';
-  const currentId = useSessionUIStore((state) => state.currentSessionId);
-  const [opened, setOpened] = React.useState(() => readStoredSet(EXPANDED_SHELVES_KEY).has(id));
-  const [limit, setLimit] = React.useState(ARCHIVED_FIRST_PAGE);
-  if (items.length === 0) return null;
-
-  const expanded = searching || opened;
-  const toggle = () => {
-    const shelves = readStoredSet(EXPANDED_SHELVES_KEY);
-    if (opened) shelves.delete(id);
-    else shelves.add(id);
-    writeStored(EXPANDED_SHELVES_KEY, [...shelves]);
-    setOpened(!opened);
-    setLimit(ARCHIVED_FIRST_PAGE);
-  };
-  const remaining = paged && !searching ? Math.max(0, items.length - limit) : 0;
-  // The open session stays listed even past the page.
-  const visible = remaining > 0 ? items.filter((item, index) => index < limit || item.node.session.id === currentId) : items;
-  return (
-    <section aria-label={label} data-session-shelf={id}>
-      <SidebarSectionHeading label={label} count={items.length} expanded={expanded} onToggle={toggle} />
-      {expanded ? <SessionCards items={visible} showFolder={showFolder} /> : null}
-      {expanded && remaining > 0 ? (
-        <SidebarSessionLikeButton icon="arrow-down-s" onClick={() => setLimit(limit + ARCHIVED_PAGE)}>
-          {`Show ${Math.min(ARCHIVED_PAGE, remaining)} more`}
-        </SidebarSessionLikeButton>
-      ) : null}
-    </section>
-  );
-};
-
-const NO_ITEMS: readonly SessionListItem[] = [];
-
-/** Snoozed and Archived, at the bottom of the sidebar. */
-export const BottomShelves: React.FC<{
-  snoozed?: readonly SessionListItem[];
-  archived: readonly SessionListItem[];
-  showFolder?: boolean;
-}> = ({ snoozed = NO_ITEMS, archived, showFolder }) => (
-  <div className="mt-auto pt-1">
-    <Shelf id="snoozed" label="Snoozed" items={snoozed} showFolder={showFolder} />
-    <Shelf id="archived" label="Archived" items={archived} showFolder={showFolder} paged />
-  </div>
-);
 
 type DropTarget = 'pinned' | 'active';
 
@@ -126,14 +66,14 @@ export const SidebarThreadsList: React.FC<{
 
   const showPinned = pinned.length > 0 || dragged !== null;
   const showWorking = working.length > 0;
-  // "Recent" only needs a name beside another section.
-  const showRecentHeading = showPinned || showWorking || snoozed.length > 0 || archived.length > 0;
+  // First in the list, "Recent" would only repeat the toolbar's "Sessions" above it.
+  const showRecentHeading = showPinned || showWorking;
   const nothingRecent = snoozed.length > 0
     ? 'Nothing recent. Snoozed sessions are below.'
     : archived.length > 0 ? 'Nothing recent. Archived sessions are below.' : 'Nothing recent.';
 
   const list = (
-    <div className="flex min-h-full flex-1 flex-col" data-sidebar-threads="">
+    <SidebarListLayout snoozed={snoozed} archived={archived}>
       {showPinned ? (
         <DropZone target="pinned" dragging={dragged !== null}>
           <SidebarSectionHeading label="Pinned" first />
@@ -148,7 +88,7 @@ export const SidebarThreadsList: React.FC<{
         </section>
       ) : null}
       <DropZone target="active" dragging={dragged !== null}>
-        {showRecentHeading ? <SidebarSectionHeading label="Recent" first={!showPinned && !showWorking} /> : null}
+        {showRecentHeading ? <SidebarSectionHeading label="Recent" /> : null}
         <SessionCards items={active} />
         {active.length === 0 && !query ? (
           <div className="px-3 py-1.5 typography-micro text-subtle-foreground">
@@ -156,8 +96,7 @@ export const SidebarThreadsList: React.FC<{
           </div>
         ) : null}
       </DropZone>
-      <BottomShelves snoozed={snoozed} archived={archived} />
-    </div>
+    </SidebarListLayout>
   );
   const onDragEnd = ({ active: row, over }: DragEndEvent) => {
     setDragged(null);
