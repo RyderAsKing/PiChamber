@@ -52,15 +52,15 @@ export const formatSessionCompactDateLabel = (updatedMs: number): string => {
     return `${Math.floor(diff / hour)}h`;
   }
   if (diff < week) {
-    return `${Math.floor(diff / day)}d ago`;
+    return `${Math.floor(diff / day)}d`;
   }
   if (diff < 5 * week) {
-    return `${Math.floor(diff / week)}w ago`;
+    return `${Math.floor(diff / week)}w`;
   }
   if (diff < year) {
     return `${Math.floor(diff / month)}mo`;
   }
-  return `${Math.floor(diff / year)}y ago`;
+  return `${Math.floor(diff / year)}y`;
 };
 
 /** Where sidebar content starts, from either edge: the shared column gutter (`px-2`) plus a row's own padding (`px-3`), following the user's padding scale like those classes do. The session scroller itself stays full-width so the overlay scrollbar can sit on the sidebar edge. */

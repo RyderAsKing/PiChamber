@@ -194,6 +194,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
               selected: selectedFilter,
               onSelect: (id) => { setFolderFilter(id); writeFolderFilter(id); },
             }}
+            offerAddFolder={!(isWorkspace && projects.length > 0)}
             onOpenSettings={openSettings}
           />
           <SidebarConnectionBanner connection={connection} daemonStarting={daemonStarting} />
@@ -219,7 +220,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           {mobileVariant && !hasSelection ? (
             <div className="flex shrink-0 flex-col gap-2 px-4 pb-[calc(0.75rem+var(--oc-safe-area-bottom,0px))] pt-2">
               <BackgroundTasksMenu variant="mobile" />
-              <Button type="button" size="lg" className="w-full" onClick={() => actions.newSession()}>
+              <Button type="button" variant="solid" size="lg" className="w-full" onClick={() => actions.newSession()}>
                 <Icon name="chat-new" className="size-4" />
                 New session
               </Button>

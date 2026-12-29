@@ -94,8 +94,9 @@ const choose = async (id: string, item: string) => {
 const sent = (name: string) => (pi.inputs.get(name) ?? []).map(([input]) => input);
 const undo = () => settle(() => toasts.at(-1)!.action!.onClick());
 
+const CHROME = ['New session', 'Sessions', 'Folders', 'Settings'];
 /** What the list says without its header, footer and times. */
-const said = () => page.lines().filter((line) => line !== 'New session' && !/^\d+(h|mo|d ago|d)$/.test(line));
+const said = () => page.lines().filter((line) => !CHROME.includes(line) && !/^\d+(h|mo|d ago|d)$/.test(line));
 
 const card = (id: string, folder: string) => [id, ...(folder === 'No folder' ? [] : [folder[0]]), folder];
 const everything = [...card('alpha-now', 'Alpha'), ...card('home-now', 'No folder'), ...card('beta-yesterday', 'Beta'), ...card('alpha-old', 'Alpha')];

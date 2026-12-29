@@ -94,7 +94,7 @@ export const BulkActionBar: React.FC<{ isEditingFolder: boolean }> = ({ isEditin
 
   if (selectedIds.size === 0) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1 border-t border-border py-1.5 pl-5 pr-3.5">
+    <div className="pi-surface-fade flex shrink-0 items-center gap-1 border-t border-border py-1.5 pl-5 pr-3.5">
       <span className="whitespace-nowrap typography-ui-label text-muted-foreground">{`${selectedIds.size} selected`}</span>
       <div className="ml-auto flex items-center gap-0.5">
         {areArchived ? (
