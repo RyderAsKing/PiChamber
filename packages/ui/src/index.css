@@ -1166,6 +1166,69 @@ html.desktop-runtime .markdown-content [data-pichamber-file-link="true"] {
   }
 }
 
+/* Pause animations while the window is unfocused or the page is hidden (the
+   `pauseAnimationsWhenUnfocused` setting, applied by `MotionPauseEffect` as
+   `data-motion-paused` on <html>). The first rule is the safety net for every
+   animation and transition, including CSS in inline <style> tags such as the
+   logo's `.pc-shimmer-sweep`: pausing stops frame production, and transitions
+   are dropped so they do not queue up. The rules after it give the known
+   indicators the reduced-motion still look, with higher specificity than the
+   safety net. JS-driven motion loops read `useMotionPaused()` instead;
+   ordinary timers keep ticking. */
+html[data-motion-paused] *,
+html[data-motion-paused] *::before,
+html[data-motion-paused] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+html[data-motion-paused] .oc-session-row-working-aura,
+html[data-motion-paused] .attachment-upload-shimmer,
+html[data-motion-paused] .animate-busy-pulse,
+html[data-motion-paused] .group:hover .marquee-text--active,
+html[data-motion-paused] .marquee-text--active:hover,
+html[data-motion-paused] .message-footer-enter,
+html[data-motion-paused] .oc-step-in,
+html[data-motion-paused] .agent-thinking-label-enter,
+html[data-motion-paused] .agent-thinking-label-enter.pixel-loader-label {
+  animation: none;
+}
+
+html[data-motion-paused] .oc-shimmer-clip {
+  display: none;
+}
+
+html[data-motion-paused] .oc-shimmer-verb {
+  color: var(--tools-description);
+}
+
+html[data-motion-paused] .pc-shimmer-sweep {
+  animation: none;
+}
+
+/* The pixel grid holds at its dim look, as under reduced motion: while
+   paused its JS clock still steps once a second on the shared 1000 ms
+   ticker, and this rule masks the cells so nothing visibly animates. */
+html[data-motion-paused] .pixel-loader-cell {
+  animation: none !important;
+  opacity: 0.15 !important;
+}
+
+html[data-motion-paused] .pixel-loader-label {
+  animation: none !important;
+  color: var(--muted-foreground) !important;
+}
+
+/* A 1ms run still reaches `animationend`, so leaving overlays unmount while
+   paused; the safety net would otherwise hold them mid-animation. */
+html[data-motion-paused] .pi-surface-rise,
+html[data-motion-paused] .pi-surface-pop,
+html[data-motion-paused] .pi-surface-out,
+html[data-motion-paused] .pi-surface-fade {
+  animation-duration: 1ms;
+  animation-play-state: running !important;
+}
+
 /* Fallback mark for unbundled/offline provider logos (same 1-char tinted square
    aesthetic as ProjectIcon, drawn via ::before so button/row textContent stays clean). */
 .provider-logo-mark {

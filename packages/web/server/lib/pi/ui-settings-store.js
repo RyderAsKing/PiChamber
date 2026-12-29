@@ -48,6 +48,7 @@ const PORTABLE_FIELDS = new Set([
   'filesViewShowGitignored',
   'draftStarters', 'draftStartersVisible', 'draftStartersScheduleTaskAdded', 'draftWallpaper', 'draftWallpaperMotion',
   'draftWallpaperPicture', 'draftWallpaperInSessions', 'draftWallpaperImageVersion',
+  'pauseAnimationsWhenUnfocused',
   // No longer read; kept because they hold what somebody wrote.
   'globalBehaviorPrompt', 'skillCatalogs',
 ]);

@@ -113,6 +113,8 @@ export type DesktopSettings = {
   draftWallpaperInSessions?: boolean;
   /** Version of the server's wallpaper picture; null when there is none. */
   draftWallpaperImageVersion?: string | null;
+  /** Hold animations still while the window is unfocused or hidden. */
+  pauseAnimationsWhenUnfocused?: boolean;
   draftStartersScheduleTaskAdded?: boolean;
 };
 

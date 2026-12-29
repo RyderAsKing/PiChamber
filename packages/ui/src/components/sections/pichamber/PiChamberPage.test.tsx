@@ -178,6 +178,7 @@ const CONTROLS: Array<[Page, Around, Array<[string, true | string | null, Doc]>]
     ['Halftone', true, { draftWallpaper: 'halftone' }],
     ['Show wallpaper in open sessions', true, { draftWallpaperInSessions: !fresh.draftWallpaperInSessions }],
     ['Moving wallpaper', true, { draftWallpaperMotion: !fresh.draftWallpaperMotion }],
+    ['Pause animations when unfocused', true, { pauseAnimationsWhenUnfocused: !fresh.pauseAnimationsWhenUnfocused }],
     ['Mobile keyboard behavior', 'Follow browser', { mobileKeyboardMode: 'native' }],
     ['Reset mobile keyboard behavior', true, { mobileKeyboardMode: 'resize-content' }],
     ['Install orientation', 'Portrait lock', { pwaOrientation: 'portrait' }],

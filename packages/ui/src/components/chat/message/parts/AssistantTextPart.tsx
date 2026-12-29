@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Part, TextPart } from '@/lib/chat/types';
+import { usePausedThrottledValue } from '@/hooks/useDurationTicker';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { cn } from '@/lib/utils';
@@ -11,11 +12,17 @@ interface AssistantTextPartProps {
     withinActivityRail?: boolean;
 }
 
-const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
+/** The part as held for the frame: memoized so a paused stream redraws it once a second. */
+const AssistantTextContent = React.memo(({
     part,
     messageId,
     isStreaming,
-    withinActivityRail = false,
+    withinActivityRail,
+}: {
+    part: Part;
+    messageId: string;
+    isStreaming: boolean;
+    withinActivityRail: boolean;
 }) => {
     const text = (part as TextPart).text ?? '';
 
@@ -44,6 +51,37 @@ const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
             />
         </div>
     );
+});
+
+AssistantTextContent.displayName = 'AssistantTextContent';
+
+/** Main-chat consumer: holds streamed text to the paused one-second cadence. */
+const PausedAssistantTextContent: React.FC<Omit<AssistantTextPartProps, 'withinActivityRail'>> = ({
+    part,
+    messageId,
+    isStreaming,
+}) => {
+    const held = usePausedThrottledValue({ part, isStreaming }, 1000);
+    return (
+        <AssistantTextContent
+            part={held.part}
+            messageId={messageId}
+            isStreaming={held.isStreaming}
+            withinActivityRail={false}
+        />
+    );
 };
+
+const AssistantTextPart: React.FC<AssistantTextPartProps> = ({
+    part,
+    messageId,
+    isStreaming,
+    withinActivityRail = false,
+}) => (
+    // The rail already holds its rows to 3 s, so it skips this 1 s throttle.
+    withinActivityRail
+        ? <AssistantTextContent part={part} messageId={messageId} isStreaming={isStreaming} withinActivityRail />
+        : <PausedAssistantTextContent part={part} messageId={messageId} isStreaming={isStreaming} />
+);
 
 export default React.memo(AssistantTextPart);

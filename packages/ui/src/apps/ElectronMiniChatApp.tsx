@@ -11,6 +11,7 @@ import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
 import { useMiniChatKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { WindowTitleEffect } from '@/hooks/useWindowTitle';
+import { MotionPauseEffect } from '@/hooks/useMotionPaused';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -147,6 +148,7 @@ export function ElectronMiniChatApp({ apis }: { apis: RuntimeAPIs }) {
       <PiSessionProvider directory={directory}>
         <RuntimeAPIProvider apis={apis}>
           <WindowTitleEffect />
+          <MotionPauseEffect />
           <ConfigStoreBootstrap />
           <SyncRuntimeEffects embeddedBackgroundWorkEnabled />
           <NotificationOpenSessionBridge />

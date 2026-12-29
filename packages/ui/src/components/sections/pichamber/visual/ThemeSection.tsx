@@ -85,6 +85,8 @@ export const ThemeSection: React.FC = () => {
   } = useThemeSystem();
   const dockBadge = useUIStore((state) => state.dockBadgeEnabled);
   const setDockBadge = useUIStore((state) => state.setDockBadgeEnabled);
+  const pauseAnimations = useUIStore((state) => state.pauseAnimationsWhenUnfocused);
+  const setPauseAnimations = useUIStore((state) => state.setPauseAnimationsWhenUnfocused);
   const [themesReloading, setThemesReloading] = React.useState(false);
   const [showAll, setShowAll] = React.useState(false);
   const families = React.useMemo(() => themeFamilies(themes), [themes]);
@@ -155,6 +157,15 @@ export const ThemeSection: React.FC = () => {
       </SettingsControlGroup>
 
       <WallpaperSettings />
+
+      <SettingsInset settingsItem="appearance.pause-animations">
+        <SettingsCheckboxRow
+          checked={pauseAnimations}
+          onChange={setPauseAnimations}
+          label={'Pause animations when unfocused'}
+          info={'Hold animations still while another window is in front, or while this page is hidden. Working marks hold still and timers keep counting; everything resumes when you come back.'}
+        />
+      </SettingsInset>
 
       {/* The app counts unseen chats for its menu bar item, which only macOS has. */}
       {isDesktopShell() && window.__PICHAMBER_PLATFORM__ === 'darwin' && (

@@ -59,6 +59,7 @@ test.each([
 describe('search', () => {
   test.each([
     ['word wrap', 'appearance.wrap-lines-by-default'], ['line wrap', 'appearance.wrap-lines-by-default'],
+    ['unfocused', 'appearance.pause-animations'],
     ['steering', 'chat.follow-up-behavior'], ['queue', 'chat.follow-up-behavior'],
     ['create snippet', 'snippets.create'], ['create prompt template', 'prompt-templates.create'],
     ['desktop ui password', 'sessions.desktop-ui-password'], ['lan access', 'sessions.desktop-lan-access'],
@@ -83,6 +84,7 @@ describe('search', () => {
     ['dock badge', 'appearance.dock-badge', ['desktop app']],
     ['install app name', 'appearance.pwa-install-name', ['browser', 'phone browser']],
     ['mobile keyboard', 'appearance.mobile-keyboard-mode', ['phone browser']],
+    ['unfocused', 'appearance.pause-animations', everywhere],
     ['webhook', 'notifications.webhook', everywhere],
   ])('%s finds %s only in: %p', (query, id, foundIn) => {
     expect(everywhere.filter((place) => search(query, place).includes(id))).toEqual(foundIn);

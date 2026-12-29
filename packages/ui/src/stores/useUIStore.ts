@@ -129,6 +129,8 @@ interface UIValues {
   draftWallpaperInSessions: boolean;
   /** Version of the server's wallpaper picture; null when there is none. */
   draftWallpaperImageVersion: string | null;
+  /** Whether animations hold still while the window is unfocused or hidden. */
+  pauseAnimationsWhenUnfocused: boolean;
   terminalFontSize: number;
   terminalShell: TerminalShell;
   terminalLoginShells: TerminalShell[];
@@ -225,6 +227,7 @@ const createInitialValues = (): UIValues => ({
   draftWallpaperPicture: false,
   draftWallpaperInSessions: false,
   draftWallpaperImageVersion: null,
+  pauseAnimationsWhenUnfocused: false,
   terminalFontSize: 14,
   terminalShell: 'auto',
   terminalLoginShells: [],
@@ -320,6 +323,7 @@ const PERSISTED_VALUES = [
   'draftWallpaperPicture',
   'draftWallpaperInSessions',
   'draftWallpaperImageVersion',
+  'pauseAnimationsWhenUnfocused',
   'shortcutOverrides',
   'fileEditorKeymap',
 ] as const satisfies ReadonlyArray<keyof UIValues>;
@@ -347,6 +351,7 @@ const PLAIN_VALUES = [
   'draftWallpaperPicture',
   'draftWallpaperInSessions',
   'draftWallpaperImageVersion',
+  'pauseAnimationsWhenUnfocused',
   'terminalShell',
   'uiFont',
   'monoFont',

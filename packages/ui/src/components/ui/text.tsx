@@ -1,5 +1,6 @@
 import * as React from "react";
 import { motion, type MotionProps } from "motion/react";
+import { useMotionPaused } from "@/hooks/useMotionPaused";
 import { cn } from "@/lib/utils";
 
 type Variant = {
@@ -192,8 +193,25 @@ export type TextProps = {
 } & React.ComponentProps<"span"> &
   Partial<MotionProps>;
 
+/**
+ * `generate-effect` animates each character with `motion/react`, which CSS
+ * pause rules cannot hold still. While motion is paused it falls back to the
+ * static variant so no motion spans run; the paused state lives here rather
+ * than in `Text` so other variants never subscribe to it.
+ */
+const GenerateEffectText: React.FC<React.ComponentProps<"span"> & Partial<MotionProps>> = (props) => {
+  const paused = useMotionPaused();
+  const variantName = paused ? "static" : "generate-effect";
+  const Component = variants.find((v) => v.variant === variantName)?.component || variants[0].component;
+
+  return <Component {...props} />;
+};
+
 export function Text({ variant = "static", className, ...props }: TextProps) {
-  const variantComponent = variants.find((v) => v.variant === variant)?.component;
+  const variantComponent =
+    variant === "generate-effect"
+      ? GenerateEffectText
+      : variants.find((v) => v.variant === variant)?.component;
 
   const Component = variantComponent || variants[0].component;
 

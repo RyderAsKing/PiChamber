@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { useThemeSystem } from '@/contexts/useThemeSystem';
+import { useMotionPaused } from '@/hooks/useMotionPaused';
 import { useWallpaperPicture } from '@/hooks/useWallpaperPicture';
 import { parseColor } from '@/lib/theme/contrast';
 import { cn } from '@/lib/utils';
@@ -58,13 +59,14 @@ function useWallpaperChoice() {
 export const DraftWallpaper: React.FC<{ fade: WallpaperFade }> = ({ fade }) => {
   const { wallpaper, picture, empty } = useWallpaperChoice();
   const motion = useUIStore((state) => state.draftWallpaperMotion);
+  const motionPaused = useMotionPaused();
   const reducedMotion = usePrefersReducedMotion();
   if (empty) return null;
   return (
     <WallpaperCanvas
       wallpaper={wallpaper}
       picture={picture}
-      moving={motion && !reducedMotion && wallpaperCanMove(wallpaper)}
+      moving={motion && !motionPaused && !reducedMotion && wallpaperCanMove(wallpaper)}
       className="absolute inset-0 -z-10"
       // Drawn into the canvas: a CSS mask on a canvas this large sometimes
       // left a strip unmasked in Chrome.

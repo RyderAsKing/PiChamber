@@ -91,6 +91,13 @@ const SETTINGS_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ['animate', 'animation', 'motion', 'wallpaper', 'dither', 'ascii', 'halftone', 'strands'],
   },
   {
+    id: 'appearance.pause-animations',
+    page: 'appearance',
+    title: "Pause animations when unfocused",
+    description: "Hold animations still while another window is in front; timers keep counting.",
+    keywords: ['pause', 'animations', 'motion', 'background', 'unfocused', 'blur', 'inactive', 'window', 'cpu', 'battery'],
+  },
+  {
     id: 'appearance.dock-badge',
     page: 'appearance',
     title: "Dock badge",

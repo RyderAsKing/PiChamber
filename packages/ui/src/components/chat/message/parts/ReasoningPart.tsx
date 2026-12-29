@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ReasoningPart as ReasoningPartType, Part } from '@/lib/chat/types';
+import { usePausedThrottledValue } from '@/hooks/useDurationTicker';
 import { cn } from '@/lib/utils';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Icon } from '@/components/icon/Icon';
@@ -94,8 +95,12 @@ interface ReasoningPartProps {
 
 /** Pi's thinking as one line, which opens to all of it. Only the person opens and closes it. */
 const ReasoningPart: React.FC<ReasoningPartProps> = ({ part, isStreaming: isMessageStreaming }) => {
-    const { text: rawText = '', streaming } = part as ReasoningPartType;
-    const isStreaming = isMessageStreaming && streaming === true;
+    const held = usePausedThrottledValue(
+        React.useMemo(() => ({ part, isMessageStreaming }), [part, isMessageStreaming]),
+        3000,
+    );
+    const { text: rawText = '', streaming } = held.part as ReasoningPartType;
+    const isStreaming = held.isMessageStreaming && streaming === true;
     const text = React.useMemo(() => cleanReasoningText(rawText), [rawText]);
 
     const contentChanged = useContentChange();
@@ -198,7 +203,7 @@ const ReasoningPart: React.FC<ReasoningPartProps> = ({ part, isStreaming: isMess
                             {liveReasoningWindow(text)}
                         </div>
                     ) : (
-                        <MarkdownRenderer content={text} cacheKey={part.id} variant="reasoning" />
+                        <MarkdownRenderer content={text} cacheKey={held.part.id} variant="reasoning" />
                     )}
                 </ScrollableOverlay>
             </CollapsePanel>
