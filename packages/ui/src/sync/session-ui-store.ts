@@ -131,6 +131,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
         worktreeIntent: worktreeIntentFor(options.worktreeIntent, directory),
         title: options.title,
         initialPrompt: options.initialPrompt,
+        automatic: options.automatic,
       },
       currentSessionId: null,
       currentSessionDirectory: null,

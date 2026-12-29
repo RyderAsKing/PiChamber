@@ -131,6 +131,9 @@ export const MobileShell: React.FC<{ onActiveConnectionDeleted: () => void }> = 
   useCloseOnEscape(sessionsOpen && !isTablet && !page, closeSessions);
   useCloseOnEscape(workspaceOpen && !page, closeWorkspace);
 
+  // Nothing in the chat may take the focus under a drawer: it would raise the keyboard over it.
+  const isChatCovered = (sessionsOpen && !isTablet) || (workspaceOpen && !roomyForPanels);
+
   // Where the chat is, for sheets and pickers over the page: they centre on it, not on the window.
   const leftInset = isTablet && sessionsOpen ? sessionsSize.width : 0;
   const rightInset = roomyForPanels && workspaceOpen ? workspaceSize.width : 0;
@@ -228,7 +231,7 @@ export const MobileShell: React.FC<{ onActiveConnectionDeleted: () => void }> = 
               onOpenWorkspace={() => setWorkspaceOpen(true)}
             />
           )}
-          <main ref={chatRef} className="relative min-h-0 flex-1 touch-pan-x touch-pan-y overflow-hidden" data-page-scroll-lock="true">
+          <main ref={chatRef} inert={isChatCovered} className="relative min-h-0 flex-1 touch-pan-x touch-pan-y overflow-hidden" data-page-scroll-lock="true">
             <ErrorBoundary>
               <MobileChatView />
             </ErrorBoundary>

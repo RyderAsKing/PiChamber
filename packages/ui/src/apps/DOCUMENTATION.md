@@ -16,6 +16,7 @@ In the native apps, `mobileNativeChrome.ts` follows the status bar, foreground a
 - A second finger, `touchcancel` or unmounting puts the panel back where it was. Only a lifted finger changes the open state.
 - `panelSurface.ts` holds the styles of an open and a closed panel. React renders them, and a drag writes to the same elements: nothing renders while the finger moves, and what a drag leaves behind equals what React renders next. Change a panel's resting styles there, not in a component.
 - A tablet panel has two layers. The shell takes the layout width at once, never animated, so the chat reflows one time; the content keeps its full width and slides. While dragged open it shows over the chat from a shell of no width.
+- An open drawer takes the focus from the message box, and the chat under it is `inert`, so nothing there can raise the keyboard over the drawer.
 - Closed panels are `inert`. Phone drawers stay mounted so that they open with their content.
 
 ## Shared Mobile Files and Changes Ownership

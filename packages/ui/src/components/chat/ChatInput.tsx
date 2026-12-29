@@ -162,13 +162,15 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
     return subscribeRuntimeEndpointChanged(reload);
   }, [directory]);
 
-  // Typing goes into the chat just opened. An open session does not raise the
-  // keyboard of a phone; a new one is there to be written.
+  // Typing goes into the chat just opened. On a phone that raises the keyboard,
+  // so there only a new session the user asked for does it: not an open one,
+  // and not the draft the app starts on.
   React.useEffect(() => {
-    if (sessionId ? isMobile : !draft.open) return;
+    if (!sessionId && !draft.open) return;
+    if (isMobile && (sessionId || draft.automatic)) return;
     const frame = requestAnimationFrame(() => box.editorRef.current?.focus({ preventScroll: isMobile }));
     return () => cancelAnimationFrame(frame);
-  }, [box, draft.id, draft.open, isMobile, sessionId]);
+  }, [box, draft.automatic, draft.id, draft.open, isMobile, sessionId]);
 
   const abortPromptSessionId = useSessionUIStore((state) => state.abortPromptSessionId);
   React.useEffect(() => {

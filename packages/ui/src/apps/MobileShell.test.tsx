@@ -148,6 +148,18 @@ test('a drawer follows the finger without rendering the chat, and closes towards
   expect(openPanels()).toEqual([]);
 });
 
+test.each([['Sessions', 180], ['Workspace', -180]])('the %s drawer takes the focus, and with it the keyboard, from the chat', async (name, dx) => {
+  await open(PHONE);
+  on('Send').focus();
+  await swipe(on('Chat'), dx);
+  expect(openPanels()).toEqual([name]);
+  expect(document.activeElement).toBe(document.body);
+  expect(on('Chat').closest('[inert]')).not.toBeNull();
+  await swipe(on(name === 'Sessions' ? 'Close sessions' : 'Close workspace panel'), -dx * 2);
+  expect(openPanels()).toEqual([]);
+  expect(on('Chat').closest('[inert]')).toBeNull();
+});
+
 test.each<[string, () => Promise<void>]>([
   ['a second finger', () => touch(on('Chat'), 'touchstart', [[300, 300], [100, 100]])],
   ['the system taking the touch', () => touch(on('Chat'), 'touchcancel', [])],
