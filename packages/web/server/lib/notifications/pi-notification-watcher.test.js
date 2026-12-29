@@ -43,8 +43,9 @@ const createDaemon = (streamEpoch) => {
   return daemon;
 };
 
-const startWatcher = async ({ settings = {}, notify } = {}) => {
+const startWatcher = async ({ settings = {}, notify, request } = {}) => {
   const daemon = createDaemon('epoch-main');
+  if (request) daemon.request = request;
   const pool = createPiDaemonPool({ getMainRuntime: () => daemon });
   const seen = [];
   const watcher = createPiNotificationWatcher({
@@ -53,6 +54,7 @@ const startWatcher = async ({ settings = {}, notify } = {}) => {
     notify: notify ?? (async (payload) => { seen.push(payload); }),
     retryMs: 1,
     notifyTimeoutMs: 20,
+    titleTimeoutMs: 20,
   });
   afterTest(() => watcher.stop());
   await watcher.start();
@@ -109,6 +111,22 @@ test('names the session by its latest title', async () => {
   const { daemon, shown } = await startWatcher();
   for (const event of [busy, idle, busy, ['session.updated', { title: 'Renamed' }], idle]) daemon.send(...event);
   expect((await shown()).map(({ body }) => body)).toEqual(['Open PiChamber to review the session.', 'Renamed']);
+});
+
+test.each([
+  ['its name', async (command, { directory }) => (
+    command === 'sessions.list' && directory === '/repo'
+      ? { sessions: [{ session: { id: 'other', title: 'Other' } }, { session: { id: 'session-1', title: 'Named before' } }] }
+      : {}
+  ), 'Named before'],
+  ['no name when the daemon fails', () => Promise.reject(new Error('gone')), 'Open PiChamber to review the session.'],
+  ['no name when the daemon does not answer', () => new Promise(() => {}), 'Open PiChamber to review the session.'],
+])('a session named before the watcher connected is shown with %s', async (_case, request, body) => {
+  const seen = [];
+  const { daemon } = await startWatcher({ request, notify: async (payload) => { seen.push(payload.body); } });
+  daemon.send(...busy);
+  daemon.send(...idle);
+  await vi.waitFor(() => expect(seen).toEqual([body]));
 });
 
 describe('settings', () => {
@@ -565,7 +583,7 @@ describe('webhooks and session.input', () => {
     });
 
     const runtime = {
-      request: () => Promise.resolve({}),
+      request,
       subscribe: async (opts) => subscribeSessionDaemon({ endpoint, credential, ...opts }),
     };
     const pool = createPiDaemonPool({ getMainRuntime: () => runtime });
@@ -578,11 +596,12 @@ describe('webhooks and session.input', () => {
       webhookTimeoutMs: 2_000,
     });
     afterTest(() => watcher.stop());
-    await watcher.start();
-
+    // Named before the watcher subscribes, as after a server restart.
     const sessionId = 'real-1';
     await request('sessions.open', { sessionId, directory: pi.project });
     await request('sessions.rename', { sessionId, directory: pi.project, title: 'Real Daemon Turn' });
+    await watcher.start();
+
     const { session } = pi;
     session.turn = async () => {
       session.isStreaming = true;

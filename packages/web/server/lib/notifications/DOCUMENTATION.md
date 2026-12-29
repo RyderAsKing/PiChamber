@@ -24,6 +24,12 @@ terminal boundaries do nothing. Bootstrap snapshots seed activity but never
 notify for old settled work. User interruption settles without notifying.
 Draft sessions (`draft: true`) are ignored.
 
+Alerts name the session. Events only tell of names given while the watcher is
+subscribed, so for any other session it reads the title from the daemon's
+`sessions.list` when an alert that shows it goes out (desktop, or a webhook
+with `includeSessionDetails`). After 2 s, or on failure, the alert goes out
+without a title.
+
 `session.input` (`{ pending: { count, kind, since } }`) emits an `input_needed`
 alert (`input` or `approval`) to the **webhook sink only** — never to the
 desktop `notify` callback, because open desktop/web clients already surface

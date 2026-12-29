@@ -9,9 +9,9 @@ const normalizeDaemonEvent = (frame) => {
   return projectEventFrame(frame);
 };
 
-const notificationPayload = (event, kind, title) => ({
+const notificationPayload = (event, kind) => ({
   title: kind === 'error' ? 'Work failed' : 'Work completed',
-  body: title || 'Open PiChamber to review the session.',
+  body: 'Open PiChamber to review the session.',
   tag: `pichamber:${kind}:${event.sessionId}:${event.sequence}`,
   data: {
     type: kind,
@@ -29,16 +29,26 @@ const parsePendingInput = (pending) => {
   return { count, kind: kind === 'approval' ? 'approval' : 'input', since };
 };
 
-const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted }) => {
+/**
+ * `lookUpTitle(runtime, session)` finds the title of a session that was named
+ * before the watcher subscribed: events only tell of names given since.
+ */
+const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted, lookUpTitle }) => {
   const activeSessions = new Set();
   const titleBySession = new Map();
 
-  const settle = (event, kind) => {
-    if (!activeSessions.delete(event.sessionId)) return;
-    emit(notificationPayload(event, kind, titleBySession.get(event.sessionId)), titleBySession.get(event.sessionId));
+  /** Read the title only once an alert needs it: looking it up lists the session's folder. */
+  const titleReader = ({ sessionId, directory }, runtime) => {
+    const known = titleBySession.get(sessionId);
+    return async () => known || await lookUpTitle(runtime, { sessionId, directory });
   };
 
-  const accept = (event) => {
+  const settle = (event, kind, runtime) => {
+    if (!activeSessions.delete(event.sessionId)) return;
+    emit(notificationPayload(event, kind), titleReader(event, runtime));
+  };
+
+  const accept = (event, runtime) => {
     if (!event || typeof event.sessionId !== 'string') return;
     // A draft session (warmed for a new-session draft, nothing sent yet)
     // only runs its extensions' control commands; that is not work to report.
@@ -74,9 +84,8 @@ const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted }) => {
         since: pending.since,
         sessionId: event.sessionId,
         directory: event.directory,
-        sessionTitle: titleBySession.get(event.sessionId),
         tag: `pichamber:input:${event.sessionId}:${pending.since}`,
-      });
+      }, titleReader(event, runtime));
       return;
     }
     if (event.name === 'assistant.message.start') {
@@ -87,14 +96,14 @@ const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted }) => {
       if (event.payload?.state === 'busy' || event.payload?.state === 'retry') {
         activeSessions.add(event.sessionId);
       } else if (event.payload?.state === 'idle') {
-        settle(event, 'completion');
+        settle(event, 'completion', runtime);
       } else if (event.payload?.state === 'error') {
-        settle(event, 'error');
+        settle(event, 'error', runtime);
       }
       return;
     }
     if (event.name === 'session.error') {
-      settle(event, 'error');
+      settle(event, 'error', runtime);
       return;
     }
     if (event.name === 'session.interrupted') activeSessions.delete(event.sessionId);
@@ -102,8 +111,10 @@ const createPiNotificationTracker = ({ emit, emitInput, onSessionDeleted }) => {
 
   return {
     accept,
-    resetActive: () => {
+    // Nothing is heard while unsubscribed, so a name may change meanwhile.
+    reset: () => {
       activeSessions.clear();
+      titleBySession.clear();
     },
   };
 };
@@ -210,6 +221,7 @@ export const createPiNotificationWatcher = ({
   retryMs = 1_000,
   notifyTimeoutMs = 15_000,
   webhookTimeoutMs = 5_000,
+  titleTimeoutMs = 2_000,
 }) => {
   let stopped = false;
   let started = false;
@@ -243,13 +255,37 @@ export const createPiNotificationWatcher = ({
     return stateLoadPromise;
   };
 
-  const enqueueDesktop = (payload) => {
+  /** Best effort: an alert goes out without a title rather than late or not at all. */
+  const lookUpTitle = async (runtime, { sessionId, directory }) => {
+    if (stopped) return undefined;
+    let timeoutId;
+    const timeout = new Promise((resolve) => {
+      timeoutId = setTimeout(resolve, titleTimeoutMs);
+      timeoutId.unref?.();
+    });
+    try {
+      const listed = await Promise.race([
+        runtime.request('sessions.list', { directory }),
+        timeout,
+        stopSignalPromise,
+      ]);
+      const title = listed?.sessions?.find(({ session }) => session?.id === sessionId)?.session.title;
+      return typeof title === 'string' ? title.trim() : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const enqueueDesktop = (payload, readTitle) => {
     if (typeof notify !== 'function') return;
     desktopChain = desktopChain.then(async () => {
       const settings = await uiSettingsStore.read();
       if (settings.nativeNotificationsEnabled !== true) return;
       if (payload.data.type === 'completion' && settings.notifyOnCompletion === false) return;
       if (payload.data.type === 'error' && settings.notifyOnError === false) return;
+      const body = await readTitle() || payload.body;
       let timeoutId;
       const timeout = new Promise((_, reject) => {
         timeoutId = setTimeout(() => reject(new Error('Notification delivery timed out')), notifyTimeoutMs);
@@ -259,6 +295,7 @@ export const createPiNotificationWatcher = ({
         await Promise.race([
           notify({
             ...payload,
+            body,
             kind: payload.data.type,
             sessionId: payload.data.sessionId,
             directory: payload.data.directory,
@@ -274,7 +311,7 @@ export const createPiNotificationWatcher = ({
     });
   };
 
-  const enqueueWebhook = (alert) => {
+  const enqueueWebhook = (alert, readTitle) => {
     if (stopped || !webhookConfigStore) return;
     if (webhookQueuedCount >= MAX_WEBHOOK_QUEUE) {
       console.warn('[Notifications] webhook queue is full; dropping alert');
@@ -300,6 +337,9 @@ export const createPiNotificationWatcher = ({
         if (stopped) return;
       }
 
+      const sessionTitle = config.includeSessionDetails === true ? await readTitle() : undefined;
+      if (stopped) return;
+
       const send = typeof deliverWebhook === 'function' ? deliverWebhook : sendWebhookNotification;
       let timeoutId;
       const timeout = new Promise((_, reject) => {
@@ -308,7 +348,7 @@ export const createPiNotificationWatcher = ({
       });
       const attempt = Promise.resolve().then(() => send({
         config,
-        alert,
+        alert: { ...alert, sessionTitle },
         publicUrl,
         timeoutMs: webhookTimeoutMs,
         signal: stopController.signal,
@@ -342,19 +382,19 @@ export const createPiNotificationWatcher = ({
   };
 
   const tracker = createPiNotificationTracker({
-    emit: (payload, sessionTitle) => {
-      enqueueDesktop(payload);
+    lookUpTitle,
+    emit: (payload, readTitle) => {
+      enqueueDesktop(payload, readTitle);
       enqueueWebhook({
         event: payload.data.type,
         sessionId: payload.data.sessionId,
         directory: payload.data.directory,
-        sessionTitle,
         tag: payload.tag,
-      });
+      }, readTitle);
     },
-    emitInput: (alert) => {
+    emitInput: (alert, readTitle) => {
       // Open desktop/browser clients already show input-needed alerts locally.
-      enqueueWebhook(alert);
+      enqueueWebhook(alert, readTitle);
     },
     onSessionDeleted: (sessionId) => {
       enqueueSessionForget(sessionId);
@@ -377,7 +417,7 @@ export const createPiNotificationWatcher = ({
       const connection = createDaemonConnection({
         runtime,
         retryMs,
-        onEvent: tracker.accept,
+        onEvent: (event) => tracker.accept(event, runtime),
         recoverPendingInput: Boolean(webhookConfigStore),
       });
       connections.set(key, connection);
@@ -415,7 +455,7 @@ export const createPiNotificationWatcher = ({
         unsubscribePool = null;
         for (const connection of connections.values()) connection.close();
         connections.clear();
-        tracker.resetActive();
+        tracker.reset();
       }
     }).catch((error) => {
       console.warn(`[Notifications] watcher reconcile failed: ${error?.message ?? 'unknown error'}`);
