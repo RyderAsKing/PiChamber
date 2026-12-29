@@ -141,6 +141,11 @@ synchronous packs only for the lazy file viewer.
   `hooks/useQueuedMessageAutoSend.ts` sends the others by the same rules.
 - One send per new-session draft. Its id is recorded before the first await, so
   only that box locks; other sessions and newer drafts stay free.
+- On desktop the first send moves the composer from the middle of the page to
+  its foot (`../composerGlide.ts`). While the new session has no message yet its
+  page keeps the composer where it was, then the docked one slides down from
+  there. Opening another chat does not slide. Phones pin the composer, so it
+  never moves there.
 
 ## Drafts
 
