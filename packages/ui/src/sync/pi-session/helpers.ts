@@ -187,6 +187,8 @@ export const mergeHydratedSession = (
       : {}),
     lifecycle,
     runningCommand,
+    // A retry that ended here must not come back with an older read.
+    retry: (existingIsNewer ? existing : fetched).retry,
     lastSequence: Math.max(fetched.lastSequence, existing.lastSequence),
     messages: new Map(fetched.messages),
     partOrder: new Map(fetched.partOrder),
