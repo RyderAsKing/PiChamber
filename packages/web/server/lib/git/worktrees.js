@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { isPathInside } from '../path-inside.js';
 import {
+  execFileAsync,
   fsp,
   linesOf,
   messageOf,
@@ -31,7 +32,8 @@ const parseWorktreePorcelain = (raw) => raw.split(/\r?\n\r?\n/).flatMap((block) 
   return [{
     worktree: fields.get('worktree'),
     head: fields.get('HEAD'),
-    branch: cleanBranchName(fields.get('branch')),
+    // A jj workspace without commits is on `refs/jj/root`, which is no branch.
+    branch: fields.get('branch')?.startsWith('refs/heads/') ? cleanBranchName(fields.get('branch')) : undefined,
     detached: fields.has('detached'),
     locked: fields.has('locked'),
     prunable: fields.has('prunable'),
@@ -144,23 +146,55 @@ const findRemoteBranchProblem = async (primaryWorktree, { remote, branch, remote
   return null;
 };
 
-export async function getWorktrees(directory) {
+const JJ_TIMEOUT_MS = 5_000;
+
+/**
+ * What Jujutsu (jj) calls the workspaces of a repository it shares with git, by canonical path. jj keeps its
+ * worktrees detached, so this is the only name they have. Empty when jj cannot say.
+ */
+const jjWorkspaceNames = async (primaryRoot) => {
+  if (!fs.existsSync(path.join(primaryRoot, '.jj'))) return new Map();
+  try {
+    // Without --ignore-working-copy, listing would record the user's edits as a jj operation.
+    // The repository is named by -R, not cwd, because Windows would run a jj.exe found in cwd.
+    const { stdout } = await execFileAsync('jj', [
+      '-R', primaryRoot, '--ignore-working-copy', '--no-pager', '--color', 'never',
+      'workspace', 'list', '-T', '"[" ++ json(name) ++ "," ++ json(root) ++ "]\\n"',
+    ], { windowsHide: true, timeout: JJ_TIMEOUT_MS });
+    // jj has no path for a workspace that an older version made.
+    const workspaces = linesOf(stdout).map((line) => JSON.parse(line)).filter(([, root]) => root);
+    return new Map(await Promise.all(workspaces.map(async ([name, root]) => [await canonicalPath(root), name])));
+  } catch {
+    return new Map();
+  }
+};
+
+/** `jjNames` asks jj for names to show, which starts a process; callers after paths or branches leave it out. */
+export async function getWorktrees(directory, { jjNames = false } = {}) {
   const directoryPath = normalizeDirectoryPath(directory);
   if (!directoryPath || !fs.existsSync(directoryPath)) {
     throw new Error('Git worktree directory does not exist');
   }
 
   const primaryCanonical = await canonicalPath(await resolvePrimaryWorktreeRoot(directoryPath));
-  return Promise.all((await listWorktreeEntries(directoryPath)).map(async (entry) => ({
-    head: entry.head || '',
-    name: path.basename(entry.worktree),
-    branch: entry.branch || null,
-    path: entry.worktree,
-    isPrimary: await canonicalPath(entry.worktree) === primaryCanonical,
-    detached: entry.detached || !entry.branch,
-    locked: entry.locked,
-    prunable: entry.prunable,
-  })));
+  const [entries, names] = await Promise.all([
+    listWorktreeEntries(directoryPath),
+    jjNames ? jjWorkspaceNames(primaryCanonical) : new Map(),
+  ]);
+  return Promise.all(entries.map(async (entry) => {
+    const canonical = await canonicalPath(entry.worktree);
+    const isPrimary = canonical === primaryCanonical;
+    return {
+      head: entry.head || '',
+      name: (!isPrimary && names.get(canonical)) || path.basename(entry.worktree),
+      branch: entry.branch || null,
+      path: entry.worktree,
+      isPrimary,
+      detached: entry.detached || !entry.branch,
+      locked: entry.locked,
+      prunable: entry.prunable,
+    };
+  }));
 }
 
 const readWorktreeInput = (input) => {

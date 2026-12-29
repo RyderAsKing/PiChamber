@@ -12,8 +12,8 @@ export type WorktreesByProject = ReadonlyMap<string, readonly GitWorktree[]>;
 
 const HOME_PROJECT: SidebarProject = { id: HOME_PROJECT_ID, normalizedPath: '~', label: 'No folder' };
 
-export const worktreeLabel = (worktree: GitWorktree): string =>
-  worktree.branch || (worktree.detached ? 'Detached HEAD' : worktree.name);
+/** A worktree without a branch goes by its name, which tells several of them apart. */
+export const worktreeLabel = (worktree: GitWorktree): string => worktree.branch || worktree.name;
 
 const contains = (root: string, directory: string) => directory === root || directory.startsWith(root === '/' ? '/' : `${root}/`);
 

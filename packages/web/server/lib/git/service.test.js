@@ -239,6 +239,31 @@ describe('worktrees', () => {
     ]);
   });
 
+  it.skipIf(process.platform === 'win32').each([
+    ['their jj workspace', { jjNames: true }, (linked) => [['old', null], ['default', repo.dir], ['my review', linked]], 'my review'],
+    ['their folder when jj fails', { jjNames: true }, () => null, 'linked'],
+    ['their folder unless jj is asked', undefined, (linked) => [['my review', linked]], 'linked'],
+  ])('are named after %s', async (_, options, workspaces, name) => {
+    const linked = path.join(folder(), 'linked');
+    repo.git('worktree', 'add', '--detach', linked, 'HEAD');
+    // Where jj leaves a workspace that has no commit yet.
+    repo.git('-C', linked, 'symbolic-ref', 'HEAD', 'refs/jj/root');
+    fs.mkdirSync(path.join(repo.dir, '.jj'));
+    const bin = folder();
+    const answer = workspaces(linked)?.map((workspace) => JSON.stringify(workspace)).join('\n');
+    fs.writeFileSync(path.join(bin, 'answer'), answer ?? '');
+    // Like jj, it knows the repository by -R; it refuses to answer when it would record the user's edits.
+    fs.writeFileSync(path.join(bin, 'jj'), `#!/bin/sh
+case "$*" in "-R ${repo.dir} --ignore-working-copy "*) ;; *) exit 1 ;; esac
+${answer ? `cat "${path.join(bin, 'answer')}"` : 'exit 1'}
+`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    expect(await getWorktrees(repo.dir, options)).toEqual([
+      expect.objectContaining({ name: path.basename(repo.dir), isPrimary: true }),
+      expect.objectContaining({ name, path: linked, branch: null, detached: true }),
+    ]);
+  });
+
   describe('are filed under an id the project cannot choose', () => {
     const under = (id) => path.join(dataDir, 'worktree', id);
     const remember = (content) => {
