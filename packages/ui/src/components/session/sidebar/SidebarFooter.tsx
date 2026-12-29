@@ -7,6 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { UpdateDialog } from '@/components/ui/UpdateDialog';
 import { useUIStore } from '@/stores/useUIStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
+import { sidebarRowIconClassName, sidebarRowLabelClassName } from './utils';
 
 const FooterButton: React.FC<{ icon: IconName; label: string; onClick: () => void }> = ({ icon, label, onClick }) => (
   <Tooltip>
@@ -15,7 +16,7 @@ const FooterButton: React.FC<{ icon: IconName; label: string; onClick: () => voi
         type="button"
         onClick={onClick}
         aria-label={label}
-        className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-interactive-hover/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
       >
         <Icon name={icon} className="size-4" />
       </button>
@@ -52,7 +53,7 @@ const UpdateButton: React.FC = () => {
       <Button
         type="button"
         size="xs"
-        className="ml-auto border-[var(--status-info-border)] bg-[var(--status-info-background)] text-[var(--status-info)] hover:bg-[var(--status-info-background)]/80 hover:text-[var(--status-info)] dark:border-[var(--status-info-border)] dark:bg-[var(--status-info-background)] dark:hover:bg-[var(--status-info-background)]/80"
+        className="mr-1 border-[var(--status-info-border)] bg-[var(--status-info-background)] text-[var(--status-info)] hover:bg-[var(--status-info-background)]/80 hover:text-[var(--status-info)] dark:border-[var(--status-info-border)] dark:bg-[var(--status-info-background)] dark:hover:bg-[var(--status-info-background)]/80"
         onClick={() => void show()}
       >
         Update
@@ -63,10 +64,17 @@ const UpdateButton: React.FC = () => {
 };
 
 export const SidebarFooter: React.FC<{ onOpenSettings: (page?: string) => void }> = ({ onOpenSettings }) => (
-  <div className="flex shrink-0 items-center justify-start gap-1 px-3 py-2">
-    <FooterButton icon="settings-3" label="Settings" onClick={() => onOpenSettings()} />
+  <div className="flex shrink-0 items-center gap-0.5 px-2 py-2">
+    <button
+      type="button"
+      onClick={() => onOpenSettings()}
+      className="mr-auto inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+    >
+      <Icon name="settings-3" className={sidebarRowIconClassName} />
+      <span className={sidebarRowLabelClassName}>Settings</span>
+    </button>
+    <UpdateButton />
     <FooterButton icon="command" label="Shortcuts" onClick={() => useUIStore.getState().toggleHelpDialog()} />
     <FooterButton icon="information" label="About PiChamber" onClick={() => onOpenSettings('about')} />
-    <UpdateButton />
   </div>
 );

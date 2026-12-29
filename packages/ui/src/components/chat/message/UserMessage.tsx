@@ -1,6 +1,5 @@
 import React from 'react';
 import type { Part, TextPart } from '@/lib/chat/types';
-import { Icon } from '@/components/icon/Icon';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { useDeviceInfo } from '@/lib/device';
 import { messageText } from '@/lib/messages/messageText';
@@ -19,7 +18,7 @@ const isAttachment = (part: Part): part is MessageFilePart => part.type === 'fil
 
 const BUBBLE_STYLE = {
   backgroundColor: 'var(--chat-user-message-bg)',
-  borderRadius: 'var(--radius-xl)',
+  borderRadius: '1.125rem',
   borderBottomRightRadius: 'var(--radius-sm)',
 };
 
@@ -39,7 +38,7 @@ export const UserMessage = React.memo(({ message: { info, parts } }: { message: 
   const alwaysShowActions = isMobile || isTablet;
 
   return (
-    <div className={cn('group w-full', isMobile ? 'pt-2' : 'pb-2 pt-4')} data-message-id={info.id}>
+    <div className={cn('group w-full', isMobile ? 'pt-2' : 'pt-4')} data-message-id={info.id}>
       <div className="chat-message-column">
         <div
           className={cn(
@@ -54,7 +53,7 @@ export const UserMessage = React.memo(({ message: { info, parts } }: { message: 
             {texts.length > 0 ? (
               <div
                 style={BUBBLE_STYLE}
-                className={cn('max-w-full border border-primary/5 shadow-none', isMobile ? 'px-3 py-2' : 'px-5 pb-4 pt-3')}
+                className={cn('max-w-full', isMobile ? 'px-3.5 py-2' : 'px-4 py-2.5')}
               >
                 <div className="w-full overflow-hidden text-base leading-relaxed text-foreground [contain:layout]">
                   {texts.map((part) => <UserTextPart key={part.id} part={part} />)}
@@ -74,7 +73,6 @@ export const UserMessage = React.memo(({ message: { info, parts } }: { message: 
                       className="mr-1 flex items-center gap-1 typography-meta tabular-nums text-subtle-foreground"
                       aria-label={`Message time: ${timestamp}`}
                     >
-                      <Icon name="time" className="size-3" />
                       <span>{timestamp}</span>
                     </span>
                   ) : null}

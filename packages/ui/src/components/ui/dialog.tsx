@@ -154,7 +154,7 @@ function DialogTitle({
   return (
     <BaseDialog.Title
       data-slot="dialog-title"
-      className={cn("typography-markdown leading-none font-semibold text-foreground", className)}
+      className={cn("typography-ui-header leading-tight font-semibold text-foreground", className)}
       {...props}
     />
   )

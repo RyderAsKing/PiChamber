@@ -95,11 +95,11 @@ export function ComposerText({
         spellCheck={isMobile}
         // Phones let the text grow until the box fills its screen, short of
         // the header by a few pixels; the line limit is for tall tablets.
-        maxLines={isMobile ? 16 : 5}
+        maxLines={isMobile ? 16 : isInline ? 5 : 10}
         boundSelector={isMobile ? '[data-composer-bound]' : undefined}
         boundGapPx={4}
         className={cn(
-          'relative z-10 typography-markdown md:typography-ui-label',
+          'relative z-10 typography-markdown',
           isInline ? 'min-h-0 px-1.5 py-1.5' : 'min-h-[52px] px-3',
           isMobile && (hasFiles ? 'pt-1 pb-2.5' : 'py-2.5'),
           !isMobile && !isInline && (hasFiles ? 'pt-1.5 pb-2' : 'pt-3 pb-2'),

@@ -142,7 +142,7 @@ export const PendingChangesBar: React.FC<{ align?: 'start' | 'end' }> = React.me
         <div className="relative" ref={popoverRef}>
             <button
                 type="button"
-                className="flex min-w-0 max-w-full items-center gap-1 text-left text-muted-foreground"
+                className="flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full px-2 text-left text-muted-foreground outline-none transition-colors hover:bg-interactive-hover focus-visible:bg-interactive-active aria-expanded:bg-interactive-hover"
                 onClick={() => setIsExpanded((value) => !value)}
                 aria-expanded={isExpanded}
             >

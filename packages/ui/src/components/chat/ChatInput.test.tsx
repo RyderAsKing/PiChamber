@@ -379,7 +379,7 @@ test('a waiting follow-up taken back for editing keeps what is being typed, and 
     await type('later');
     await press('Enter');
     await type(typed);
-    await page.click('Edit');
+    await page.click('Edit follow-up');
     await settle();
     const now = [text, queued(), page.has('Run command')];
     await write('');

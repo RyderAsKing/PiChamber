@@ -35,11 +35,11 @@ transitional states.
 
 | Class | Desktop | Mobile | Use |
 |---|---|---|---|
-| `typography-ui-header` | 15px | 14px | Panel and dialog titles |
-| `typography-ui-label` | 14px | 13px | Row titles, menu items, buttons |
-| `typography-meta` | 13px | 13px | Secondary lines, compact controls (composer pickers, `xs` buttons) |
+| `typography-ui-header` | 15px | 15px | Panel and dialog titles |
+| `typography-ui-label` | 13.5px | 13.5px | Row titles, menu items, buttons, inputs, tool rows, the turn's "Worked for" line |
+| `typography-meta` | 12.5px | 12.5px | Secondary lines, compact controls (composer pickers, `xs` buttons) |
 | `typography-micro` | 12px | 12px | Timestamps, counts, badges, shortcuts |
-| `typography-markdown` | 14px | 14px | Reply text, tool rows, the turn's "Worked for" line |
+| `typography-markdown` | 14.5px | 14.5px | Reply text and the composer's text, so what is read stands a step above the interface around it |
 | `typography-code` | 13px | 12px | Code and command output blocks |
 
 These follow the user's font-size setting; fixed sizes (`text-xs`,
@@ -63,6 +63,15 @@ translucent fills read the same on the page, the sidebar, and cards, so do
 not paint an opaque hover or border of your own. A theme's translucent
 `selection` is kept, since themes tint it on purpose. Text is never derived
 this way.
+
+The open item on the app's frame (a session row, a settings page, a panel rail
+button) uses the `selected-raised` utility instead of a selection fill. Its fill
+and hairline come from `raisedSelection` in the same file: a lifted sheet in
+light themes, ink in dark ones. Raise one item per list; a quieter choice beside
+it, such as the picked folder, takes the flat `interactive.active`.
+
+The highlighted item of a menu or select uses `interactive.active`. Menus sit on
+an elevated surface, where the hover step is too faint to follow by keyboard.
 
 ### Status
 

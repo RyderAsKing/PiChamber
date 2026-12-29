@@ -45,7 +45,7 @@ export const OtherSessionsNeedInput: React.FC<{ sessions: ReadonlyArray<SessionN
   <div
     role="region"
     aria-label="Other sessions need input"
-    className="overflow-hidden rounded-xl border border-border/80 bg-card p-1.5 shadow-md"
+    className="input-card overflow-hidden rounded-[1.25rem] p-1.5"
   >
     <ul className="flex flex-col">
       {sessions.slice(0, MAX_SHOWN).map((session) => <Row key={session.sessionId} session={session} />)}

@@ -106,7 +106,6 @@ const Footer: React.FC<Pick<AssistantMessageProps, 'message' | 'isLatest' | 'thi
                 className="message-footer__timestamp flex items-center gap-1 tabular-nums"
                 aria-label={`Message time: ${timestamp}`}
               >
-                <Icon name="time" className="h-3.5 w-3.5" />
                 <span className="message-footer__label">{timestamp}</span>
               </span>
             </TooltipTrigger>

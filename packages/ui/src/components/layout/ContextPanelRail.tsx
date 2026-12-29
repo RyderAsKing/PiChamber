@@ -106,9 +106,9 @@ const RailButton: React.FC<{
           aria-label={count > 0 ? `${label}, ${countLabel ?? count}` : label}
           aria-pressed={active}
           className={cn(
-            'flex h-9 w-9 touch-none select-none items-center justify-center rounded-md transition-colors',
+            'flex h-9 w-9 touch-none select-none items-center justify-center rounded-lg transition-colors',
             active
-              ? 'bg-interactive-selection text-foreground'
+              ? 'selected-raised'
               : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
           )}
         >
@@ -120,7 +120,7 @@ const RailButton: React.FC<{
           ) : dot ? (
             <span aria-hidden="true" className={cn('absolute right-1 top-1 h-1.5 w-1.5 rounded-full', DOT_CLASS[dot])} />
           ) : count > 0 ? (
-            <span aria-hidden="true" className={cn(badgeClass, '-right-0.5 -top-0.5 bg-[var(--status-info-background)] font-semibold text-status-info')}>
+            <span aria-hidden="true" className={cn(badgeClass, 'right-0 top-0 bg-sidebar bg-[linear-gradient(var(--status-info-background),var(--status-info-background))] font-semibold text-status-info')}>
               {count > 99 ? '99+' : count}
             </span>
           ) : null}
@@ -280,7 +280,7 @@ export const ContextPanelRail: React.FC = () => {
   const surfaceCount = items.length - rail.length;
 
   return (
-    <nav aria-label="Panel surfaces" className="flex h-full w-11 flex-shrink-0 flex-col items-center gap-1 bg-background py-2">
+    <nav aria-label="Panel surfaces" className="flex h-full w-11 flex-shrink-0 flex-col items-center gap-1 pb-1 pt-0.5">
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={items.slice(0, surfaceCount).map((item) => item.id)} strategy={verticalListSortingStrategy}>
           {buttons.slice(0, surfaceCount)}

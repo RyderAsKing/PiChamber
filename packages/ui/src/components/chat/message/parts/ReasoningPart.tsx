@@ -159,7 +159,7 @@ const ReasoningPart: React.FC<ReasoningPartProps> = ({ part, isStreaming: isMess
                     </div>
                     <MinDurationShineText
                         active={isStreaming}
-                        className="flex h-5 items-center typography-markdown font-medium text-[length:var(--text-markdown)] leading-none tracking-normal"
+                        className="flex h-5 items-center typography-ui-label font-medium !leading-none"
                         style={TOOL_NORMAL_TITLE_STYLE}
                         title="Thinking"
                     >

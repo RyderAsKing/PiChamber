@@ -3,13 +3,11 @@ import type { CSSProperties } from 'react';
 import { toolDisplayStyles } from '@/lib/typography';
 import { cn } from '@/lib/utils';
 
-// Tool rows mix 15px sans titles with 13px mono metadata. Keep both on the
-// same 20px line box so flex centering does not pull descriptions or timers
-// toward the top beside a taller desktop title line.
-const TOOL_ROW_TEXT_CLASS = '!text-[length:var(--text-markdown)] !leading-5 tracking-normal';
-export const TOOL_ROW_TITLE_CLASS = cn('typography-markdown font-medium', TOOL_ROW_TEXT_CLASS);
-// Tool target: mono 13px leading-5.
-// Action stays sans markdown (15px); target uses semantic code size (13px).
+// Tool rows mix a sans title with mono metadata. Keep both on the same 20px
+// line box so flex centering does not pull descriptions or timers toward the
+// top beside a taller desktop title line. The title is label sized, a step
+// below the reply text, so what a turn did stays quieter than what it said.
+export const TOOL_ROW_TITLE_CLASS = 'typography-ui-label !leading-5 font-medium';
 export const TOOL_ROW_DESCRIPTION_CLASS = cn('typography-code font-mono', '!text-[length:var(--text-code)] !leading-5 tracking-normal');
 
 export const TOOL_COLLAPSED_CUSTOM_STYLE: CSSProperties = {

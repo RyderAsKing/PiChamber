@@ -43,7 +43,7 @@ const SortableChip = ({ starter, onInsert, onRemove }: { starter: Starter; onIns
         {...listeners}
         onClick={onInsert}
         // Starters stay quiet under the composer: no fill or border until hovered.
-        className="group inline-flex touch-none select-none items-center gap-1.5 rounded-full border border-transparent px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-[var(--interactive-hover)] hover:text-foreground"
+        className="group inline-flex touch-none select-none items-center gap-1.5 rounded-full border border-transparent px-2.5 py-1.5 typography-meta text-muted-foreground transition-colors hover:bg-[var(--interactive-hover)] hover:text-foreground"
       >
         <Icon name={starter.icon} className="h-3.5 w-3.5 shrink-0 opacity-70 transition-opacity group-hover:opacity-100" />
         <span className="whitespace-nowrap">{starter.label}</span>
@@ -163,7 +163,7 @@ const Chips = ({ onInsert, className }: DraftPresetChipsProps) => {
       onDragCancel={() => setIsDragging(false)}
       onDragEnd={drop}
     >
-      <div className={cn('flex flex-wrap items-center justify-center gap-2', className)}>
+      <div className={cn('flex flex-wrap items-center justify-center gap-1', className)}>
         {[global, project].map((starters, group) => (
           <SortableContext key={group} items={starters} strategy={rectSortingStrategy}>
             {starters.map((starter) => (

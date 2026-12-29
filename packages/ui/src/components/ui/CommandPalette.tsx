@@ -240,7 +240,7 @@ const CommandPaletteDialog: React.FC<{ onOpenChangeComplete: (open: boolean) => 
                         {row.detail ? <MiddleTruncate value={row.detail} /> : null}
                         {row.branch ? (
                           <span className="inline-flex min-w-0 items-center gap-1">
-                            <Icon name="git-branch" className="size-3 shrink-0" />
+                            <Icon name="git-branch" className="size-3.5 shrink-0" />
                             <MiddleTruncate value={row.branch} />
                           </span>
                         ) : null}

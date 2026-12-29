@@ -1,10 +1,10 @@
-import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
+import type { ReactNode } from 'react';
 
 /**
- * File icon that carries upload progress itself: dim and desaturated when
- * empty, lighting up to full color as `progress` reaches 100. Opacity and
+ * File icon or picture that carries upload progress itself: dim and desaturated
+ * when empty, lighting up to full color as `progress` reaches 100. Opacity and
  * `saturate()` are composited cheaply, and progress arrives at
- * whole-percentage steps, so each update repaints one 24px icon at most.
+ * whole-percentage steps, so each update repaints one small icon at most.
  */
 const clampUploadProgress = (progress: number | null): number | null =>
   progress === null ? null : Math.min(100, Math.max(0, progress));
@@ -12,10 +12,12 @@ const clampUploadProgress = (progress: number | null): number | null =>
 export function UploadProgressIcon({
   filename,
   progress,
+  children,
 }: {
   filename: string;
   /** 0-100, or null while the size is indeterminate (e.g. preparing). */
   progress: number | null;
+  children: ReactNode;
 }) {
   const clamped = clampUploadProgress(progress);
   return (
@@ -25,10 +27,10 @@ export function UploadProgressIcon({
       aria-valuemin={0}
       aria-valuemax={100}
       {...(clamped !== null ? { 'aria-valuenow': clamped } : {})}
-      className="relative block size-6 shrink-0"
+      className="block shrink-0"
     >
       <span
-        className="block size-6"
+        className="block"
         style={
           clamped === null
             ? undefined
@@ -38,7 +40,7 @@ export function UploadProgressIcon({
               }
         }
       >
-        <FileTypeIcon filePath={filename} className="size-6 shrink-0" />
+        {children}
       </span>
     </span>
   );

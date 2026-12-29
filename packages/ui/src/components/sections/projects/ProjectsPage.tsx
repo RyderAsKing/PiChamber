@@ -159,7 +159,7 @@ export const ProjectsPage: React.FC = () => {
               onChange={(event) => setProjectQuery(event.target.value)}
               placeholder="Search projects"
               aria-label="Search projects"
-              className="h-9 w-[18rem] max-w-full pl-8"
+              className="h-8 w-[18rem] max-w-full pl-8"
             />
             {projectQuery ? (
               <button

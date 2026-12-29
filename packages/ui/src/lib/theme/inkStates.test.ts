@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { generateThemeCss } from './cssGenerator';
-import { withInkStates } from './inkStates';
+import { raisedSelection, withInkStates } from './inkStates';
 import { themes } from './themes';
 
 const byId = (id: string) => {
@@ -43,6 +43,32 @@ describe('withInkStates', () => {
         expect({ theme: theme.metadata.id, name, value: /^#[0-9a-f]{8}$/i.test(value ?? '') })
           .toEqual({ theme: theme.metadata.id, name, value: true });
       }
+    }
+  });
+});
+
+describe('raisedSelection', () => {
+  test('lifts a light theme onto its brightest surface', () => {
+    const nightowl = byId('nightowl-light');
+    expect(raisedSelection(nightowl)?.fill).toBe(nightowl.colors.surface.elevated);
+
+    // Gruvbox's elevated surface is darker than its page.
+    const gruvbox = byId('gruvbox-light');
+    expect(raisedSelection(gruvbox)?.fill).toBe(gruvbox.colors.surface.background);
+  });
+
+  test('fills a dark theme with its text colour, since its surfaces can be darker than the frame', () => {
+    expect(raisedSelection(byId('pichamber-dark'))).toEqual({
+      fill: 'rgb(220 220 224 / 0.13)',
+      shadow: 'inset 0 0 0 1px rgb(220 220 224 / 0.05)',
+    });
+  });
+
+  test('every built-in theme declares the raised row', () => {
+    for (const theme of themes) {
+      const css = generateThemeCss(theme);
+      expect({ theme: theme.metadata.id, fill: /--interactive-raised: \S/.test(css), shadow: /--interactive-raised-shadow: \S/.test(css) })
+        .toEqual({ theme: theme.metadata.id, fill: true, shadow: true });
     }
   });
 });

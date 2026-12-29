@@ -81,8 +81,8 @@ test('commands: one row per name, picked by key or click', async () => {
   await show('command');
   // An extension's command runs before a prompt of the same name, and PiChamber's own before both.
   expect(rows()).toEqual([
-    '>/compactSystemCompress session history using AI to reduce context size', '/deployPrompt', '/redoSystemRedo previously undone messages',
-    '/reviewExtensionReview with a crew', '/skill:reviewSkill', '/timelineSystemOpen the conversation timeline', '/undoSystemUndo the last message',
+    '>/compactCompress session history using AI to reduce context sizeSystem', '/deployPrompt', '/redoRedo previously undone messagesSystem',
+    '/reviewReview with a crewExtension', '/skill:reviewSkill', '/timelineOpen the conversation timelineSystem', '/undoUndo the last messageSystem',
   ]);
   expect(await press('ArrowUp', 'Enter', 'ArrowDown', 'ArrowDown', 'Tab')).toEqual([true, true, true, true, true]);
   await page.click(page.select('[role=option]')[3]!);
@@ -98,7 +98,7 @@ test('commands: one row per name, picked by key or click', async () => {
 test('commands of PiChamber need an open session', async () => {
   useSessionUIStore.setState({ currentSessionId: null });
   await show('command');
-  expect(rows()).toEqual(['>/deployPrompt', '/reviewExtensionReview with a crew', '/skill:reviewSkill', '/undoExtensionNot this one']);
+  expect(rows()).toEqual(['>/deployPrompt', '/reviewReview with a crewExtension', '/skill:reviewSkill', '/undoNot this oneExtension']);
   await page.unmount();
 });
 
@@ -118,7 +118,7 @@ test('the editor announces the selected row, and Enter without one belongs to th
 
 test('snippets: the project\'s first, by name or alias, and a new one on request', async () => {
   await show('snippet');
-  expect(rows()).toEqual(['Create a new snippetSave reusable text for the # picker', '>#zoneProjectTime zone', '#headerGlobalA  header', '#new-snippetGlobaly']);
+  expect(rows()).toEqual(['Create a new snippetSave reusable text for the # picker', '>#zoneTime zoneProject', '#headerA  headerGlobal', '#new-snippetyGlobal']);
   await retype('snippet', 'hd');
   await press('Enter');
   await retype('snippet', 'head');

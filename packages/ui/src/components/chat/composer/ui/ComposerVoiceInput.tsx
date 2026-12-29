@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import type { DictationState } from '@/lib/dictation/dictation-state';
 import { cn } from '@/lib/utils';
 import { ComposerVoiceVisualizer } from './ComposerVoiceVisualizer';
-import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
+import { COMPOSER_ICON_CLASS, COMPOSER_PRIMARY_CLASS, composerControlClass, composerIconButtonClass } from './footerControls';
 
 interface ComposerVoiceInputProps {
   state: DictationState;
@@ -37,7 +37,7 @@ export function ComposerVoiceActions({ state, elapsedSeconds, isMobile, onCancel
         type="button"
         variant="ghost"
         size="icon"
-        className={composerControlClass(isMobile)}
+        className={composerIconButtonClass(isMobile)}
         onClick={onCancel}
         title="Cancel dictation"
         aria-label="Cancel dictation"
@@ -48,7 +48,7 @@ export function ComposerVoiceActions({ state, elapsedSeconds, isMobile, onCancel
         type="button"
         variant="ghost"
         size="icon"
-        className={cn(composerControlClass(isMobile), 'text-primary hover:text-primary')}
+        className={cn(composerControlClass(isMobile), COMPOSER_PRIMARY_CLASS)}
         onClick={onDone}
         disabled={!recording}
         title="Finish dictation"

@@ -48,7 +48,7 @@ export default function SubagentsArtifact({ part, directory }: TurnArtifactProps
           </Button>
         ) : null}
       </header>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
+      <div className="item-card-grid">
         {details.runs.map((run, index) => (
           <ItemCard key={index} item={runItem(run, 'run')} onOpen={openRun ? () => openRun(index) : undefined} />
         ))}

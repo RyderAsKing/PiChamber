@@ -73,7 +73,7 @@ function WorktreeToggle({ target: { newWorktree, setNewWorktree }, isPhone = fal
         <Button
           variant={isPhone ? 'ghost' : 'chip'}
           size="xs"
-          className={isPhone ? 'min-w-0 max-w-[48vw] shrink aria-pressed:bg-interactive-hover aria-pressed:text-foreground sm:max-w-none' : 'shrink-0'}
+          className={isPhone ? 'min-w-0 max-w-[48vw] shrink aria-pressed:bg-interactive-hover aria-pressed:text-foreground sm:max-w-none' : 'shrink-0 font-normal not-aria-pressed:border-transparent not-aria-pressed:text-muted-foreground'}
           aria-pressed={newWorktree}
           onClick={() => setNewWorktree(!newWorktree)}
         >
@@ -199,7 +199,7 @@ function PhoneTarget({ target, changes }: { target: Target; changes: React.React
   const { isDraft, projects, project, branch, branches, hasBranches, pickProject, pickBranch } = target;
   const [picking, setPicking] = React.useState<'project' | 'branch' | null>(null);
   const close = () => setPicking(null);
-  const arrow = <Icon name="arrow-down-s" className="size-3 shrink-0 text-muted-foreground" />;
+  const arrow = <Icon name="arrow-down-s" className="size-3.5 shrink-0 text-muted-foreground" />;
 
   if (!isDraft) {
     return (

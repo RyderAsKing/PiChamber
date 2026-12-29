@@ -142,11 +142,13 @@ interface SidebarHeaderProps {
   search: SidebarSearch;
   /** Absent in the view that picks its folder another way. */
   folderFilter: SidebarFolderFilter | null;
+  /** False in Workspace, whose folder list right under the header ends with an Add folder row. */
+  offerAddFolder: boolean;
   onOpenSettings: (page?: string) => void;
 }
 
 /** The sidebar's actions, search and folder filter; on phones also its title. */
-export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilter, onOpenSettings }) => {
+export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilter, offerAddFolder, onOpenSettings }) => {
   const { mobileVariant } = useSidebar();
   const openUpdate = useMobileAppActions()?.openUpdate;
   const selecting = useSessionMultiSelectStore((state) => state.enabled);
@@ -158,21 +160,20 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilt
   return (
     <div className={cn('shrink-0 select-none px-2', !mobileVariant && 'py-1')}>
       <div className={cn('flex flex-col', !mobileVariant && 'min-h-8 gap-1')}>
-        {/* Desktop px-2 puts the outer icons on the session rows' content edges. */}
-        <div className={cn('flex items-center justify-between', mobileVariant ? 'h-[var(--oc-header-height,56px)] gap-1' : 'min-h-8 gap-2 px-2')}>
+        {/* Desktop px-3 and pr-2 put the label and the last icon on the session rows' content edges. */}
+        <div className={cn('flex items-center justify-between', mobileVariant ? 'h-[var(--oc-header-height,56px)] gap-1' : 'min-h-8 gap-2 pl-3 pr-2')}>
           {mobileVariant ? (
             <h2 className="truncate pl-2 typography-ui-header font-semibold text-foreground">Sessions</h2>
           ) : (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <HeaderAction icon="folder-add" label="Add folder" onClick={() => sessionEvents.requestDirectoryDialog()} />
-              <HeaderAction icon="archive" label="Archive" onClick={() => setArchivePageOpen(true)} />
-            </div>
+            <h2 className="truncate typography-ui-label font-medium text-muted-foreground">{offerAddFolder ? 'Sessions' : 'Folders'}</h2>
           )}
-          <div className={cn('flex shrink-0 items-center', mobileVariant ? 'gap-1' : 'gap-1.5')}>
+          <div className="flex shrink-0 items-center gap-1">
             {mobileVariant ? <HeaderAction icon="settings-3" label="Settings" onClick={() => onOpenSettings()} /> : null}
             {mobileVariant && openUpdate ? <HeaderAction icon="download" label="Update" onClick={openUpdate} /> : null}
+            {!mobileVariant && offerAddFolder ? <HeaderAction icon="folder-add" label="Add folder" onClick={() => sessionEvents.requestDirectoryDialog()} /> : null}
             {/* All folders and one more would offer the same list twice. */}
             {folderFilter && folderFilter.options.length > 2 ? <FolderFilterMenu filter={folderFilter} /> : null}
+            {mobileVariant ? null : <HeaderAction icon="archive" label="Archive" onClick={() => setArchivePageOpen(true)} />}
             <HeaderAction
               icon="search"
               label="Search sessions"

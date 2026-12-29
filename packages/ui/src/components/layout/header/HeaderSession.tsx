@@ -91,33 +91,31 @@ export const HeaderSession: React.FC<{ open: ReturnType<typeof useOpenSession> }
 
   const location = getHeaderLocationLabel(project, directory, homeDirectory);
   const title = sessionId ? getSessionDisplayTitle(session, 'Untitled session') : isDraft ? 'New session' : location ?? 'PiChamber';
-  const titleClassName = 'min-w-0 truncate typography-ui-label text-foreground';
+  const titleClassName = 'min-w-0 truncate typography-ui-label font-medium text-foreground';
 
   return (
     <>
-      <div className="flex min-w-0 items-center gap-1.5 px-1 leading-tight">
+      <div className="flex min-w-0 items-center gap-2.5 px-1 leading-tight">
         {isRenaming ? (
           <SessionRenameForm sessionId={sessionId} title={session?.title?.trim() || title} onDone={() => setRenamingId(null)} />
         ) : sessionId ? (
-          <>
+          <span className="flex min-w-0 items-center gap-1.5">
             <GeneratedSessionTitle sessionId={sessionId} title={title} className={titleClassName} />
             <RegenerateSessionTitleButton sessionId={sessionId} {...(directory ? { directory } : {})} />
             <SessionSandboxMark sessionId={sessionId} />
-          </>
+          </span>
         ) : <span className={titleClassName}>{title}</span>}
         {location || branch ? (
-          <>
-            <span aria-hidden="true" className="h-3 w-px shrink-0 bg-border" />
-            <span className="flex min-w-0 items-center gap-1.5 truncate typography-ui-label text-subtle-foreground">
-              {location ? <span className="truncate">{location}</span> : null}
-              {branch ? (
-                <span className="inline-flex min-w-0 items-center gap-0.5">
-                  <Icon name="git-branch" className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{branch}</span>
-                </span>
-              ) : null}
-            </span>
-          </>
+          // Gives up room before the title, and its branch before its folder.
+          <span className="flex min-w-0 shrink-[2] items-center gap-2.5 truncate typography-meta text-muted-foreground">
+            {location ? <span className="max-w-48 shrink-0 truncate">{location}</span> : null}
+            {branch ? (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <Icon name="git-branch" className="size-3.5 shrink-0" />
+                <span className="truncate">{branch}</span>
+              </span>
+            ) : null}
+          </span>
         ) : null}
       </div>
       {sessionId && !isRenaming ? (

@@ -141,7 +141,7 @@ export function ResourceListPage<T extends ResourceItem>({
               onChange={(event) => setQuery(event.target.value)}
               placeholder={`Search ${plural}`}
               aria-label={`Search ${plural}`}
-              className="h-9 w-[15rem] max-w-full pl-8"
+              className="h-8 w-[15rem] max-w-full pl-8"
             />
             {query ? (
               <button

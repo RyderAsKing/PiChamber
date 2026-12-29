@@ -316,7 +316,7 @@ describe('reading', () => {
     storage?.setItem('ui-store', { state: { fontSize: 200, padding: 50 }, version: 22 });
     await settle(() => useUIStore.persist.rehydrate());
     const drawn = () => ['--text-ui-label', '--line-height-normal'].map((name) => document.documentElement.style.getPropertyValue(name));
-    expect(drawn()).toEqual(['1.75rem', '1.388']);
+    expect(drawn()).toEqual(['1.6875rem', '1.388']);
 
     useUIStore.getState().setFontSize(100);
     useUIStore.getState().setPadding(100);

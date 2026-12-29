@@ -231,7 +231,7 @@ export const ExtensionItems: React.FC<{
     const openerFor = (item: ExtensionItem) => (onOpenItem && canOpenItem(item) ? () => onOpenItem(item) : undefined);
     if (layout === 'cards') {
         return (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
+            <div className="item-card-grid">
                 {items.map((item) => <ItemCard key={item.id} item={item} onOpen={openerFor(item)} />)}
             </div>
         );

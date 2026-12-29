@@ -310,7 +310,7 @@ export function MarketplaceView({
             onChange={(event) => onQueryChange(event.target.value)}
             placeholder="Search Pi packages"
             aria-label="Search Pi packages"
-            className="h-9 w-full pl-8 pr-8"
+            className="h-8 w-full pl-8 pr-8"
             autoFocus
           />
           {query ? (
