@@ -7,9 +7,51 @@ import { createStreamedText } from './attachments.js';
 // still show how long it took. Bounded for the whole daemon.
 const MAX_COMPLETED_TOOL_TIMINGS = 2048;
 
+// Sessions whose `compact()` is already marked, so rebinding never wraps twice.
+const trackedCompactions = new WeakSet();
+
+/**
+ * Mark a session's `compact()` as a manual compaction request while its promise
+ * runs. Pi 1.9.0 awaits `abort()` before emitting `compaction_start`, so the
+ * interrupted run can settle first; `settle` retains user-turn ownership while
+ * that request is pending, and the marker clears on success, rejection, or
+ * cancellation.
+ */
+export const trackSessionCompaction = (session, sessionId, activity) => {
+  const compact = session?.compact;
+  if (!session || typeof compact !== 'function' || trackedCompactions.has(session)) return;
+  trackedCompactions.add(session);
+  session.compact = function (...args) {
+    const request = activity.beginCompactionRequest(sessionId);
+    let result;
+    try {
+      result = compact.apply(this, args);
+    } catch (error) {
+      activity.endCompactionRequest(sessionId, request);
+      throw error;
+    }
+    if (typeof result?.then !== 'function') {
+      activity.endCompactionRequest(sessionId, request);
+      return result;
+    }
+    return result.then(
+      (value) => {
+        activity.endCompactionRequest(sessionId, request);
+        return value;
+      },
+      (error) => {
+        activity.endCompactionRequest(sessionId, request);
+        throw error;
+      },
+    );
+  };
+};
+
 const newState = () => ({
   retry: undefined,
   compaction: undefined,
+  /** Manual compaction requests in flight before `compaction_start`, each a token. */
+  compactionRequests: new Set(),
   runStartedAt: undefined,
   /** The extension command running for a sent input, as `{ name }`. */
   command: undefined,
@@ -100,6 +142,16 @@ export const createSessionActivity = ({ publish }) => {
       publishLifecycle(sessionId, directory, { state: 'busy', ...fields, runStartedAt: state.runStartedAt });
     },
     isCompacting: (sessionId) => ['running', 'retrying'].includes(of(sessionId).compaction?.phase),
+    /** Mark a manual compaction request before Pi emits `compaction_start`. */
+    beginCompactionRequest(sessionId) {
+      const request = Symbol('compaction-request');
+      of(sessionId).compactionRequests.add(request);
+      return request;
+    },
+    endCompactionRequest(sessionId, request) {
+      states.get(sessionId)?.compactionRequests.delete(request);
+    },
+    isCompactionRequested: (sessionId) => of(sessionId).compactionRequests.size > 0,
     publishCompaction(sessionId, directory, compaction) {
       of(sessionId).compaction = compaction;
       publish('session.compaction', compaction, sessionId, directory);
@@ -150,6 +202,7 @@ export const createSessionActivity = ({ publish }) => {
 
     /** The runtime is gone but the session is not: it can be opened again. */
     unload(sessionId) {
+      of(sessionId).compactionRequests.clear();
       Object.assign(of(sessionId), {
         compaction: undefined,
         clientModelChanges: 0,

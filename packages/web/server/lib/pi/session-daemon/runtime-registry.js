@@ -10,7 +10,7 @@ const keyOf = ({ cwd, sessionId }) => JSON.stringify([cwd, sessionId]);
  * session (new, fork, switch); the runtime then moves to its new identity
  * here.
  */
-export function createSessionRuntimeRegistry({ onSessionEvent = () => {}, onSessionReplaced = () => {} } = {}) {
+export function createSessionRuntimeRegistry({ onSessionEvent = () => {}, onSessionReplaced = () => {}, onSessionFollowed = () => {} } = {}) {
   // runtime -> { runtime, cwd, sessionId, session, unsubscribe }
   const records = new Map();
   const recordsByKey = new Map();
@@ -35,6 +35,7 @@ export function createSessionRuntimeRegistry({ onSessionEvent = () => {}, onSess
     }
     record.session = session;
     record.unsubscribe = session.subscribe((event) => onSessionEvent({ cwd: record.cwd, sessionId: record.sessionId }, event));
+    onSessionFollowed({ cwd: record.cwd, sessionId: record.sessionId, session });
   };
 
   const rebind = async (record, session) => {

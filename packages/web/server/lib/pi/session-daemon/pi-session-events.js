@@ -189,8 +189,9 @@ export const createPiSessionEvents = ({ stream, activity, residency, refresh, ex
     const { sessionId, directory, state, runtime } = target;
     state.retry = undefined;
     state.runStartedAt = undefined;
-    // A settle during compaction leaves the user turn to receive its continuation.
-    if (!activity.isCompacting(sessionId)) state.userMessageId = undefined;
+    // A settle during compaction, or after a manual compaction request before
+    // `compaction_start`, leaves the user turn to receive its continuation.
+    if (!activity.isCompacting(sessionId) && !activity.isCompactionRequested(sessionId)) state.userMessageId = undefined;
     state.assistantMessageId = undefined;
     toolRenderer.clearSession(sessionId);
     // One whose end was missed must not name later surfaces.
