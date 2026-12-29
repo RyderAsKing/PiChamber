@@ -1,5 +1,5 @@
 import type { Theme } from '@/types/theme';
-import { parseColor } from './contrast';
+import { parseColor, relativeLuminance } from './contrast';
 
 /**
  * Share of the theme's primary text colour used for each state, by variant.
@@ -44,4 +44,24 @@ export function withInkStates(theme: Theme): Theme {
       },
     },
   };
+}
+
+/**
+ * The selected row on the app's frame (sidebar, settings menu, panel rail). A
+ * light theme lifts it as a sheet of its brightest surface; a dark theme, whose
+ * surfaces are often darker than the frame, fills it with ink. Both get a
+ * hairline, so the row reads as picked even where the fill is faint.
+ */
+export function raisedSelection(theme: Theme): { fill: string; shadow: string } | null {
+  const { surface } = theme.colors;
+  const ink = parseColor(surface.foreground);
+  if (!ink) return null;
+  const at = (alpha: number) => `rgb(${Math.round(ink.r)} ${Math.round(ink.g)} ${Math.round(ink.b)} / ${alpha})`;
+  if (theme.metadata.variant === 'dark') return { fill: at(0.13), shadow: `inset 0 0 0 1px ${at(0.05)}` };
+  const luminance = (color: string) => {
+    const parsed = parseColor(color);
+    return parsed ? relativeLuminance(parsed) : 0;
+  };
+  const fill = luminance(surface.elevated) > luminance(surface.background) ? surface.elevated : surface.background;
+  return { fill, shadow: `0 0 0 1px ${at(0.07)}, 0 1px 2px ${at(0.07)}` };
 }
