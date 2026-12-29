@@ -94,7 +94,7 @@ const ComposerFirst: React.FC<{ children: React.ReactNode; heading?: boolean; ov
           wallpaper fades out above it rather than stopping on a hard line. */}
       <DraftWallpaper fade={isCompact ? 'bottom' : 'none'} />
       {isCompact ? <DraftWelcome /> : null}
-      <div ref={composerRef} className={cn('flex min-h-0', className, isCompact ? 'shrink-0 bg-background' : 'flex-1 flex-col items-center justify-center pb-[8vh]')}>
+      <div ref={composerRef} className={cn('flex min-h-0', className, isCompact ? 'oc-draft-composer shrink-0 bg-background' : 'flex-1 flex-col items-center justify-center pb-[8vh]')}>
         {heading && !isCompact ? <DraftHeading className="mb-7 px-6" /> : null}
         {children}
       </div>

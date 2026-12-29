@@ -620,6 +620,20 @@
   display: none;
 }
 
+/* The draft wallpaper stays where it is when the keyboard opens, so the composer
+   comes up to where the pattern has not faded yet. The composer brings its own
+   fade, which follows it wherever the keyboard or the browser puts it. A tablet
+   that keeps its starters has them there, so it goes without. */
+:root:not(.oc-keep-draft-starters):is(.oc-browser-keyboard-open, .oc-capacitor-app.oc-keyboard-open) .oc-draft-composer .oc-mobile-composer::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  height: 3.5rem;
+  background: linear-gradient(to top, var(--background), transparent);
+  pointer-events: none;
+}
+
 /* The draft title (.oc-draft-center) is vertically centered, so it has no
    scroll-pinning to compensate the keyboard like the chat does. It rides the
    keyboard choreography with an INLINE transform of half the keyboard shift

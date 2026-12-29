@@ -246,6 +246,13 @@ refusing programmatic focus outside a gesture, WebKit leaving the layout
 viewport panned after the keyboard hides, overlay chains handing off through a
 frame where nothing is open.
 
+While `useMobileViewportPin` holds the composer over the new-session screen, its
+box keeps the composer's height, so the heading is centred in what is left. The
+wallpaper behind it is drawn for the whole screen and hangs from the top
+(`DraftWallpaper.tsx`), so the keyboard and the browser's bars never move or
+redraw it; the composer's own fade (`.oc-draft-composer` in `mobile.css`) ends
+the pattern above it.
+
 Installed iOS Home Screen apps with the black-translucent status bar get a
 viewport 62px short of the screen while the page is no taller than that
 viewport (WebKit bugs 301108 / 313800). iOS draws the rest as a strip the page

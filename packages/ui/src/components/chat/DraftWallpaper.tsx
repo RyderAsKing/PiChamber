@@ -106,14 +106,28 @@ type Size = { width: number; height: number };
 
 const sameSize = (a: Size | null, b: Size) => a?.width === b.width && a.height === b.height;
 
-/** The window's size, updated once a resize settles. */
-function useWindowSize(): Size | null {
-  const read = () => ({ width: window.innerWidth, height: window.innerHeight });
-  const [size, setSize] = React.useState<Size | null>(() => (typeof window !== 'undefined' ? read() : null));
+/** Phones and tablets, where the keyboard and the browser's bars resize the window all the time. */
+const isTouchScreen = () => window.matchMedia?.('(pointer: coarse)').matches === true;
+
+/**
+ * The size to draw for: the window's, or on a touch screen the whole screen's
+ * height, which stays the same when the keyboard opens or a bar slides away.
+ */
+const readArea = (): Size => {
+  const { innerWidth: width, innerHeight: height, screen } = window;
+  if (!isTouchScreen()) return { width, height };
+  // iOS reports the screen upright however it is held, so the width tells which way that is.
+  const [short, long] = [Math.min(screen.width, screen.height), Math.max(screen.width, screen.height)];
+  return { width, height: Math.max(height, width > short ? short : long) };
+};
+
+/** The size to draw for, updated once a resize settles. */
+function useDrawnArea(): Size | null {
+  const [size, setSize] = React.useState<Size | null>(() => (typeof window !== 'undefined' ? readArea() : null));
   React.useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const update = () => {
-      const next = read();
+      const next = readArea();
       setSize((previous) => (sameSize(previous, next) ? previous : next));
     };
     update();
@@ -173,12 +187,19 @@ const whenIdle = (task: () => void): (() => void) => {
 
 const FADE_IN_MS = 400;
 
-/** Fixed CSS size, centred on the box; the box clips whatever overhangs. */
-const placeCanvas = (canvas: HTMLCanvasElement, size: Size, slot: number, pixelated: boolean) => {
+/**
+ * On a touch screen the canvas hangs from the top of its box, so a keyboard
+ * covers it instead of moving it. Drawn for more height than the page has, it
+ * starts a little above, which keeps its clear middle behind the heading.
+ */
+const TOUCH_OVERHANG = 0.1;
+
+/** Fixed CSS size, centred on the box (across only on a touch screen); the box clips whatever overhangs. */
+const placeCanvas = (canvas: HTMLCanvasElement, { size, pixelated, fade }: LayerSpec, slot: number) => {
   Object.assign(canvas.style, {
     position: 'absolute',
     left: `calc(50% - ${size.width / 2}px)`,
-    top: `calc(50% - ${size.height / 2}px)`,
+    top: isTouchScreen() ? `${fade === 'bottom' ? -Math.round(size.height * TOUCH_OVERHANG) : 0}px` : `calc(50% - ${size.height / 2}px)`,
     width: `${size.width}px`,
     height: `${size.height}px`,
     zIndex: String(slot),
@@ -191,6 +212,7 @@ type LayerSpec = {
   key: string;
   size: Size;
   pixelated: boolean;
+  fade: WallpaperFade;
   /** Draws into a fresh canvas; returns a painter to keep drawing it, or null once drawn. */
   build: (canvas: HTMLCanvasElement) => WallpaperPainter | null | 'failed';
 };
@@ -221,7 +243,7 @@ function useLayer(boxRef: React.RefObject<HTMLDivElement | null>, slot: number, 
     const show = (layer: Layer, fresh: boolean) => {
       const { canvas, painter } = layer;
       canvas.dataset.slot = String(slot);
-      placeCanvas(canvas, current.size, slot, current.pixelated);
+      placeCanvas(canvas, current, slot);
       const replaced = others().filter((other) => other !== canvas);
       if (fresh && fadeIn) {
         canvas.style.transition = '';
@@ -287,7 +309,8 @@ function useLayer(boxRef: React.RefObject<HTMLDivElement | null>, slot: number, 
 
 /**
  * One wallpaper drawn for the whole window and centred on its box, so opening
- * a sidebar or panel only uncovers more of it; only a window resize redraws.
+ * a sidebar or panel only uncovers more of it; only a window resize redraws,
+ * and on a touch screen only turning it does.
  * The picture and the pattern have a canvas each, so a moving pattern never
  * redraws the picture. Canvases are built after the page paints and fade in,
  * and are kept, so coming back to a screen shows them at once. Settings shows
@@ -304,7 +327,7 @@ const WallpaperCanvas: React.FC<WallpaperCanvasProps> = ({
   const { currentTheme } = useThemeSystem();
   const foreground = currentTheme.colors.surface.foreground;
   const variant = currentTheme.metadata.variant === 'dark' ? 'dark' : 'light';
-  const area = useWindowSize();
+  const area = useDrawnArea();
   const scale = typeof window === 'undefined' ? 1 : Math.min(2, window.devicePixelRatio || 1);
   const pictureId = bitmapId(picture);
 
@@ -314,6 +337,7 @@ const WallpaperCanvas: React.FC<WallpaperCanvasProps> = ({
       key: ['picture', pictureId, pictureSize.width, pictureSize.height, scale, variant, wallpaper !== 'none', fade].join('|'),
       size: pictureSize,
       pixelated: false,
+      fade,
       build: (canvas) => {
         paintPictureBackdrop({ canvas, width: pictureSize.width, height: pictureSize.height, picture, variant, underPattern: wallpaper !== 'none', fade });
         return null;
@@ -328,6 +352,7 @@ const WallpaperCanvas: React.FC<WallpaperCanvasProps> = ({
       key: ['pattern', wallpaper, pictureId, patternSize.width, patternSize.height, scale, variant, foreground, fade].join('|'),
       size: patternSize,
       pixelated: isPixelatedWallpaper(wallpaper),
+      fade,
       build: (canvas) =>
         createWallpaperPainter({ canvas, width: patternSize.width, height: patternSize.height, ink, variant, wallpaper, picture, fade }) ?? 'failed',
     }
