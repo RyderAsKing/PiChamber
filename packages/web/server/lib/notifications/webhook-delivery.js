@@ -76,6 +76,7 @@ const resolveGotifyUrl = (rawUrl) => {
  * Strictly enforces the zero-leak contract: prompts, assistant output, tool
  * input/output, credentials, and error details are never included; session
  * title and directory are omitted unless `config.includeSessionDetails === true`.
+ * The one exception: an unnamed session's title is the start of its first prompt.
  */
 export const buildWebhookRequest = ({ config, alert, publicUrl = null, now = Date.now }) => {
   if (!config?.url) throw new WebhookDeliveryError('Webhook URL is not configured.');

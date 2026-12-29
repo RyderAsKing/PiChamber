@@ -263,14 +263,15 @@ export const createPiNotificationWatcher = ({
       timeoutId = setTimeout(resolve, titleTimeoutMs);
       timeoutId.unref?.();
     });
-    try {
-      const listed = await Promise.race([
-        runtime.request('sessions.list', { directory }),
-        timeout,
-        stopSignalPromise,
-      ]);
+    // Only the title may enter the race: `stopSignalPromise` keeps what a race
+    // settles with for as long as the server runs, and a list can be large.
+    const readTitle = async () => {
+      const listed = await runtime.request('sessions.list', { directory });
       const title = listed?.sessions?.find(({ session }) => session?.id === sessionId)?.session.title;
       return typeof title === 'string' ? title.trim() : undefined;
+    };
+    try {
+      return await Promise.race([readTitle(), timeout, stopSignalPromise]);
     } catch {
       return undefined;
     } finally {
@@ -280,12 +281,21 @@ export const createPiNotificationWatcher = ({
 
   const enqueueDesktop = (payload, readTitle) => {
     if (typeof notify !== 'function') return;
-    desktopChain = desktopChain.then(async () => {
+    const prepare = async () => {
       const settings = await uiSettingsStore.read();
-      if (settings.nativeNotificationsEnabled !== true) return;
-      if (payload.data.type === 'completion' && settings.notifyOnCompletion === false) return;
-      if (payload.data.type === 'error' && settings.notifyOnError === false) return;
-      const body = await readTitle() || payload.body;
+      if (settings.nativeNotificationsEnabled !== true) return null;
+      if (payload.data.type === 'completion' && settings.notifyOnCompletion === false) return null;
+      if (payload.data.type === 'error' && settings.notifyOnError === false) return null;
+      return { settings, body: await readTitle() || payload.body };
+    };
+    // Prepared outside the queue, so slow title lookups overlap: Electron
+    // matches this alert with a window's for only a few seconds.
+    const prepared = prepare();
+    prepared.catch(() => {});
+    desktopChain = desktopChain.then(async () => {
+      const ready = await prepared;
+      if (!ready) return;
+      const { settings, body } = ready;
       let timeoutId;
       const timeout = new Promise((_, reject) => {
         timeoutId = setTimeout(() => reject(new Error('Notification delivery timed out')), notifyTimeoutMs);

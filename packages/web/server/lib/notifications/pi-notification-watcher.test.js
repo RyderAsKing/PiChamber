@@ -43,7 +43,7 @@ const createDaemon = (streamEpoch) => {
   return daemon;
 };
 
-const startWatcher = async ({ settings = {}, notify, request } = {}) => {
+const startWatcher = async ({ settings = {}, notify, request, titleTimeoutMs = 20 } = {}) => {
   const daemon = createDaemon('epoch-main');
   if (request) daemon.request = request;
   const pool = createPiDaemonPool({ getMainRuntime: () => daemon });
@@ -54,7 +54,7 @@ const startWatcher = async ({ settings = {}, notify, request } = {}) => {
     notify: notify ?? (async (payload) => { seen.push(payload); }),
     retryMs: 1,
     notifyTimeoutMs: 20,
-    titleTimeoutMs: 20,
+    titleTimeoutMs,
   });
   afterTest(() => watcher.stop());
   await watcher.start();
@@ -127,6 +127,25 @@ test.each([
   daemon.send(...busy);
   daemon.send(...idle);
   await vi.waitFor(() => expect(seen).toEqual([body]));
+});
+
+test('titles of turns that end together are looked up together', async () => {
+  const answers = [];
+  const seen = [];
+  const { daemon } = await startWatcher({
+    request: () => new Promise((resolve) => { answers.push(resolve); }),
+    notify: async ({ sessionId, body }) => { seen.push([sessionId, body]); },
+    titleTimeoutMs: 5_000,
+  });
+  const ids = ['one', 'two', 'three'];
+  for (const sessionId of ids) {
+    daemon.send(...busy, { sessionId });
+    daemon.send(...idle, { sessionId });
+  }
+  await vi.waitFor(() => expect(answers).toHaveLength(3));
+  // Answered last first, still shown in the order they ended.
+  for (const answer of answers.reverse()) answer({ sessions: ids.map((id) => ({ session: { id, title: `Title ${id}` } })) });
+  await vi.waitFor(() => expect(seen).toEqual(ids.map((id) => [id, `Title ${id}`])));
 });
 
 describe('settings', () => {

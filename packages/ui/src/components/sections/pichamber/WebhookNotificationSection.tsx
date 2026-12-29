@@ -390,7 +390,7 @@ const WebhookNotificationForm: React.FC<{ server: string }> = ({ server }) => {
                 onChange={(checked) => updateDraft((current) => ({ ...current, includeSessionDetails: checked }))}
                 label="Include session title and directory"
                 ariaLabel="Include session title and directory in webhook payloads"
-                info="Off by default. Prompts, replies, tool output, credentials, and error details are never sent."
+                info="Off by default. An unnamed session is titled with the start of its first prompt. Other prompts, replies, tool output, credentials, and error details are never sent."
               />
               {!publicUrlConfigured && (
                 <p className="typography-meta text-muted-foreground">

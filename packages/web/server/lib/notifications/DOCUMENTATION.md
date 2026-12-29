@@ -27,7 +27,9 @@ Draft sessions (`draft: true`) are ignored.
 Alerts name the session. Events only tell of names given while the watcher is
 subscribed, so for any other session it reads the title from the daemon's
 `sessions.list` when an alert that shows it goes out (desktop, or a webhook
-with `includeSessionDetails`). After 2 s, or on failure, the alert goes out
+with `includeSessionDetails`). Desktop lookups overlap, so turns that end
+together stay within the few seconds in which Electron matches the server's
+alert with a window's. After 2 s, or on failure, the alert goes out
 without a title.
 
 `session.input` (`{ pending: { count, kind, since } }`) emits an `input_needed`
@@ -89,7 +91,8 @@ block, time out, or disable the other, and webhook delivery never depends on
     on delivery failure)
 - **Delivery (`webhook-delivery.js`):**
   - **Privacy default:** `includeSessionDetails` defaults to `false` (session
-    title and directory are omitted unless opted in). Prompts, assistant
+    title and directory are omitted unless opted in). An unnamed session's
+    title is the start of its first prompt. Other prompts, assistant
     output, tool I/O, provider credentials, and error details are never sent.
   - **Session links:** Full `${publicUrl}/?session=<id>` links (`Click` for
     `ntfy`, `extras['client::notification'].click.url` for `gotify`, `url` for
