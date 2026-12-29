@@ -25,13 +25,16 @@
     --oc-glass-saturation: 1.24;
 
     /* Semantic typography defaults (must match SEMANTIC_TYPOGRAPHY) */
-    --text-markdown: 0.875rem;
+    --text-markdown: 0.90625rem;
     --text-code: 0.8125rem;
     --text-ui-header: 0.9375rem;
-    --text-ui-label: 0.8750rem;
-    --text-meta: 0.8125rem;
+    --text-ui-label: 0.84375rem;
+    --text-meta: 0.78125rem;
     --text-micro: 0.75rem;
     --text-settings-page-title: 1.125rem;
+
+    /* The transcript and the composer under it, gutters included. */
+    --chat-column-width: 50rem;
 
     /* Default Light Theme */
     --background: oklch(0.97 0.02 85); /* Warm sand background */
@@ -330,9 +333,37 @@
   /* Markdown spacing defaults */
   --markdown-paragraph-spacing: 0.75rem;
   --markdown-divider-spacing: 0.85rem;
-  --font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-heading: var(--font-sans);
   --font-mono: ui-monospace, "SFMono-Regular", "Menlo", "Cascadia Mono", "Segoe UI Mono", monospace;
   --font-family-sans: var(--font-sans);
   --font-family-mono: var(--font-mono);
+}
+
+/* The selected row on the app's frame: sidebar, settings menu, panel rail.
+   Menus and lists on a page use `bg-interactive-selection`. */
+@utility selected-raised {
+  background-color: var(--interactive-raised, var(--interactive-selection));
+  box-shadow: var(--interactive-raised-shadow, none);
+  color: var(--surface-foreground);
+}
+
+/* Cards that share a row's whole width, however few there are; a lone card keeps
+   to about half a chat column. */
+@utility item-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.5rem;
+
+  & > :only-child {
+    max-width: 24.75rem;
+  }
+}
+
+/* The card you type in: the composer, the extension prompt that takes its place,
+   the password field. The hairline carries it; the shadow only lifts it off the page. */
+@utility input-card {
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background-color: var(--surface-elevated);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 10px 28px -14px rgb(0 0 0 / 0.18);
 }

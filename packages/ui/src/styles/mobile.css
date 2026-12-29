@@ -2,16 +2,16 @@
 
 /* General mobile improvements for all mobile devices */
 @media (max-width: 1024px) {
-  /* Keep the feed on the same semantic scale as desktop, with one small step
+  /* Keep the feed on the same semantic scale as desktop, with code one step
      down for phone-width reading. Components consume these variables directly;
      class-name-based font overrides make tool titles and thinking inherit
      unrelated sizes and are intentionally avoided. */
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) {
-    --text-markdown: 0.875rem;
+    --text-markdown: 0.90625rem;
     --text-code: 0.75rem;
-    --text-ui-header: 0.875rem;
-    --text-ui-label: 0.8125rem;
-    --text-meta: 0.8125rem;
+    --text-ui-header: 0.9375rem;
+    --text-ui-label: 0.84375rem;
+    --text-meta: 0.78125rem;
     --text-micro: 0.75rem;
     --text-settings-page-title: 1.0625rem;
   }
@@ -19,11 +19,11 @@
   /* Theme updates can write typography variables on descendants, so keep the
      mobile scale authoritative without changing the explicit 16px input rule. */
   :root:is(.mobile-pointer, .device-mobile):not(.desktop-runtime) * {
-    --text-markdown: 0.875rem !important;
+    --text-markdown: 0.90625rem !important;
     --text-code: 0.75rem !important;
-    --text-ui-header: 0.875rem !important;
-    --text-ui-label: 0.8125rem !important;
-    --text-meta: 0.8125rem !important;
+    --text-ui-header: 0.9375rem !important;
+    --text-ui-label: 0.84375rem !important;
+    --text-meta: 0.78125rem !important;
     --text-micro: 0.75rem !important;
     --text-settings-page-title: 1.0625rem !important;
   }
