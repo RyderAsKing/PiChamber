@@ -74,71 +74,68 @@ describe('the working mark', () => {
     expect(pendingWaits()).toBe(0);
   });
 
-  test('holds still while motion is paused, and steps again once it is not', async () => {
+  test('holds still with no timer while motion is paused, and steps again once it is not', async () => {
     // The module sets the attribute isMotionPaused() reads, and tells anything listening.
     const view = await mount(<WorkingMark />);
     const beforePause = opacities(view);
+    expect(pendingWaits()).toBe(1);
     await settle(() => setMotionPaused(true));
 
-    // Sub-second steps no longer move the cells...
+    // Paused: neither its 90 ms interval nor any shared channel is running.
+    expect(pendingWaits()).toBe(0);
+
+    // No sub-second step moves the cells...
     await pass(90 * 4);
     expect(opacities(view)).toEqual(beforePause);
-    // ...one step lands on the shared one-second tick...
-    await pass(640);
-    const pausedStep = opacities(view);
-    expect(pausedStep).not.toEqual(beforePause);
-    expect(pendingWaits()).toBe(1);
-    // ...and the cells stay there for the rest of that second.
-    await pass(90 * 4);
-    expect(opacities(view)).toEqual(pausedStep);
+    expect(pendingWaits()).toBe(0);
+    // ...and no one-second beat does either: the mark holds for the whole pause.
+    await pass(1000);
+    expect(opacities(view)).toEqual(beforePause);
+    await pass(1000);
+    expect(opacities(view)).toEqual(beforePause);
+    expect(pendingWaits()).toBe(0);
 
     await settle(() => setMotionPaused(false));
     expect(pendingWaits()).toBe(1);
     await pass(90);
-    expect(opacities(view)).not.toEqual(pausedStep);
+    expect(opacities(view)).not.toEqual(beforePause);
+    expect(pendingWaits()).toBe(1);
     await view.unmount();
     expect(pendingWaits()).toBe(0);
   });
 
-  test('while paused at mount, steps on the shared one-second ticker instead of its own 90 ms timer', async () => {
+  test('while paused at mount, keeps no timer and holds its cells across seconds', async () => {
     await settle(() => setMotionPaused(true));
-    const pausedAt = Date.now();
     const view = await mount(<WorkingMark />);
     const start = opacities(view);
     expect(start).toHaveLength(9);
-    expect(pendingWaits()).toBe(1);
+    // Mounted paused, it starts no interval and subscribes to no shared ticker.
+    expect(pendingWaits()).toBe(0);
 
-    const probe = await mountHook(() => useDurationTickerNow(true, 1000), undefined);
-    expect(pendingWaits()).toBe(1);
-    expect(probe.current).toBe(pausedAt);
-
-    for (let step = 0; step < 4; step += 1) {
-      await pass(90);
-      expect(opacities(view)).toEqual(start);
-    }
-    await pass(639);
+    await pass(90 * 4);
     expect(opacities(view)).toEqual(start);
-    expect(probe.current).toBe(pausedAt);
+    await pass(3000);
+    expect(opacities(view)).toEqual(start);
+    expect(pendingWaits()).toBe(0);
 
-    await pass(1);
-    const afterFirstTick = opacities(view);
-    expect(afterFirstTick).not.toEqual(start);
-    expect(probe.current).toBe(pausedAt + 1000);
+    // A one-second reader elsewhere on the page beats on the shared channel:
+    // the paused mark adds no timer to it and does not move when it ticks.
+    const mountedAt = Date.now();
+    const probe = await mountHook(() => useDurationTickerNow(true, 1000), undefined);
+    expect(probe.current).toBe(mountedAt);
+    expect(pendingWaits()).toBe(1);
+    await pass(3000);
+    expect(opacities(view)).toEqual(start);
+    expect(probe.current).toBe(mountedAt + 3000);
     expect(pendingWaits()).toBe(1);
 
-    await pass(999);
-    expect(opacities(view)).toEqual(afterFirstTick);
-    await pass(1);
-    expect(opacities(view)).not.toEqual(afterFirstTick);
-    expect(probe.current).toBe(pausedAt + 2000);
-
-    await view.unmount();
-    expect(pendingWaits()).toBe(1);
     await probe.unmount();
+    expect(pendingWaits()).toBe(0);
+    await view.unmount();
     expect(pendingWaits()).toBe(0);
   });
 
-  test('switches between its 90 ms timer and the shared one-second ticker as motion pauses and resumes', async () => {
+  test('drops its 90 ms timer while motion is paused, and takes it up again on resume', async () => {
     const view = await mount(<WorkingMark />);
     const start = opacities(view);
     expect(pendingWaits()).toBe(1);
@@ -147,26 +144,23 @@ describe('the working mark', () => {
     expect(live).not.toEqual(start);
 
     await settle(() => setMotionPaused(true));
-    expect(pendingWaits()).toBe(1);
+    expect(pendingWaits()).toBe(0);
 
     for (let step = 0; step < 4; step += 1) {
       await pass(90);
       expect(opacities(view)).toEqual(live);
     }
-    await pass(639);
+    await pass(1000);
     expect(opacities(view)).toEqual(live);
-    await pass(1);
-    const pausedStep = opacities(view);
-    expect(pausedStep).not.toEqual(live);
-    expect(pendingWaits()).toBe(1);
-
-    await pass(90);
-    expect(opacities(view)).toEqual(pausedStep);
+    expect(pendingWaits()).toBe(0);
+    await pass(500);
+    expect(opacities(view)).toEqual(live);
+    expect(pendingWaits()).toBe(0);
 
     await settle(() => setMotionPaused(false));
     expect(pendingWaits()).toBe(1);
     await pass(90);
-    expect(opacities(view)).not.toEqual(pausedStep);
+    expect(opacities(view)).not.toEqual(live);
     expect(pendingWaits()).toBe(1);
 
     await view.unmount();

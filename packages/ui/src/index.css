@@ -1207,8 +1207,8 @@ html[data-motion-paused] .pc-shimmer-sweep {
 }
 
 /* The pixel grid holds at its dim look, as under reduced motion: while
-   paused its JS clock still steps once a second on the shared 1000 ms
-   ticker, and this rule masks the cells so nothing visibly animates. */
+   paused its JS clock stops completely, and this rule holds the cells
+   still so nothing visibly animates. */
 html[data-motion-paused] .pixel-loader-cell {
   animation: none !important;
   opacity: 0.15 !important;

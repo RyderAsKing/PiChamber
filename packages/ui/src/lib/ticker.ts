@@ -1,7 +1,7 @@
 // Shared wall-clock ticker: subscribers of the same interval share one timer
 // and one `now`, so N live readers cost one interval rather than N. A leaf with
-// no app imports so `WorkingMark` can tick on the same channel as the duration
-// counters without pulling the hooks or stores in.
+// no app imports so duration and throttled-content hooks can share a channel
+// without pulling the stores in.
 
 type Subscriber = (now: number) => void;
 

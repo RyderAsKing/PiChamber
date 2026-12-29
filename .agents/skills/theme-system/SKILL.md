@@ -111,9 +111,9 @@ identical at any element count from 1 to 32:
   the `html[data-motion-paused]` block in `packages/ui/src/index.css`).
   JS-driven motion loops (rAF or interval that repaints) must stop via
   `useMotionPaused()` or `isMotionPaused()`; ordinary timers and counters keep
-  ticking. The `WorkingMark` pixel ticker drops its 90 ms interval while paused
-  and steps once a second on the shared 1000 ms ticker, so it wakes with the
-  counters; CSS holds its cells still. CSS cannot
+  ticking. The `WorkingMark` pixel ticker stops its 90 ms interval completely
+  while paused (no replacement timer) and CSS holds its cells still;
+  unpausing resumes the 90 ms stepping. CSS cannot
   pause `motion/react` animations (WAAPI), so `Text` renders its
   `generate-effect` variant as the static variant while paused; new
   auto-running motion animations must consult `useMotionPaused()`/
@@ -125,8 +125,7 @@ identical at any element count from 1 to 32:
   — the rail skips the 1 s pass), and live durations use that same channel, so
   counters and throttled updates land in one frame; focused or setting-off
   stays live. The channel is the leaf `packages/ui/src/lib/ticker.ts`
-  (`subscribeToTicker`), which `WorkingMark` reads without importing hooks or
-  stores.
+  (`subscribeToTicker`), used by the duration and throttled-content hooks.
 
 ## Verification
 

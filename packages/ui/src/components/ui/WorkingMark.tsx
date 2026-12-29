@@ -1,7 +1,6 @@
 import React from 'react';
 import { ShimmerGlint } from '@/components/chat/ShimmerGlint';
 import { isMotionPaused, subscribeMotionPaused } from '@/lib/motionPause';
-import { subscribeToTicker } from '@/lib/ticker';
 
 // A leaf with no app imports (no `@/lib/utils`): about a hundred files draw
 // it, and their tests mock app modules around it.
@@ -22,9 +21,9 @@ const cn = (...classes: Array<string | false | undefined>) => classes.filter(Boo
  * the grid costs a handful of opacity writes a second instead of a 60 fps
  * compositor animation for the life of a long turn. While `isMotionPaused()`
  * is true (the `pauseAnimationsWhenUnfocused` setting while the window is in
- * the background) the interval stops and the clock beats once a second on the
- * shared 1000 ms ticker instead, the channel live duration counters use; CSS
- * holds the cells still while paused. Reduced motion freezes the grid outright
+ * the background) the clock stops completely—no interval and no replacement
+ * timer—and CSS holds the cells still; unpausing resumes the 90 ms stepping.
+ * Reduced motion freezes the grid outright
  * (`.pixel-loader-cell` in index.css).
  *
  * `className` sizes the box the grid sits in (pass the icon size it
@@ -45,9 +44,6 @@ const GRID_CYCLE_MS = 650;
 /** One step of the wavefront: the smallest stagger between cells. */
 const STEP_MS = Math.min(...CHEVRON_DELAYS_MS.filter((delay) => delay > 0));
 
-/** Paused cadence: one step a second, on the shared ticker the counters read. */
-const PAUSED_STEP_MS = 1000;
-
 const DIM_OPACITY = 0.15;
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
@@ -67,21 +63,11 @@ const advance = () => {
   for (const notify of [...subscribers]) notify();
 };
 
-/** Runs the 90 ms interval, or while paused the shared one-second ticker. */
+/** Runs the 90 ms interval, or nothing at all while motion is paused. */
 const startClock = () => {
   stopClock?.();
-  if (isMotionPaused()) {
-    // The ticker's immediate baseline call is a starting point, not a beat.
-    let baseline = true;
-    stopClock = subscribeToTicker(PAUSED_STEP_MS, () => {
-      if (baseline) {
-        baseline = false;
-        return;
-      }
-      advance();
-    });
-    return;
-  }
+  stopClock = null;
+  if (isMotionPaused()) return;
   const timer = setInterval(advance, STEP_MS);
   stopClock = () => clearInterval(timer);
 };
