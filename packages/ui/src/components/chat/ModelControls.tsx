@@ -21,6 +21,7 @@ import { MobileModelPicker } from './controls/MobileModelPicker';
 import { useComposerModel, type ComposerModel } from './controls/useComposerModel';
 import { usePickedLevels } from './controls/usePickedLevels';
 import { ThinkingLevelControl, ThinkingLevelPicker } from './ThinkingLevelControl';
+import { composerLabelButtonClass } from './composer/ui/footerControls';
 
 /** The sheet a phone shows for the composer. */
 export type MobileControlsPanel = 'model' | 'variant' | null;
@@ -116,9 +117,9 @@ export const ModelControls: React.FC<ModelControlsProps> = ({ className, keepLab
       onClick={isPhone ? () => showPanel('model') : undefined}
       disabled={!isReady}
       className={cn(
-        'model-controls__model-trigger flex min-w-0 items-center gap-1.5',
-        isPhone ? 'h-9 focus:outline-none' : 'h-7',
-        isReady ? 'cursor-pointer text-foreground hover:opacity-70' : 'cursor-not-allowed text-muted-foreground',
+        'model-controls__model-trigger',
+        composerLabelButtonClass(isPhone),
+        isReady ? 'text-foreground' : 'text-muted-foreground hover:bg-transparent',
       )}
     >
       {isReady && providerId ? <ProviderLogo providerId={providerId} className="size-3.5 shrink-0" />
@@ -142,7 +143,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({ className, keepLab
     <div
       className={cn(
         'flex items-center',
-        isPhone ? 'gap-x-1' : 'gap-x-3',
+        isPhone ? 'gap-x-0' : 'gap-x-0.5',
         keepLabels ? 'w-max shrink-0' : 'min-w-0 @container/model-controls',
         // Only force full-width + truncation behaviors on true mobile layouts.
         isPhone && !keepLabels && 'w-full overflow-hidden',
@@ -162,8 +163,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({ className, keepLab
         </Tooltip>
         <DropdownMenuContent
           className="flex w-[min(380px,calc(100vw-2rem))] flex-col bg-[var(--surface-elevated)] p-0"
-          align="end"
-          alignOffset={-40}
+          align="start"
         >
           <DesktopModelPicker composer={composer} />
         </DropdownMenuContent>

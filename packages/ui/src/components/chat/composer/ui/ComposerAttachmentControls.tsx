@@ -7,7 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
+import { COMPOSER_ICON_CLASS, composerIconButtonClass } from './footerControls';
 
 interface ComposerAttachmentControlsProps {
   isMobile: boolean;
@@ -22,7 +22,7 @@ export const ComposerAttachmentControls = React.memo(function ComposerAttachment
   const button = (
     <button
       type="button"
-      className={composerControlClass(isMobile)}
+      className={composerIconButtonClass(isMobile)}
       disabled={disabled}
       title="Add attachment"
       aria-label="Add attachment"

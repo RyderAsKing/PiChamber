@@ -95,7 +95,7 @@ export function ComposerText({
         spellCheck={isMobile}
         // Phones let the text grow until the box fills its screen, short of
         // the header by a few pixels; the line limit is for tall tablets.
-        maxLines={isMobile ? 16 : 5}
+        maxLines={isMobile ? 16 : isInline ? 5 : 10}
         boundSelector={isMobile ? '[data-composer-bound]' : undefined}
         boundGapPx={4}
         className={cn(

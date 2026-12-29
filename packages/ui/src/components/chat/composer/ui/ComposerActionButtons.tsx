@@ -1,10 +1,9 @@
 import React from 'react';
 
 import { Icon } from '@/components/icon/Icon';
-import { StopIcon } from '@/components/icons/StopIcon';
 import { WorkingMark } from '@/components/ui/WorkingMark';
 import { cn } from '@/lib/utils';
-import { composerControlClass } from './footerControls';
+import { COMPOSER_PRIMARY_CLASS, composerControlClass } from './footerControls';
 
 export interface ComposerActionButtonsProps {
   isMobile: boolean;
@@ -12,7 +11,7 @@ export interface ComposerActionButtonsProps {
   canSend: boolean;
   /** Why the message cannot be sent, where the user can do something about it. */
   disabledReason: string | null;
-  /** A turn is running: Stop shows, with a follow-up button above it once something is written. */
+  /** A turn is running: Stop shows, with a follow-up button beside it once something is written. */
   canAbort: boolean;
   hasContent: boolean;
   /** A new session is being made for the message. */
@@ -24,69 +23,53 @@ export interface ComposerActionButtonsProps {
   onAbort: () => void;
 }
 
-/** Send while idle; Stop, and a follow-up when something is written, while a turn runs. */
+/** Send while idle. While a turn runs Stop takes its corner, with the follow-up button beside it once something is written. */
 export const ComposerActionButtons = React.memo(function ComposerActionButtons({
   isMobile, canSend, disabledReason, canAbort, hasContent, isSending, isShell, onPrimaryAction, onQueueMessage, onAbort,
 }: ComposerActionButtonsProps) {
   const controlClass = composerControlClass(isMobile);
-
-  if (!canAbort) {
-    const ready = canSend && !isSending;
-    return (
-      <button
-        type={isMobile ? 'button' : 'submit'}
-        disabled={!ready}
-        onClick={isMobile ? onPrimaryAction : undefined}
-        className={cn(
-          controlClass,
-          'rounded-full',
-          !isMobile && 'h-7 w-7',
-          // Ready to send, it fills like the other finishing actions, so
-          // a sendable draft is obvious at a glance; otherwise a faint disc.
-          ready
-            ? 'bg-[var(--primary-base)] text-[var(--primary-foreground)] hover:bg-[var(--primary-hover)]'
-            : 'bg-interactive-active text-subtle-foreground',
-          isShell && !isSending && 'w-auto gap-1 px-2.5 typography-ui-label font-medium',
-          isSending && 'animate-pulse',
-        )}
-        aria-label={isSending ? 'Creating session…' : disabledReason ?? (isShell ? 'Run command' : 'Send message')}
-        title={isSending ? 'Creating session…' : disabledReason ?? (isShell ? 'Run command' : undefined)}
-      >
-        {isSending
-          ? <WorkingMark className="h-4 w-4" />
-          : isShell
-            ? <><Icon name="play" className="size-3.5" />Run</>
-            : <Icon name="arrow-up" className="size-4" />}
-      </button>
-    );
-  }
+  const ready = canSend && !isSending;
+  const label = isSending ? 'Creating session…' : disabledReason ?? (isShell ? 'Run command' : canAbort ? 'Add follow-up' : 'Send message');
+  const submitsForm = !isMobile && !canAbort;
 
   return (
-    <div className="relative">
-      {hasContent ? (
+    <>
+      {!canAbort || hasContent ? (
         <button
-          type="button"
-          disabled={!canSend}
-          onClick={onQueueMessage}
+          type={submitsForm ? 'submit' : 'button'}
+          disabled={!ready}
+          onClick={submitsForm ? undefined : canAbort ? onQueueMessage : onPrimaryAction}
           className={cn(
             controlClass,
-            'absolute z-20 bottom-full left-1/2 -translate-x-1/2 mb-1',
-            canSend ? 'text-primary hover:text-primary' : 'opacity-30',
+            // Ready to send, it fills like the other finishing actions, so
+            // a sendable draft is obvious at a glance; otherwise a faint disc.
+            ready
+              ? COMPOSER_PRIMARY_CLASS
+              : 'bg-interactive-active text-subtle-foreground',
+            isShell && !isSending && 'w-auto gap-1 px-2.5 typography-ui-label font-medium',
+            isSending && 'animate-pulse',
           )}
-          aria-label={disabledReason ?? (isShell ? 'Run command' : 'Add follow-up')}
-          title={disabledReason ?? undefined}
+          aria-label={label}
+          title={label}
         >
-          <Icon name="arrow-up" className="size-4" />
+          {isSending
+            ? <WorkingMark className="h-4 w-4" />
+            : isShell
+              ? <><Icon name="play" className="size-3.5" />Run</>
+              : <Icon name="arrow-up" className="size-4" />}
         </button>
       ) : null}
-      <button
-        type="button"
-        onClick={onAbort}
-        className={cn(controlClass, 'text-[var(--status-error)] hover:text-[var(--status-error)]')}
-        aria-label="Stop generating"
-      >
-        <StopIcon className={isMobile ? 'h-6 w-6' : 'h-5 w-5'} />
-      </button>
-    </div>
+      {canAbort ? (
+        <button
+          type="button"
+          onClick={onAbort}
+          className={cn(controlClass, 'bg-interactive-active text-foreground hover:bg-[var(--status-error-background)] hover:text-[var(--status-error)] focus-visible:bg-[var(--status-error-background)] focus-visible:text-[var(--status-error)]')}
+          aria-label="Stop generating"
+          title="Stop generating"
+        >
+          <span className="size-2.5 rounded-[2px] bg-current" aria-hidden="true" />
+        </button>
+      ) : null}
+    </>
   );
 });

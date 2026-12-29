@@ -58,7 +58,7 @@ export function ComposerFooter({ isMobile, isInline, alignToolsEnd, isSending, a
           'flex flex-shrink-0 items-center justify-between gap-x-1.5',
           // On phones Send keeps the same distance from the right and bottom
           // edges as the text and the attach button keep from the left.
-          isMobile ? 'pl-1.5 pr-3 pt-1.5 pb-3' : 'px-2.5 pb-2.5 pt-1.5',
+          isMobile ? 'pl-1.5 pr-3 pt-1.5 pb-3' : 'px-2 pb-2 pt-1',
         )}
         data-chat-input-footer="true"
       >
@@ -68,13 +68,13 @@ export function ComposerFooter({ isMobile, isInline, alignToolsEnd, isSending, a
             {modelPicker}
           </div>
         ) : (
-          <div className={cn('flex min-w-0 items-center gap-x-1.5', grow)}>
+          <div className={cn('flex min-w-0 items-center gap-x-0.5', grow)}>
             {attachments}
             {modelPicker}
             {plugins}
           </div>
         )}
-        <div className={cn('flex shrink-0 items-center', isMobile ? 'min-w-0 justify-end gap-x-1' : 'gap-x-1.5')}>
+        <div className={cn('flex shrink-0 items-center', isMobile ? 'min-w-0 justify-end gap-x-1.5' : 'gap-x-1.5')}>
           {/* Beside Send, outside the scrolling strip, so it never scrolls out of view. */}
           {isMobile ? plugins : null}
           {actions}
