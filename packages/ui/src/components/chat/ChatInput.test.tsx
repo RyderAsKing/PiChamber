@@ -825,6 +825,22 @@ test.each<[name: string, dragged: Parameters<typeof drag>[1], target: string[], 
   expect([shown(), files(), overlay()]).toEqual([after, attached, []]);
 });
 
+test.each<[device: string, chat: string, takesFocus: boolean]>([
+  ['phone', 'the draft the app starts on', false],
+  ['phone', 'a new session', true],
+  ['phone', 'an open session', false],
+  ['desktop', 'the draft the app starts on', true],
+  ['desktop', 'an open session', true],
+])('on a %s, %s takes the focus: %p', async (device, chat, takesFocus) => {
+  useUIStore.setState({ isMobile: device === 'phone' });
+  if (chat === 'an open session') ui().setCurrentSession('s1', '/repo');
+  else ui().openNewSessionDraft({ directoryOverride: '/repo', automatic: chat !== 'a new session' });
+  const focusedBefore = focused;
+  page = await mount(<ChatInput />);
+  await settle();
+  expect(focused > focusedBefore).toBe(takesFocus);
+});
+
 test.each([
   ['a phone', true, 's1', false],
   ['a desktop', false, 's1', false],

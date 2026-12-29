@@ -77,6 +77,8 @@ export type NewSessionDraftState = {
   worktreeIntent?: DraftWorktreeIntent | null;
   title?: string;
   initialPrompt?: string;
+  /** It opened because nothing was selected, not because the user asked for it. */
+  automatic?: boolean;
 };
 
 export type SessionUIState = {
@@ -93,7 +95,6 @@ export type SessionUIState = {
   restoreForRuntimeSwitch: (runtimeKey: string) => void;
   openNewSessionDraft: (
     options?: Partial<NewSessionDraftState> & {
-      automatic?: boolean;
       /** Files the new draft starts with. */
       files?: File[];
     }

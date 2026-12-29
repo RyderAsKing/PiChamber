@@ -255,6 +255,10 @@ refusing programmatic focus outside a gesture, WebKit leaving the layout
 viewport panned after the keyboard hides, overlay chains handing off through a
 frame where nothing is open.
 
+A phone's keyboard comes up by itself only for a new session the user asked for.
+An open session, and the draft the app starts on (`newSessionDraft.automatic`),
+wait for a tap.
+
 While `useMobileViewportPin` holds the composer over the new-session screen, its
 box keeps the composer's height, so the heading is centred in what is left. The
 wallpaper behind it is drawn for the whole screen and hangs from the top

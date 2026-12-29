@@ -29,6 +29,9 @@ export const PhoneDrawer: React.FC<{
   React.useEffect(() => {
     if (!open) return;
     const element = root.current;
+    // A swipe does not move the focus, so the message box would keep the keyboard up over the drawer.
+    const behind = document.activeElement;
+    if (behind instanceof HTMLElement && !element?.contains(behind)) behind.blur();
     const { style } = document.body;
     const previousOverflow = style.overflow;
     style.overflow = 'hidden';
