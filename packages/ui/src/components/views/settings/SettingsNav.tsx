@@ -194,7 +194,7 @@ export function SettingsNav({
                             'flex w-full flex-col rounded-md px-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
                             hasDescription ? 'min-h-11 py-1.5' : 'py-2',
                             active
-                              ? 'bg-interactive-selection'
+                              ? 'selected-raised'
                               : 'hover:bg-interactive-hover'
                           )}
                         >
@@ -250,7 +250,7 @@ export function SettingsNav({
                     {groupLabel ? (
                       <div
                         className={cn(
-                          'px-3 pb-1 typography-micro font-semibold uppercase tracking-wide text-muted-foreground sm:px-2 sm:pb-0.5',
+                          'px-3 pb-1 typography-meta font-medium text-subtle-foreground sm:px-2.5 sm:pb-0.5',
                           groupIndex === 0 ? 'pt-1' : 'pt-4 sm:pt-3'
                         )}
                       >
@@ -272,15 +272,15 @@ export function SettingsNav({
                               onClick={() => openPage(page.slug)}
                               aria-current={selected ? 'page' : undefined}
                               className={cn(
-                                'flex h-11 w-full items-center gap-2.5 rounded-md px-3 overflow-hidden sm:h-8 sm:gap-2 sm:px-2',
+                                'flex h-11 w-full items-center gap-2.5 rounded-lg px-3 sm:h-8 sm:gap-2 sm:px-2.5',
                                 selected
-                                  ? 'bg-interactive-selection text-foreground'
+                                  ? 'selected-raised'
                                   : 'text-foreground hover:bg-interactive-hover'
                               )}
                             >
                               <Icon
                                 name={iconName}
-                                className="h-[18px] w-[18px] shrink-0 sm:h-4 sm:w-4"
+                                className={cn('size-[18px] shrink-0 sm:size-4', !selected && 'text-muted-foreground')}
                               />
                               <span className="truncate typography-ui-label font-normal">{page.title}</span>
                             </button>

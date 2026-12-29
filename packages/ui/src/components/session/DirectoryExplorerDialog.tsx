@@ -390,7 +390,7 @@ const AddFolder: React.FC<{ inputRef: React.RefObject<HTMLInputElement | null>; 
           autoCorrect="off"
           autoCapitalize="off"
           className={cn(
-            'min-w-0 flex-1 text-foreground outline-none placeholder:text-muted-foreground typography-markdown md:typography-ui-label',
+            'min-w-0 flex-1 text-foreground outline-none placeholder:text-muted-foreground typography-ui-label',
             // Past the source list the field is something you type into, so it
             // looks like a field rather than a breadcrumb.
             back ? 'h-8 rounded-md border border-[var(--interactive-border)] bg-[var(--surface-muted)] px-2' : 'h-full bg-transparent',

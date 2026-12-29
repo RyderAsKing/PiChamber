@@ -269,9 +269,8 @@ export const ContextPanel: React.FC = () => {
         closeContextPanel(directoryKey);
       }}
     >
-      {/* Painted dividers: a border would take a pixel from the content only while docked. */}
-      {isOpen && !isExpanded ? <div aria-hidden="true" className="absolute left-0 top-0 z-40 h-full w-px bg-border" /> : null}
-      {isOpen ? <div aria-hidden="true" className="absolute right-0 top-0 z-40 h-full w-px bg-border" /> : null}
+      {/* A painted divider: a border would take a pixel from the content only while docked. */}
+      {isOpen && !isExpanded ? <div aria-hidden="true" className="absolute left-0 top-0 z-40 h-full w-px bg-border/70" /> : null}
       {isOpen && !isExpanded ? (
         <ResizeHandle
           edge="left"
@@ -295,7 +294,7 @@ export const ContextPanel: React.FC = () => {
         style={{ width: 'var(--oc-context-panel-width)' }}
         aria-hidden={!isOpen}
       >
-        <header className="flex h-10 items-stretch border-b border-border">
+        <header className="flex h-10 items-stretch border-b border-border/70">
           {header}
           <div className="flex items-center gap-1 px-1.5">
             {mode === 'file' && !tree.fillsPanel ? (
