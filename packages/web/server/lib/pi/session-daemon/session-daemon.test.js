@@ -745,6 +745,73 @@ describe('session commands', () => {
     expect(await phase('failed')).toMatchObject({ reason: 'manual', message: 'summary provider unavailable', willRetry: false });
   });
 
+  it.each([
+    ['manual', false],
+    ['overflow', true],
+  ])('keeps post-compaction live replies attached to their user turn without reload (%s compaction)', async (reason, willRetry) => {
+    const pi = await createPi();
+    const daemon = await pi.start();
+    const sessionId = await daemon.create({ cwd: pi.project });
+    const events = await daemon.watch();
+    const { session } = pi;
+
+    session.isStreaming = true;
+    session.emit('agent_start');
+    session.emit('message_start', { message: { role: 'user', content: 'Continue the task', timestamp: 1_000 } });
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_100 } });
+    session.emit('message_update', textDelta('Before compaction'));
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Before compaction')], usage: USAGE } });
+
+    // Pi settles the interrupted run while compaction is still active.
+    session.emit('compaction_start', { reason });
+    session.isStreaming = false;
+    session.emit('agent_settled');
+    session.emit('compaction_end', {
+      reason,
+      result: { tokensBefore: 120_000, estimatedTokensAfter: 24_000 },
+      aborted: false,
+      willRetry,
+    });
+
+    // The continuation still belongs to the same user turn, including its tool loop.
+    session.isStreaming = true;
+    session.emit('agent_start');
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_200 } });
+    session.emit('message_update', { assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Planning the continuation' } });
+    session.emit('message_update', textDelta('Checking the file'));
+    session.emit('message_end', {
+      message: { role: 'assistant', content: [text('Checking the file'), toolCall('post-compaction', 'read', { path: 'file.txt' })], usage: USAGE },
+    });
+    session.emit('tool_execution_start', { toolCallId: 'post-compaction', toolName: 'read', args: { path: 'file.txt' } });
+    session.emit('tool_execution_update', { toolCallId: 'post-compaction', toolName: 'read', args: { path: 'file.txt' }, partialResult: { content: [text('partial')] } });
+    session.emit('tool_execution_end', { toolCallId: 'post-compaction', toolName: 'read', args: { path: 'file.txt' }, result: { content: [text('file contents')] }, isError: false });
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_300 } });
+    session.emit('message_update', textDelta('Continued'));
+    session.emit('message_end', { message: { role: 'assistant', content: [text('Continued')] } });
+    await events.caughtUp();
+
+    expect(events.all('session.compaction').map((frame) => frame.payload)).toMatchObject([
+      { phase: 'running', reason },
+      { phase: 'completed', reason, willRetry },
+    ]);
+    const starts = events.all('assistant.message.start').map((frame) => frame.payload);
+    const user = starts.find(({ role }) => role === 'user');
+    expect(user).toMatchObject({ role: 'user', text: 'Continue the task' });
+    const replies = starts.filter(({ role }) => role === 'assistant');
+    expect(replies.map(({ parentId }) => parentId)).toEqual([user.messageId, user.messageId, user.messageId]);
+    expect(events.all('assistant.thinking.delta')[0].payload).toMatchObject({ messageId: replies[1].messageId });
+    expect(events.all('assistant.message.delta').map((frame) => frame.payload.delta))
+      .toEqual(['Before compaction', 'Checking the file', 'Continued']);
+    expect(events.all('session.tool.start')[0].payload).toMatchObject({ toolCallId: 'post-compaction', messageId: replies[1].messageId });
+
+    // An ordinary settlement still closes the run and clears its user ownership.
+    session.isStreaming = false;
+    session.emit('agent_settled');
+    session.emit('message_start', { message: { role: 'assistant', provider: 'test', model: 'model', timestamp: 1_400 } });
+    await events.caughtUp();
+    expect(events.all('assistant.message.start').at(-1).payload.parentId).toBeUndefined();
+  });
+
   it('runs a user shell command, one at a time, and leaves it in the transcript', async () => {
     const exit = deferred();
     const result = { output: 'hello\n', exitCode: 0, cancelled: false, truncated: false };
