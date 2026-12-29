@@ -54,7 +54,7 @@ export const AgentThinkingLoader: React.FC<AgentThinkingLoaderProps> = ({
       <span
         key={animateText ? text : undefined}
         className={cn(
-          'pixel-loader-label min-w-0 truncate whitespace-nowrap typography-markdown font-medium',
+          'pixel-loader-label min-w-0 truncate whitespace-nowrap typography-ui-label font-medium',
           animateText && 'agent-thinking-label-enter',
         )}
       >

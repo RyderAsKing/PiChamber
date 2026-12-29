@@ -40,7 +40,7 @@ export const Sidebar: React.FC<{ isOpen: boolean; onClose: () => void; children:
       {narrow && isOpen ? <button type="button" aria-label="Close sidebar" className="absolute inset-0 z-40 bg-black/25" onClick={onClose} /> : null}
       <aside
         ref={sidebarRef}
-        className={cn('flex h-full overflow-hidden bg-sidebar motion-reduce:transition-none', narrow ? 'absolute left-0 top-0 z-50' : 'relative')}
+        className={cn('flex h-full overflow-hidden bg-sidebar motion-reduce:transition-none', narrow ? 'absolute left-0 top-0 z-50 border-r border-border/70 shadow-xl' : 'relative')}
         style={{
           ...widthStyle(slide.layoutVisible ? openWidth : 0),
           ['--oc-left-sidebar-width' as string]: `${openWidth}px`,
@@ -50,25 +50,17 @@ export const Sidebar: React.FC<{ isOpen: boolean; onClose: () => void; children:
         }}
         aria-hidden={!isOpen || !slide.layoutVisible}
       >
-        {isOpen && (
-          <>
-            <div
-              className="pointer-events-none absolute inset-0 z-30 shadow-[inset_-2px_0_10px_-2px_rgb(0_0_0_/_0.06)]"
-              aria-hidden="true"
-            />
-            {narrow ? null : (
-              <ResizeHandle
-                edge="right"
-                label="Resize left panel"
-                width={openWidth}
-                clamp={clampWidth}
-                onDrag={drawWidth}
-                onActive={setIsResizing}
-                onEnd={setSidebarWidth}
-              />
-            )}
-          </>
-        )}
+        {isOpen && !narrow ? (
+          <ResizeHandle
+            edge="right"
+            label="Resize left panel"
+            width={openWidth}
+            clamp={clampWidth}
+            onDrag={drawWidth}
+            onActive={setIsResizing}
+            onEnd={setSidebarWidth}
+          />
+        ) : null}
         <div
           className={cn('relative z-10 flex h-full max-w-full shrink-0 flex-col', (isResizing || !isOpen) && 'pointer-events-none', !isOpen && 'select-none')}
           style={{ width: narrow ? '100%' : 'var(--oc-left-sidebar-width)', overflowX: 'hidden' }}

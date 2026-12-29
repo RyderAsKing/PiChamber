@@ -107,8 +107,8 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           fillContainer={false}
           outerClassName={outerClassName}
           className={cn(
-            "block w-full appearance-none resize-none bg-transparent text-foreground typography-markdown outline-none",
-            "px-3 py-2 md:typography-ui-label",
+            "block w-full appearance-none resize-none bg-transparent text-foreground typography-ui-label outline-none",
+            "px-3 py-2",
             "placeholder:text-muted-foreground focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
             "field-sizing-content",
             className,
@@ -148,8 +148,8 @@ const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           <textarea
               ref={ref}
               className={cn(
-                "block w-full flex-1 min-h-0 appearance-none resize-none bg-transparent text-foreground typography-markdown outline-none",
-                "min-h-[82px] pl-3 pr-2.5 pt-2.5 md:typography-ui-label",
+                "block w-full flex-1 min-h-0 appearance-none resize-none bg-transparent text-foreground typography-ui-label outline-none",
+                "min-h-[82px] pl-3 pr-2.5 pt-2.5",
                 "focus-visible:outline-none disabled:cursor-not-allowed",
                 !disabled && [
                   "placeholder:select-none placeholder:text-muted-foreground placeholder:transition placeholder:duration-200 placeholder:ease-out",

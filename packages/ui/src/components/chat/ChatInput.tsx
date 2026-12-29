@@ -255,22 +255,29 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
         style={isMobile && inputBarOffset > 0 ? { marginBottom: `${inputBarOffset}px` } : undefined}
       >
         <div className="chat-input-column relative overflow-visible">
-          <QueuedMessageChips onEditMessage={editQueued} onSendMessage={sendFollowUp} />
-          <RevertedMessageDock sessionId={sessionId} directory={directory} />
           <ComposerTargetRow isPhone={isMobile && !isTabletLayout} locked={isLocked} />
           {showExtensionStatus ? <ExtensionStatusStrip sessionId={sessionId} /> : null}
+          {/* Messages waiting or taken back: a tray that stands on the card, gone when both are empty. */}
+          <div
+            className={cn(
+              'mx-4 divide-y divide-border/60 overflow-hidden border border-border/60 bg-[var(--surface-elevated)] text-[var(--surface-elevated-foreground)] empty:hidden',
+              isInline ? 'mb-1.5 rounded-xl' : 'rounded-t-xl border-b-0',
+            )}
+          >
+            <RevertedMessageDock sessionId={sessionId} directory={directory} />
+            <QueuedMessageChips onEditMessage={editQueued} onSendMessage={sendFollowUp} />
+          </div>
           <div className={isMobile ? 'relative' : 'contents'}>
             <div
               data-composer-card="true"
               className={cn(
-                'flex flex-col relative overflow-visible bg-[var(--surface-elevated)] focus-within:ring-1',
-                // No border: the fill and shadow set it off from the page.
-                'shadow-[0_0_0_1px_rgb(0_0_0_/_0.03),0_6px_20px_-6px_rgb(0_0_0_/_0.16)]',
-                isInline ? 'rounded-full' : 'rounded-3xl',
+                // The text field has the focus most of the time, so its hairline only firms up a little.
+                'relative flex flex-col overflow-visible input-card transition-colors',
+                isInline ? 'rounded-[1.375rem]' : 'rounded-[1.25rem]',
                 isStacked && 'min-h-[6rem]',
                 isShell
-                  ? 'focus-within:ring-[color:color-mix(in_srgb,var(--status-info)_45%,transparent)]'
-                  : 'focus-within:ring-primary/30',
+                  ? 'focus-within:border-[color:color-mix(in_srgb,var(--status-info)_45%,transparent)]'
+                  : 'focus-within:border-[color:color-mix(in_srgb,var(--surface-foreground)_20%,transparent)]',
               )}
               {...drop.handlers}
             >

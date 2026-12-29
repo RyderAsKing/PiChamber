@@ -143,7 +143,7 @@ export function AgentsSurface({ sessionId }: { sessionId: string | null | undefi
       {active.length > 0 ? (
         <section className="flex flex-col gap-2" aria-label="Working">
           <ListHeading title="Working" count={active.length} />
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
+          <div className="item-card-grid">
             {active.map((item) => (
               <ItemCard
                 key={item.key}

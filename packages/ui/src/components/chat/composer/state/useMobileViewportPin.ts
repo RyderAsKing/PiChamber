@@ -51,10 +51,16 @@ export function useMobileViewportPin({ isMobile, isDraftScreen, isFocused, formR
         form.style.zIndex = '40';
         form.style.background = 'var(--background)';
 
+        // The form no longer takes up room where it was. Its box keeps the
+        // same height instead, so the page behind neither moves when the
+        // composer is pinned nor centres the heading underneath it.
+        const box = form.parentElement;
+
         // Safari's visualViewport events are unreliable mid keyboard pan (they
         // can simply not fire), so track the pan with a rAF loop instead —
         // cheap math per frame, a style write only when the value changes.
         let lastTop = Number.NaN;
+        let lastHeight = Number.NaN;
         let frame = 0;
         const track = () => {
             // iOS standalone (PWA) can serve stale visualViewport metrics after
@@ -66,7 +72,12 @@ export function useMobileViewportPin({ isMobile, isDraftScreen, isFocused, formR
             // keeps the visual-viewport anchor there.
             const layoutBottom = document.documentElement.clientHeight;
             const vvBottom = vv.offsetTop + vv.height;
-            const top = Math.max(0, Math.floor(Math.min(vvBottom, layoutBottom) - form.offsetHeight));
+            const height = form.offsetHeight;
+            if (box && height !== lastHeight) {
+                lastHeight = height;
+                box.style.minHeight = `${height}px`;
+            }
+            const top = Math.max(0, Math.floor(Math.min(vvBottom, layoutBottom) - height));
             if (top !== lastTop) {
                 lastTop = top;
                 form.style.top = `${top}px`;
@@ -78,6 +89,7 @@ export function useMobileViewportPin({ isMobile, isDraftScreen, isFocused, formR
         return () => {
             cancelAnimationFrame(frame);
             releaseForm(form);
+            if (box) box.style.minHeight = '';
         };
     }, [formRef, isDraftScreen, isFocused, isMobile]);
 }

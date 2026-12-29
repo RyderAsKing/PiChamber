@@ -94,13 +94,14 @@ const choose = async (id: string, item: string) => {
 const sent = (name: string) => (pi.inputs.get(name) ?? []).map(([input]) => input);
 const undo = () => settle(() => toasts.at(-1)!.action!.onClick());
 
+const CHROME = ['New session', 'Sessions', 'Folders', 'Settings'];
 /** What the list says without its header, footer and times. */
-const said = () => page.lines().filter((line) => line !== 'New session' && !/^\d+(h|mo|d ago|d)$/.test(line));
+const said = () => page.lines().filter((line) => !CHROME.includes(line) && !/^\d+(h|mo|d ago|d)$/.test(line));
 
 const card = (id: string, folder: string) => [id, ...(folder === 'No folder' ? [] : [folder[0]]), folder];
 const everything = [...card('alpha-now', 'Alpha'), ...card('home-now', 'No folder'), ...card('beta-yesterday', 'Beta'), ...card('alpha-old', 'Alpha')];
 test.each<[SidebarViewMode, unknown[]]>([
-  ['threads', ['Recent', ...everything, 'Archived', '1']],
+  ['threads', [...everything, 'Archived', '1']],
   ['folder', ['A', 'Alpha', 'alpha-now', 'alpha-old', 'B', 'Beta', 'beta-yesterday', 'No folder', 'home-now', 'Add folder', 'Archived', '1']],
   ['timeline', ['Today', ...everything.slice(0, 5), 'Yesterday', ...card('beta-yesterday', 'Beta'),
     'This week', ...card('beta-gone', 'Beta'), 'Older', ...card('alpha-old', 'Alpha')]],
@@ -113,7 +114,7 @@ test.each<[SidebarViewMode, unknown[]]>([
 const only = (...ids: string[]) => { for (const id of [...pi.sessions.keys()]) if (!ids.includes(id)) pi.sessions.delete(id); };
 test.each<[string, () => void, unknown[][]]>([
   ['only archived sessions', () => only('beta-gone'), [
-    ['Recent', 'Nothing recent. Archived sessions are below.', 'Archived', '1'],
+    ['Nothing recent. Archived sessions are below.', 'Archived', '1'],
     ['A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
     ['This week', ...card('beta-gone', 'Beta')],
     ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],

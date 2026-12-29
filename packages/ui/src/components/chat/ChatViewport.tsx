@@ -93,7 +93,7 @@ export const ChatViewport: React.FC<{
               <div className="mb-3"><StatusRowContainer /></div>
             ) : turnIds.length === 0 && activity.isAwaitingRecovery ? (
               <div className="chat-message-column mb-3">
-                <span className="typography-markdown leading-5 text-muted-foreground" role="status" data-turn-reconnecting="true">
+                <span className="typography-ui-label leading-5 text-muted-foreground" role="status" data-turn-reconnecting="true">
                   Reconnecting · last seen working
                 </span>
               </div>

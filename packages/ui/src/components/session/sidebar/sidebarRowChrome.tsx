@@ -3,9 +3,19 @@ import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { cn } from '@/lib/utils';
 
+import { ListMotionContext } from './listMotionContext';
 import { useSidebar } from './sidebarContext';
 import { sidebarRowIconClassName, sidebarRowLabelClassName, sidebarSessionRowClassName } from './utils';
 import { SessionRowVariantContext, treeRowGapClassName, treeRowSpacingClassName } from './sessionRowVariant';
+
+/** Points right when closed and turns down when open. */
+export const DisclosureChevron: React.FC<{ open: boolean; className?: string }> = ({ open, className }) => (
+  <Icon
+    name="arrow-right-s"
+    // The transform property: the `rotate` one restyles on every frame.
+    className={cn('size-4 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none', open && '[transform:rotate(90deg)]', className)}
+  />
+);
 
 /** An action that sits in a list as if it were a session. */
 export const SidebarSessionLikeButton: React.FC<{ icon: IconName; children: React.ReactNode; onClick: () => void }> = ({ icon, children, onClick }) => {
@@ -14,6 +24,7 @@ export const SidebarSessionLikeButton: React.FC<{ icon: IconName; children: Reac
     <button
       type="button"
       onClick={onClick}
+      data-motion-key={`action:${icon}:${String(children)}`}
       data-sidebar-tree-row={isTree ? '' : undefined}
       className={cn(sidebarSessionRowClassName, isTree && treeRowGapClassName, isTree && treeRowSpacingClassName)}
     >
@@ -33,6 +44,7 @@ export const PagedRows = <T,>({ items, first, step, all = false, children }: {
   children: (visible: readonly T[]) => React.ReactNode;
 }): React.ReactNode => {
   const searching = useSidebar().query !== '';
+  const move = React.useContext(ListMotionContext);
   const [page, setPage] = React.useState({ limit: first, searching });
   const limit = all ? items.length : page.searching === searching ? page.limit : first;
   const remaining = items.length - Math.min(limit, items.length);
@@ -40,11 +52,11 @@ export const PagedRows = <T,>({ items, first, step, all = false, children }: {
     <>
       {children(remaining > 0 ? items.slice(0, limit) : items)}
       {remaining > 0 ? (
-        <SidebarSessionLikeButton icon="arrow-down-s" onClick={() => setPage({ limit: limit + step, searching })}>
+        <SidebarSessionLikeButton icon="arrow-down-s" onClick={() => move(() => setPage({ limit: limit + step, searching }))}>
           {`Show ${remaining} more ${remaining === 1 ? 'session' : 'sessions'}`}
         </SidebarSessionLikeButton>
       ) : !all && items.length > first ? (
-        <SidebarSessionLikeButton icon="arrow-up-s" onClick={() => setPage({ limit: first, searching })}>
+        <SidebarSessionLikeButton icon="arrow-up-s" onClick={() => move(() => setPage({ limit: first, searching }))}>
           Show fewer sessions
         </SidebarSessionLikeButton>
       ) : null}
@@ -82,14 +94,14 @@ export const SidebarSectionHeading = ({
   ) : null;
   if (!onToggle) {
     return (
-      <div role="heading" aria-level={3} className={cn(sectionHeadingClassName, spacing, 'flex items-center gap-1.5')}>
+      <div role="heading" aria-level={3} data-motion-key={`heading:${label}`} className={cn(sectionHeadingClassName, spacing, 'flex items-center gap-1.5')}>
         {label}
         {countLabel}
       </div>
     );
   }
   return (
-    <div role="heading" aria-level={3} className={spacing}>
+    <div role="heading" aria-level={3} data-motion-key={`heading:${label}`} className={spacing}>
       {/* A shelf heading is a row-sized control, set like a folder header:
           label and count on the left, the open/closed chevron on the right edge. */}
       <button
@@ -100,10 +112,7 @@ export const SidebarSectionHeading = ({
       >
         {label}
         {countLabel}
-        <Icon
-          name={expanded ? 'arrow-down-s' : 'arrow-right-s'}
-          className="ml-auto size-4 shrink-0 text-muted-foreground group-hover/heading:text-foreground"
-        />
+        <DisclosureChevron open={expanded === true} className="ml-auto text-muted-foreground group-hover/heading:text-foreground" />
       </button>
     </div>
   );

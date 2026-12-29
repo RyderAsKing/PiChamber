@@ -1,10 +1,10 @@
 export const SEMANTIC_TYPOGRAPHY = {
-  markdown: '0.875rem',
+  markdown: '0.90625rem',
   code: '0.8125rem',
   uiHeader: '0.9375rem',
-  uiLabel: '0.8750rem',
+  uiLabel: '0.84375rem',
   /** Secondary lines: session details, helper text, status */
-  meta: '0.8125rem',
+  meta: '0.78125rem',
   /** Tertiary: timestamps, counts, badges, shortcuts */
   micro: '0.75rem',
   /** Settings page / detail-pane title — larger than section headers */

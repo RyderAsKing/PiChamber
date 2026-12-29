@@ -52,7 +52,7 @@ beforeEach(() => {
 describe('fontLoader offline behavior', () => {
   test('skips jsDelivr web font and terminal Nerd Font fetches when offline or when system info fails', async () => {
     systemInfoState = 'offline';
-    await loadUiFont('inter');
+    await loadUiFont('geist-sans');
     await loadMonoFont('jetbrains-mono');
     await loadTerminalNerdFonts();
     expect(loadedUrls).toEqual([]);
@@ -60,18 +60,19 @@ describe('fontLoader offline behavior', () => {
 
     systemInfoState = 'down';
     resetSystemInfoCache();
-    await loadUiFont('inter');
+    await loadUiFont('geist-sans');
     await loadTerminalNerdFonts();
     expect(loadedUrls).toEqual([]);
     expect(document.documentElement.classList.contains('fonts-loaded')).toBe(false);
   });
 
-  test('loads jsDelivr fonts and terminal Nerd Fonts on an online runtime and never fetches for system fonts', async () => {
+  test('loads jsDelivr fonts and terminal Nerd Fonts on an online runtime and never fetches for bundled or system fonts', async () => {
+    await loadUiFont('inter');
     await loadUiFont('system');
     await loadMonoFont('system-mono');
     expect(loadedUrls).toEqual([]);
 
-    await loadUiFont('inter');
+    await loadUiFont('geist-sans');
     expect(loadedUrls.length).toBeGreaterThan(0);
     expect(loadedUrls.every((url) => url.includes('cdn.jsdelivr.net'))).toBe(true);
 

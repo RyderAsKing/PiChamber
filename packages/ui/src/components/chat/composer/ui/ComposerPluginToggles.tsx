@@ -20,7 +20,7 @@ import { controlOpensList, nextControlValue, optionLabel } from '@/plugins/exten
 import type { ComposerTarget } from '@/plugins/sessionStore';
 import { useExtensionItems, usePluginItems, type ComposerItem } from '@/plugins/useComposerItems';
 import { useUIStore } from '@/stores/useUIStore';
-import { COMPOSER_ICON_CLASS, composerControlClass } from './footerControls';
+import { COMPOSER_ICON_CLASS, composerIconButtonClass } from './footerControls';
 
 interface ComposerPluginTogglesProps {
   directory?: string | null;
@@ -131,7 +131,7 @@ function ControlPill({ item, compact }: { item: ComposerItem; compact: boolean }
       onClick={opensList || busy ? undefined : () => choose(nextControlValue(control, shown))}
       className={cn(
         'flex h-6 min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-full transition-colors',
-        'focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--interactive-focus-ring)]',
+        'focus:outline-none focus-visible:bg-interactive-active focus-visible:text-foreground',
         iconOnly ? (opensList ? 'px-1.5' : 'w-6') : (opensList ? 'pl-2 pr-1.5' : 'px-2'),
         // No border: on is a tinted fill and primary text, off is plain text
         // dimmer than the muted controls beside it. A cycle or action has no
@@ -294,7 +294,7 @@ function ControlSheet({ plugins, extensions, className }: ItemsProps) {
         // relayout on Android can move the button mid-tap.
         onMouseDown={(event) => event.preventDefault()}
         onPointerDownCapture={(event) => { if (event.pointerType === 'touch') event.preventDefault(); }}
-        className={cn(composerControlClass(true), 'relative', className)}
+        className={cn(composerIconButtonClass(true), 'relative', className)}
       >
         <Icon name="equalizer" className={COMPOSER_ICON_CLASS} />
         {changed ? <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--primary-base)]" /> : null}

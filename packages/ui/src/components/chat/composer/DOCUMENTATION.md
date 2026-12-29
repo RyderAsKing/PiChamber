@@ -141,6 +141,11 @@ synchronous packs only for the lazy file viewer.
   `hooks/useQueuedMessageAutoSend.ts` sends the others by the same rules.
 - One send per new-session draft. Its id is recorded before the first await, so
   only that box locks; other sessions and newer drafts stay free.
+- On desktop the first send moves the composer from the middle of the page to
+  its foot (`../composerGlide.ts`). While the new session has no message yet its
+  page keeps the composer where it was, then the docked one slides down from
+  there. Opening another chat does not slide. Phones pin the composer, so it
+  never moves there.
 
 ## Drafts
 
@@ -203,13 +208,22 @@ ones keep Retry and Remove.
 
 ## Layout
 
-- Desktop: a card with 1.5rem corners and a 6rem resting height, on
-  `--surface-elevated` with a soft shadow and no border. The extension prompt that
-  takes its place looks the same. Mini Chat keeps a one-line pill with the model
-  below it.
+- Desktop: a card with 1.25rem corners and a 6rem resting height, drawn by the
+  `input-card` utility: `--surface-elevated`, a hairline, and a soft shadow. Focus
+  only firms the hairline. The extension prompt that takes its place looks the same.
+  Mini Chat keeps a one-line box with the model below it.
 - Above the card, in order: the target row (folder, branch, New worktree for a new
   session; git status for an open one, plus the branch on phones), then
-  extension statuses. Starters are below the card and insert text, never send.
+  extension statuses, then the tray that stands on the card's top edge: reverted
+  messages and queued follow-ups, gone when both are empty. Starters are below the
+  card and insert text, never send.
+- Send sits in the corner. While a turn runs Stop takes that corner and the
+  follow-up button stands to its left once something is written, so Stop never
+  moves and nothing covers the text.
+- `ui/footerControls.ts` holds the look of every control under the text: one height,
+  a fill under the pointer and a stronger one for keyboard focus. `design-system.css`
+  removes focus rings everywhere, so a ring class here would never show.
+- The text grows to 10 lines on desktop and 5 in Mini Chat, then scrolls.
 - Phones keep the same card at rest. The send button sits as far from the corner as
   the text does (`pr-3 pb-3`), and attach opens the system picker directly.
 - `data-composer-card` marks the card for the Performance overlay, which reads its
@@ -240,6 +254,13 @@ mobile browsers dismissing the keyboard before a tap's click lands, iOS
 refusing programmatic focus outside a gesture, WebKit leaving the layout
 viewport panned after the keyboard hides, overlay chains handing off through a
 frame where nothing is open.
+
+While `useMobileViewportPin` holds the composer over the new-session screen, its
+box keeps the composer's height, so the heading is centred in what is left. The
+wallpaper behind it is drawn for the whole screen and hangs from the top
+(`DraftWallpaper.tsx`), so the keyboard and the browser's bars never move or
+redraw it; the composer's own fade (`.oc-draft-composer` in `mobile.css`) ends
+the pattern above it.
 
 Installed iOS Home Screen apps with the black-translucent status bar get a
 viewport 62px short of the screen while the page is no taller than that

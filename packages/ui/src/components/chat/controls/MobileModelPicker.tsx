@@ -131,11 +131,11 @@ export const MobileModelPicker: React.FC<{ composer: ComposerModel; onClose: () 
                   <ProviderLogo providerId={group.providerID} className="size-3.5" />
                   <span className="typography-meta font-medium text-foreground">{group.label}</span>
                   {group.providerID === composer.providerId ? <span className="typography-micro text-primary/80">Current</span> : null}
-                  <Icon name={isOpen ? 'arrow-down-s' : 'arrow-right-s'} className="ml-auto size-3 text-muted-foreground" />
+                  <Icon name={isOpen ? 'arrow-down-s' : 'arrow-right-s'} className="ml-auto size-3.5 text-muted-foreground" />
                 </button>
               ) : (
-                <div className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  <Icon name={group.key === 'favorites' ? 'star-fill' : 'history'} className={cn('size-3', group.key === 'favorites' && 'text-primary')} />
+                <div className="flex items-center gap-1.5 px-2 py-1.5 typography-meta font-medium text-muted-foreground">
+                  <Icon name={group.key === 'favorites' ? 'star-fill' : 'history'} className={cn('size-3.5', group.key === 'favorites' && 'text-primary')} />
                   {group.label}
                 </div>
               )}

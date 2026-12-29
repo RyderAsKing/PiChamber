@@ -73,7 +73,7 @@ export const Header: React.FC = () => {
   return (
     <header
       ref={headerRef}
-      className="header-safe-area relative z-10 bg-background"
+      className="header-safe-area relative z-10"
       style={{ ['--padding-scale' as string]: '1' }}
     >
       <div

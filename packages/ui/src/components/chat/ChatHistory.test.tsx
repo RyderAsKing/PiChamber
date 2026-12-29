@@ -52,7 +52,7 @@ describe('under a message', () => {
     expect(toasts).toEqual(['Reverted — conversation rewound. Files on disk were not changed.']);
 
     const press = async (name: string, at: number) => { await page.click(page.all(name)[at]!); await settle(); };
-    await page.click('Reverted messages 2');
+    await page.click('2 reverted messages');
     pi.fail('navigateSession', gone);
     await press('Restore', 0);
     pi.fail('forkSession', gone);
@@ -62,10 +62,10 @@ describe('under a message', () => {
     pi.recover('navigateSession');
     await press('Restore', 0);
     expect(asked()).toEqual(['ask 1', 'ask 2']);
-    await page.click('Reverted messages 1');
+    await page.click('1 reverted message');
     await press('Restore', 0);
     expect(asked()).toEqual(['ask 1', 'ask 2', 'ask 3']);
-    expect(page.has('Reverted messages 1')).toBe(false);
+    expect(page.has('1 reverted message')).toBe(false);
   });
 
   test('neither works while Pi answers', async () => {

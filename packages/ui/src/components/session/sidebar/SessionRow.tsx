@@ -222,6 +222,8 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
   const hasDetailsLine = !isTree && (showFolder || hasBranchMeta || hasTrailingMeta);
 
   const highlighted = isActive || isSelected;
+  // Nothing new and nothing going on: a step back, so the rows that want a look stand out.
+  const isSettled = !highlighted && !isUnread && !isWorking && !needsInput;
   const forkColored = Boolean(getForkColor(node.forkColorId));
   const forkBackground = getForkBackgroundColor(node.forkColorId, { active: highlighted });
 
@@ -245,12 +247,12 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
 
   const branchMeta = shownBranch ? (
     <span className={cn('inline-flex min-w-0 items-center gap-1', !showFolder && 'flex-1')}>
-      <Icon name="git-branch" className="size-3 shrink-0" style={pr ? { color: `var(--pr-${pr.visualState})` } : undefined} />
+      <Icon name="git-branch" className="size-3.5 shrink-0" style={pr ? { color: `var(--pr-${pr.visualState})` } : undefined} />
       <MiddleTruncate value={shownBranch} />
     </span>
   ) : isRepo ? (
     <span className="inline-flex shrink-0 items-center gap-1">
-      <Icon name="git-repository" className="size-3 shrink-0" />
+      <Icon name="git-repository" className="size-3.5 shrink-0" />
       <span>git</span>
     </span>
   ) : null;
@@ -284,9 +286,9 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
               style={forkBackground ? { backgroundColor: forkBackground } : undefined}
               className={cn(
                 'group relative flex cursor-pointer items-start px-3 transition-colors',
-                isTree ? treeRowSpacingClassName : 'my-1 rounded-xl py-2.5',
+                isTree ? treeRowSpacingClassName : 'my-0.5 rounded-xl py-2',
                 forkBackground ? 'hover:brightness-[1.07] dark:hover:brightness-[1.18]' : 'hover:bg-interactive-hover',
-                !forkBackground && highlighted && 'bg-interactive-selection',
+                !forkBackground && highlighted && 'selected-raised hover:bg-[var(--interactive-raised)]',
               )}
             />
           )}
@@ -310,26 +312,26 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                   type="button"
                   onClick={handlePress}
                   onDoubleClick={(event) => { event.stopPropagation(); if (!selecting) setRenaming(true); }}
-                  className={cn('flex min-w-0 flex-1 cursor-pointer select-none flex-col gap-1.5 overflow-hidden text-left text-foreground', focusRing)}
+                  className={cn('flex min-w-0 flex-1 cursor-pointer select-none flex-col gap-0.5 overflow-hidden text-left text-foreground', focusRing)}
                 >
                   <div className={cn('flex w-full min-w-0 flex-1 gap-1.5 overflow-hidden', isTree ? 'items-center' : 'items-start')}>
                     {/* The weight never changes with selection: a heavier title is wider, so it would jump. */}
                     <div
                       className={cn(
                         'block min-w-0 flex-1 truncate typography-ui-label font-normal',
-                        isPutAway && !isActive ? 'text-muted-foreground group-hover:text-foreground' : 'text-foreground',
+                        isPutAway && !isActive ? 'text-muted-foreground group-hover:text-foreground' : isSettled ? 'text-foreground/90 group-hover:text-foreground' : 'text-foreground',
                         titleSwapClassName(shownTitle.hidden),
                       )}
                     >
                       {renderHighlightedText(shownTitle.text, query)}
                     </div>
-                    <SessionSandboxMark sessionId={id} className={cn(!isTree && 'mt-0.5')} />
-                    {isPinned ? <Icon name="pushpin" aria-label="Pinned session" className={cn('size-3 shrink-0 text-primary', !isTree && 'mt-1')} /> : null}
+                    <SessionSandboxMark sessionId={id} className={cn(!isTree && 'mt-[3px]')} />
+                    {isPinned ? <Icon name="pushpin" aria-label="Pinned session" className={cn('size-3.5 shrink-0 text-primary', !isTree && 'mt-[3px]')} /> : null}
                     {/* Reserves the width of the trailing status, which is laid over
                         the row so the details line can use the full width. */}
                     <span
                       aria-hidden="true"
-                      className={cn('invisible ml-1 min-w-6 shrink-0 whitespace-nowrap typography-micro', snoozeLabel && !isUnread && 'pl-4')}
+                      className={cn('invisible ml-1 min-w-6 shrink-0 whitespace-nowrap typography-micro tabular-nums', snoozeLabel && !isUnread && 'pl-[1.125rem]')}
                     >
                       {isUnread ? null : snoozeLabel ?? time}
                     </span>
@@ -338,10 +340,10 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                   {hasDetailsLine ? (
                     <div className={cn('flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden typography-micro leading-4 font-normal', isPutAway ? 'text-subtle-foreground' : 'text-muted-foreground')}>
                       {showFolder ? (
-                        <span className={cn('inline-flex min-w-0 items-center gap-1', hasTrailingMeta ? 'max-w-[60%] shrink-0' : 'flex-1')}>
+                        <span className={cn('inline-flex min-w-0 items-center gap-1.5', hasTrailingMeta ? 'max-w-[60%] shrink-0' : 'flex-1')}>
                           {folderPath
-                            ? <ProjectIcon directory={folderPath} label={project.label} className="size-3 shrink-0" />
-                            : <Icon name="folder" className="size-3 shrink-0" />}
+                            ? <ProjectIcon directory={folderPath} label={project.label} className="size-3.5 shrink-0" />
+                            : <Icon name="folder" className="size-3.5 shrink-0" />}
                           <span className="truncate">{project.label}</span>
                         </span>
                       ) : branchMeta}
@@ -361,8 +363,8 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
             {renaming ? null : (
               // A tree row is one line, so its status centres on the row; that also
               // holds where touch layouts set the row's height (see mobile.css).
-              <div className={cn('absolute right-3 flex h-5 min-w-6 items-center justify-end', isTree ? 'top-1/2 -translate-y-1/2' : 'top-2.5')}>
-                <div className={cn('flex items-center justify-end', quickActionPinned ? 'opacity-0' : hasQuickAction && 'group-hover:opacity-0 group-focus-within:opacity-0')}>
+              <div className={cn('absolute right-3 flex h-5 min-w-6 items-center justify-end', isTree ? 'top-1/2 -translate-y-1/2' : 'top-2')}>
+                <div className={cn('flex items-center justify-end transition-opacity duration-100', quickActionPinned ? 'opacity-0' : hasQuickAction && 'group-hover:opacity-0 group-focus-within:opacity-0')}>
                   {needsInputDot && !showWorkingOverlay ? needsInputDot : isUnread ? (
                     <SessionUnreadDot />
                   ) : snoozeLabel ? (
@@ -370,17 +372,17 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
                       className="inline-flex items-center gap-1 whitespace-nowrap typography-micro text-muted-foreground"
                       title={snoozedUntil !== null ? `Snoozed until ${new Date(snoozedUntil).toLocaleString()}` : 'Back from snooze'}
                     >
-                      <Icon name="alarm" className="size-3 shrink-0" />
+                      <Icon name="alarm" className="size-3.5 shrink-0" />
                       {snoozeLabel}
                     </span>
                   ) : (
-                    <span className="whitespace-nowrap typography-micro text-subtle-foreground">{time}</span>
+                    <span className="whitespace-nowrap typography-micro tabular-nums text-subtle-foreground">{time}</span>
                   )}
                 </div>
                 {hasQuickAction ? (
                   <div
                     className={cn(
-                      'absolute inset-0 flex items-center justify-end',
+                      'absolute inset-0 flex items-center justify-end transition-opacity duration-100',
                       quickActionPinned
                         ? 'opacity-100'
                         : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
@@ -408,7 +410,7 @@ const SessionRowComponent: React.FC<SessionRowProps> = ({ node, project, showFol
               )}
               {/* The mark stands where the time is. The turn time stands where the details
                   line ends, or before the mark in a row of one line, so neither moves the row. */}
-              <span className={cn('relative flex gap-1.5', hasDetailsLine ? 'flex-col items-end' : 'flex-row-reverse items-center')}>
+              <span className={cn('oc-step-in relative flex gap-1.5', hasDetailsLine ? 'flex-col items-end' : 'flex-row-reverse items-center')}>
                 <span className="flex h-5 items-center">
                   {needsInputDot
                     ? <span className="inline-flex size-3 shrink-0 items-center justify-center">{needsInputDot}</span>

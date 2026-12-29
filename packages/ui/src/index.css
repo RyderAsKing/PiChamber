@@ -640,8 +640,8 @@ html:not(.dark) .chat-scroll {
 .markdown-content code[data-markdown="inline-code"] {
   background-color: var(--markdown-inline-code-bg, var(--surface-muted)) !important;
   color: var(--markdown-inline-code, var(--foreground)) !important;
-  word-break: break-all;
-  overflow-wrap: break-word;
+  /* A name moves to the next line whole; only one too long for a line breaks. */
+  overflow-wrap: anywhere;
 }
 
 /* Markdown links - use theme colors */
