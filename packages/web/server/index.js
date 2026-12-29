@@ -34,6 +34,8 @@ import { createMarketplaceService } from './lib/marketplace/service.js';
 import { createDockerInitialLocalSettings, createPiUiSettingsStore } from './lib/pi/ui-settings-store.js';
 import { detectLinuxDistribution } from './lib/server/linux-distribution.js';
 import { createPiNotificationWatcher } from './lib/notifications/pi-notification-watcher.js';
+import { createWebhookConfigStore, createWebhookStateStore } from './lib/notifications/webhook-config-store.js';
+import { registerNotificationWebhookRoutes } from './lib/notifications/webhook-routes.js';
 import { registerWorkspaceIntegrations } from './lib/workspace/host.js';
 import { createPiSessionDaemonSupervisor } from './lib/pi/session-daemon/supervisor.js';
 import { createOpenUrlIntake } from './lib/open-url/intake.js';
@@ -381,6 +383,8 @@ export async function startWebUiServer(options = {}) {
       ),
     }),
   });
+  const webhookConfigStore = createWebhookConfigStore({ file: dataPath(path.join('notifications', 'webhook.json')) });
+  const webhookStateStore = createWebhookStateStore({ file: dataPath(path.join('notifications', 'webhook-state.json')) });
   piRuntimeRoutes = registerPiRuntimeRoutes(app, {
     daemonPool: piDaemonPool,
     sandboxManager: piSandboxManager,
@@ -391,9 +395,16 @@ export async function startWebUiServer(options = {}) {
     offlineMode,
     onSessionDeleted: async (sessionId) => {
       if (await pluginService.forgetSession(sessionId)) pluginDaemonSync.changed();
+      await webhookStateStore.forgetSession(sessionId).catch(() => {});
     },
   });
   registerPluginRoutes(app, { service: pluginService, onChange: pluginDaemonSync.changed });
+  registerNotificationWebhookRoutes(app, {
+    express,
+    configStore: webhookConfigStore,
+    getPublicUrl: () => publicUrl,
+    onConfigChanged: () => notificationWatcher?.reconcile(),
+  });
   // The new-session wallpaper picture (lib/wallpaper/DOCUMENTATION.md).
   registerWallpaperRoutes(app, { express, store: createWallpaperImageStore({ dataDir: PICHAMBER_DATA_DIR }) });
   // Marketplace: npm search and the featured list (lib/marketplace/DOCUMENTATION.md).
@@ -455,17 +466,17 @@ export async function startWebUiServer(options = {}) {
     });
   }
   // Warm startup creates the daemon credential before subscriptions can read
-  // it. The watcher then owns transport retries independently of browsers so
-  // the local desktop notification still fires after reconnects. Web/CLI
-  // servers have no local delivery, so the watcher only runs when Electron
-  // supplies its native notification callback.
-  if (typeof options.onDesktopNotification === 'function') {
-    notificationWatcher = createPiNotificationWatcher({
-      daemonPool: piDaemonPool,
-      uiSettingsStore,
-      notify: options.onDesktopNotification,
-    });
-  }
+  // it. The watcher owns transport retries independently of browsers, and only
+  // subscribes to daemons when desktop notifications or server webhooks are
+  // active (toggled dynamically via `reconcile()`).
+  notificationWatcher = createPiNotificationWatcher({
+    daemonPool: piDaemonPool,
+    uiSettingsStore,
+    webhookConfigStore,
+    webhookStateStore,
+    publicUrl,
+    notify: typeof options.onDesktopNotification === 'function' ? options.onDesktopNotification : undefined,
+  });
   // Open requests from `$BROWSER` children of the daemon (lib/open-url).
   // Bound before the daemon starts so its first commands can reach it.
   const openUrlIntake = createOpenUrlIntake({

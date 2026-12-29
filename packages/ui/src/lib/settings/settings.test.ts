@@ -63,6 +63,7 @@ describe('search', () => {
     ['create snippet', 'snippets.create'], ['create prompt template', 'prompt-templates.create'],
     ['desktop ui password', 'sessions.desktop-ui-password'], ['lan access', 'sessions.desktop-lan-access'],
     ['pair qr', 'remote-access.client-auth'], ['tailscale', 'remote-access.tailscale'], ['import link', 'servers.direct-hosts'],
+    ['webhook', 'notifications.webhook'], ['ntfy', 'notifications.webhook'], ['gotify', 'notifications.webhook'],
   ])('%s finds %s', (query, id) => {
     expect(search(`  ${query.toUpperCase()}`)).toContain(id);
   });
@@ -82,6 +83,7 @@ describe('search', () => {
     ['dock badge', 'appearance.dock-badge', ['desktop app']],
     ['install app name', 'appearance.pwa-install-name', ['browser', 'phone browser']],
     ['mobile keyboard', 'appearance.mobile-keyboard-mode', ['phone browser']],
+    ['webhook', 'notifications.webhook', everywhere],
   ])('%s finds %s only in: %p', (query, id, foundIn) => {
     expect(everywhere.filter((place) => search(query, place).includes(id))).toEqual(foundIn);
   });

@@ -132,9 +132,12 @@ const matchesSimple = (element: PageElement, selector: string) =>
     if (part[0] === '#') return element.id === part.slice(1);
     if (part[0] === '.') return element.classList.contains(part.slice(1));
     if (part[0] !== '[') return element.nodeName.toLowerCase() === part.toLowerCase();
-    const [, name, value] = /^\[([\w:-]+)(?:=["']?(.*?)["']?)?\]$/.exec(part) ?? [];
+    const [, name, op, value] = /^\[([\w:-]+)(?:([~|]?)=["']?(.*?)["']?)?\]$/.exec(part) ?? [];
     if (!name) throw new Error(`Unsupported selector: ${selector}`);
-    return value === undefined ? element.hasAttribute(name) : element.getAttribute(name) === value;
+    if (value === undefined) return element.hasAttribute(name);
+    const attr = element.getAttribute(name);
+    if (op === '~') return attr !== null && attr.split(/\s+/).includes(value);
+    return attr === value;
   });
 
 class PageText extends PageNode {
