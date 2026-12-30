@@ -63,7 +63,7 @@ export function buildDraftTargetProjects(
         kind: 'worktree',
         path: worktree.path,
         branch: worktree.branch,
-        label: worktree.branch || (worktree.detached ? 'Detached HEAD' : worktree.name),
+        label: worktree.branch || worktree.name,
       })),
     ];
   });

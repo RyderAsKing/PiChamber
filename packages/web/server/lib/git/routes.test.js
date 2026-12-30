@@ -106,7 +106,7 @@ describe('git routes index mutations', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({ worktrees: [{ path: '/repo-task', branch: 'task' }] });
-    expect(gitLibraries.getWorktrees).toHaveBeenCalledWith('/repo');
+    expect(gitLibraries.getWorktrees).toHaveBeenCalledWith('/repo', { jjNames: true });
 
     const failed = createMockResponse();
     gitLibraries.getWorktrees.mockRejectedValueOnce(new Error('registry unavailable'));

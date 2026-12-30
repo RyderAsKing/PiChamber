@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { GitWorktree } from '@/lib/api/types';
 import type { Session } from '@/lib/chat/types';
-import { buildSections, createSessionOwner, scopeSections, searchSections } from './sidebarSections';
+import { buildSections, createSessionOwner, scopeSections, searchSections, worktreeLabel } from './sidebarSections';
 
 const project = (id: string, normalizedPath: string) => ({ id, normalizedPath, label: id });
 const session = (directory: string, fields: Partial<Session> = {}) => ({ id: directory, title: 'x', directory, time: { created: 1 }, ...fields }) as Session;
@@ -26,6 +26,13 @@ test.each([
 test('a folder opened at home owns the home sessions', () => {
   const ownerOf = createSessionOwner([project('home', '/home/me')], new Map(), '/home/me');
   expect(['~', '/home/me'].map((directory) => ownerOf(session(directory)))).toEqual(['home', 'home']);
+});
+
+test.each([
+  ['its branch', { branch: 'login', detached: false }, 'login'],
+  ['its name when detached', { branch: null, detached: true }, 'review'],
+])('a worktree is labeled by %s', (_, fields, label) => {
+  expect(worktreeLabel({ ...worktree('/trees/review'), name: 'review', ...fields })).toBe(label);
 });
 
 test('fifteen thousand sessions are sorted into folders quickly', () => {
