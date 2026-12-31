@@ -6,6 +6,7 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
+import { listKnownSessionDirectories } from '@/sync/known-session-directories';
 import { useSessionShelves } from './hooks/useSessionShelves';
 import { useTimelineBoundaries } from './hooks/useTimelineBoundaries';
 import { ListMotion } from './ListMotion';
@@ -32,12 +33,17 @@ const Timeline: React.FC<{ items: readonly SessionListItem[]; isVisible: boolean
   ));
 };
 
-/** A list is only sure to be empty once every folder was listed. */
-const useListing = () => usePiSessionSnapshot(({ connection, catalog }) => {
-  const statuses = [...catalog.listStatusByDirectory.values()];
+/**
+ * A list is only sure to be empty once every folder it covers was listed. A
+ * closed folder stays in the catalog unlisted, so only the known ones count.
+ */
+const useListing = (): 'ready' | 'loading' | 'failed' => {
+  const connection = usePiSessionSnapshot((state) => state.connection, undefined, 'chrome');
+  const statusByDirectory = usePiSessionSnapshot((state) => state.catalog.listStatusByDirectory, undefined, 'catalog');
+  const statuses = listKnownSessionDirectories().map((directory) => statusByDirectory.get(directory));
   if (statuses.includes('failed')) return 'failed';
   return connection === 'ready' && statuses.length > 0 && statuses.every((status) => status === 'ready') ? 'ready' : 'loading';
-}, undefined, 'catalog');
+};
 
 interface SidebarSessionListProps {
   viewMode: SidebarViewMode;
@@ -65,6 +71,16 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
   const isTree = viewMode === 'folder';
   const shelves = useSessionShelves(items, { enabled: isThreads || isTree, workingShelf: isThreads });
 
+  const putAway = [shelves?.snoozed.length && 'Snoozed', archived.length > 0 && 'Archived'].filter(Boolean).join(' and ');
+  const whenEmpty = listing === 'loading' ? null : listing === 'failed' ? (
+    <SidebarSessionLikeButton
+      icon="chat-new"
+      onClick={() => newSession(folder ? { selectedProjectId: folder.projectId, directoryOverride: folder.directory } : undefined)}
+    >
+      New session
+    </SidebarSessionLikeButton>
+  ) : putAway ? <SidebarEmptyState title="No recent sessions" text={`Your earlier ones are in ${putAway}, below.`} /> : <SidebarOutline />;
+
   let list: React.ReactNode;
   let foot: React.ReactNode = null;
   // Threads and By folder bring the layout with them, inside what their rows need.
@@ -75,16 +91,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
         <p className="typography-ui-label font-semibold">No matching sessions</p>
         <p className="mt-1 typography-meta">Try a different title, branch, folder, or path.</p>
       </div>
-    ) : archived.length > 0 ? (
-      <SidebarEmptyState title="No recent sessions" text="Your earlier ones are in Archived, below." />
-    ) : listing === 'failed' ? (
-      <SidebarSessionLikeButton
-        icon="chat-new"
-        onClick={() => newSession(folder ? { selectedProjectId: folder.projectId, directoryOverride: folder.directory } : undefined)}
-      >
-        New session
-      </SidebarSessionLikeButton>
-    ) : listing === 'ready' ? <SidebarOutline /> : null;
+    ) : whenEmpty;
     if (!query && archived.length === 0 && listing === 'ready') {
       foot = hasFolders || isOneFolder ? (
         <SidebarWelcome title="No sessions yet" text="Send a message to start one. It will be listed above." />
@@ -97,7 +104,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
   } else if (shelves) {
     hasLayout = true;
     list = isThreads
-      ? <SidebarThreadsList shelves={shelves} archived={archived} />
+      ? <SidebarThreadsList shelves={shelves} archived={archived} whenEmpty={whenEmpty} />
       : <SidebarFolderTree sections={sections} shelves={shelves} archived={archived} onEditFolder={onEditFolder} />;
   } else if (viewMode === 'timeline') {
     list = <PagedRows items={items} first={30} step={30}>{(visible) => <Timeline items={visible} isVisible={isVisible} />}</PagedRows>;

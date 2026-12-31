@@ -15,7 +15,6 @@ import { updateSessionShelf } from './hooks/useSessionShelves';
 import type { SessionShelves } from './sessionShelves';
 import { SessionShelfRowContext } from './sessionShelfRowContext';
 import { useSidebar } from './sidebarContext';
-import { SidebarEmptyState } from './SidebarEmptyState';
 import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { SidebarSectionHeading } from './sidebarRowChrome';
 import type { SessionListItem } from './types';
@@ -59,7 +58,9 @@ const dropSession = ({ sessionId, sessionDirectory: directory }: DraggedSession,
 export const SidebarThreadsList: React.FC<{
   shelves: SessionShelves;
   archived: readonly SessionListItem[];
-}> = ({ shelves, archived }) => {
+  /** In place of the list while the shelves under it hold every session. */
+  whenEmpty: React.ReactNode;
+}> = ({ shelves, archived, whenEmpty }) => {
   const { mobileVariant, query } = useSidebar();
   const [dragged, setDragged] = React.useState<(DraggedSession & { width?: number }) | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
@@ -69,7 +70,6 @@ export const SidebarThreadsList: React.FC<{
   const showWorking = working.length > 0;
   // First in the list, "Recent" would only repeat the toolbar's "Sessions" above it.
   const showRecentHeading = showPinned || showWorking;
-  const putAway = [snoozed.length > 0 && 'Snoozed', archived.length > 0 && 'Archived'].filter(Boolean).join(' and ');
 
   const list = (
     <SidebarListLayout snoozed={snoozed} archived={archived}>
@@ -93,9 +93,7 @@ export const SidebarThreadsList: React.FC<{
           <div className="px-3 py-1.5 typography-micro text-subtle-foreground">
             {dragged ? 'Drop here to keep it in the list' : 'Nothing recent'}
           </div>
-        ) : (
-          <SidebarEmptyState title="No recent sessions" text={`Your earlier ones are in ${putAway}, below.`} />
-        )}
+        ) : whenEmpty}
       </DropZone>
     </SidebarListLayout>
   );

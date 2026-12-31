@@ -138,6 +138,32 @@ test.each<[string, () => void, unknown[][]]>([
   expect(shown).toEqual(expected);
 });
 
+test.each<[string, () => void, unknown[]]>([
+  ['a folder still loading', () => useProjectsStore.setState({ projects: [{ id: 'c', path: '/work/unlisted' }] }), []],
+  ['a folder that could not be listed', () => pi.fail('listSessions:/work/beta', new Error('unreadable')), ['New session']],
+  ['a closed folder that could not be listed', () => {
+    pi.fail('listSessions:/work/beta', new Error('unreadable'));
+    useProjectsStore.setState({ projects: [{ id: 'a', path: '/work/alpha' }] });
+  }, NO_SESSIONS],
+])('the list is called empty only when its folders were listed: %s', async (_, prepare, expected) => {
+  for (const archived of [false, true]) {
+    only();
+    if (archived) add('old', 40, { archived: true, timeArchived: NOW - HOUR, directory: '/home/me' });
+    prepare();
+    for (const view of ['threads', 'workspace'] as const) {
+      await open(view);
+      const list = said().filter((line) => !['All sessions', 'A', 'Alpha', 'U', 'Unlisted', 'B', 'Beta', 'Add folder', 'Archived', '1'].includes(line as string));
+      const plain = page.lines().filter((line) => line === 'New session').length;
+      expect([view, list, plain]).toEqual([
+        view,
+        expected === NO_SESSIONS && archived ? ['No recent sessions', 'Your earlier ones are in Archived, below.'] : expected.filter((line) => line !== 'New session'),
+        expected.includes('New session') ? 2 : 1,
+      ]);
+      await page.unmount();
+    }
+  }
+});
+
 test('a session opens from its row, and says so to a drawer', async () => {
   const selected: string[] = [];
   await open('threads', { mobileVariant: true, onSessionSelected: (id: string) => selected.push(id) });
