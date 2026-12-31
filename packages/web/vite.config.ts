@@ -80,7 +80,9 @@ const fontLicensesPlugin = () => ({
   apply: 'build' as const,
   generateBundle(this: { emitFile: (file: { type: 'asset'; fileName: string; source: string }) => string }) {
     const fontsDir = path.resolve(__dirname, '../ui/src/assets/fonts');
-    for (const font of readdirSync(fontsDir)) {
+    for (const entry of readdirSync(fontsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const font = entry.name;
       const license = path.join(fontsDir, font, 'LICENSE.txt');
       if (!existsSync(license)) throw new Error(`Bundled font has no LICENSE.txt: ${font}`);
       this.emitFile({ type: 'asset', fileName: `font-licenses/${font}.txt`, source: readFileSync(license, 'utf-8') });
