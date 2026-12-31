@@ -160,10 +160,11 @@ const applyDraftEvent = (event: PiSessionEvent) => {
         patchEntry({ dialogs: nextDialogs });
         if (hadDialogs && nextDialogs.length === 0) rearmPendingPickTimeouts(entry.draftId);
       }
-      if (event.payload.snapshot.extensionControls) setControls(event.payload.snapshot.extensionControls);
       if (event.payload.snapshot.lifecycle === 'busy' && event.payload.snapshot.command) {
         noteDraftCommandStarted(entry.draftId, event.payload.snapshot.command);
-      } else if (event.payload.snapshot.lifecycle === 'idle') {
+      }
+      if (event.payload.snapshot.extensionControls) setControls(event.payload.snapshot.extensionControls);
+      if (event.payload.snapshot.lifecycle === 'idle') {
         settleIdlePicks(entry.draftId);
       }
       return;

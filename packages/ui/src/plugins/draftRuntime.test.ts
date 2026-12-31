@@ -888,5 +888,58 @@ describe('draft runtime', () => {
     runImpl = async () => ({ ran: true });
     await applyDraftControlPicks('draft-3', 'pi-fresh-3', null);
     expect(calls).toEqual([['run', { sessionId: 'pi-fresh-3', id: 'live-review', value: true, clientId: 'tab-1' }]]);
+
+    // A busy snapshot re-announcing the same running command after an early control report keeps the binding intact.
+    createImpl = async () => detail('pi-draft-4', [mode('economy'), toggle(false)]);
+    await ensureDraftRuntime({ draftId: 'draft-4', directory: '/work' });
+    pickDraftControl('draft-4', mode('economy'), 'balance');
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/balance' }, 'pi-draft-4'));
+    emit(event('extension.control', { control: mode('balance') }, 'pi-draft-4'));
+    emit(event('session.lifecycle', { state: 'idle' }, 'pi-draft-4'));
+
+    pickDraftControl('draft-4', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }, 'pi-draft-4'));
+    emit(event('extension.control', { control: toggle(true) }, 'pi-draft-4'));
+    const snapDialog = {
+      requestId: 'req-early-report-4',
+      method: 'form' as const,
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text' as const, required: true }],
+    };
+    emit(event('extension.dialog', snapDialog, 'pi-draft-4'));
+    emit(event('session.snapshot', {
+      snapshot: {
+        lifecycle: 'busy',
+        command: '/live-review-toggle',
+        extensionControls: [mode('balance'), toggle(true)],
+        extensionDialogs: [snapDialog],
+      },
+    }, 'pi-draft-4'));
+
+    expect(consumeDraftRuntime('draft-4', '/work')).toBeNull();
+    calls.length = 0;
+    await applyDraftControlPicks('draft-4', 'pi-fresh-4', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh-4', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
+
+    // Even when a live busy event was missed, a first busy snapshot carrying updated controls binds before settling.
+    createImpl = async () => detail('pi-draft-5', [toggle(false)]);
+    await ensureDraftRuntime({ draftId: 'draft-5', directory: '/work' });
+    pickDraftControl('draft-5', toggle(false), true);
+    await settle();
+    emit(event('session.snapshot', {
+      snapshot: {
+        lifecycle: 'busy',
+        command: '/live-review-toggle',
+        extensionControls: [toggle(true)],
+        extensionDialogs: [snapDialog],
+      },
+    }, 'pi-draft-5'));
+
+    expect(consumeDraftRuntime('draft-5', '/work')).toBeNull();
+    calls.length = 0;
+    await applyDraftControlPicks('draft-5', 'pi-fresh-5', null);
+    expect(calls).toEqual([]);
   });
 });

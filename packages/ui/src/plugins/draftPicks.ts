@@ -16,7 +16,7 @@ const PICK_SETTLE_MS = 1_500;
 const NO_PICKS: DraftPicks = {};
 const pickTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** The specific sent click bound to the draft command currently running on the daemon. */
-let runningCommandPick: { draftId: string; id: string; pick: DraftPick } | null = null;
+let runningCommandPick: { draftId: string; id: string; command: string; pick: DraftPick } | null = null;
 
 const commandNameOf = (raw: string | undefined): string | undefined => {
   const trimmed = raw?.trim().replace(/^\/+/, '');
@@ -123,8 +123,22 @@ export const noteDraftCommandStarted = (draftId: string, command: string) => {
     if (runningCommandPick?.draftId === draftId) runningCommandPick = null;
     return;
   }
-  const match = Object.entries(picksOf(draftId)).find(([, pick]) => Boolean(pick.sentAt) && pick.command === normalized);
-  runningCommandPick = match ? { draftId, id: match[0], pick: match[1] } : null;
+  const picks = picksOf(draftId);
+  const match = Object.entries(picks).find(([, pick]) => Boolean(pick.sentAt) && pick.command === normalized);
+  if (match) {
+    runningCommandPick = { draftId, id: match[0], command: normalized, pick: match[1] };
+    return;
+  }
+  // Preserve an already-bound pick (including after an early control report settled it)
+  // when a reconnect snapshot re-announces the same running command.
+  if (
+    runningCommandPick?.draftId === draftId
+    && runningCommandPick.command === normalized
+    && picks[runningCommandPick.id] === runningCommandPick.pick
+  ) {
+    return;
+  }
+  runningCommandPick = null;
 };
 
 /**
@@ -175,7 +189,7 @@ export const followControls = (
 ) => changePicks(draftId, (id, pick) => {
   const track = (next: DraftPick | null) => {
     if (runningCommandPick?.draftId === draftId && runningCommandPick.id === id && runningCommandPick.pick === pick) {
-      runningCommandPick = next ? { draftId, id, pick: next } : null;
+      runningCommandPick = next ? { draftId, id, command: runningCommandPick.command, pick: next } : null;
     }
     return next;
   };
