@@ -195,7 +195,7 @@ export function MarketplacePackagePage({
         <SettingsSection title="In PiChamber">
           <p className={cn(SETTINGS_HELPER_CLASS, 'text-pretty')}>
             {data.pichamber
-              ? 'Enhanced for PiChamber: built with the PiChamber plugin SDK to add features only PiChamber shows. PiChamber does not load those extras from packages it does not ship yet, so for now it runs as a plain Pi package, here and in the terminal.'
+              ? 'Enhanced for PiChamber: its author marks it as adding features only PiChamber shows, such as panels, composer controls, and forms. It works in the terminal too, without them.'
               : 'A plain Pi package. It works in PiChamber as it does in the terminal.'}
           </p>
         </SettingsSection>

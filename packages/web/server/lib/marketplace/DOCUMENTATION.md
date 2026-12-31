@@ -78,8 +78,9 @@ hours; a release carries the file as the fallback.
 - The `pichamber` keyword is a claim by the author: it marks a list
   row. The package page reads the manifest and calls it a PiChamber plugin only
   when the `pichamber` block is really there. A third-party package with
-  that block installs and runs as a plain Pi package; PiChamber does not load
-  its UI half.
+  that block loads like any other Pi package, and its extensions can call
+  `globalThis.pichamber`. Only bundled plugins get a UI entry loaded into the
+  browser.
 - The bundled plugins (`pluginService.bundledPackageNames()`) and hidden
   names never appear in an answer. The UI suggests the bundled plugin
   instead when a search matches it.
