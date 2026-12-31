@@ -81,7 +81,7 @@ const SessionMenu: React.FC<{
 };
 
 /** The open session's name, where it lives, and what can be done with it. */
-export const HeaderSession: React.FC<{ open: ReturnType<typeof useOpenSession> }> = ({ open }) => {
+export const HeaderSession: React.FC<{ open: ReturnType<typeof useOpenSession>; showPlace?: boolean }> = ({ open, showPlace = true }) => {
   const { isDraft, session, project, directory, workingDirectory } = open;
   const sessionId = isDraft ? null : open.sessionId;
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
@@ -105,7 +105,7 @@ export const HeaderSession: React.FC<{ open: ReturnType<typeof useOpenSession> }
             <SessionSandboxMark sessionId={sessionId} />
           </span>
         ) : <span className={titleClassName}>{title}</span>}
-        {location || branch ? (
+        {showPlace && (location || branch) ? (
           // Gives up room before the title, and its branch before its folder.
           <span className="flex min-w-0 shrink-[2] items-center gap-2.5 truncate typography-meta text-muted-foreground">
             {location ? <span className="max-w-48 shrink-0 truncate">{location}</span> : null}

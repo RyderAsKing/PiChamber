@@ -111,6 +111,12 @@ bun run mobile:sim:run
 Use the simulator helpers in the `serve-sim` skill for headless iOS work. The
 mobile package README contains Android device commands and platform setup.
 
+### VS Code
+
+The extension in `packages/vscode` is plain JavaScript without a build step and
+shows a page of the web build. Its [README](./packages/vscode/README.md) covers
+running and packaging it. `bun run test:vscode` runs its tests.
+
 ### Documentation
 
 The source of truth for public docs is
@@ -135,7 +141,7 @@ bun run test
 bun run build
 ```
 
-`bun run test` runs the web, UI, and Electron unit suites. Mobile has package
+`bun run test` runs the web, UI, Electron, and VS Code unit suites. Mobile has package
 scoped type-check and lint scripts, while native builds are validated through
 the mobile workflows or platform tools.
 

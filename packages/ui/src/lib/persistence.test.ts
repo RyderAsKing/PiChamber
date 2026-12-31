@@ -632,6 +632,10 @@ describe('reading again later', () => {
     await pass(1);
     await settle(() => Promise.all([refreshDesktopSettings(), refreshDesktopSettings(), refreshDesktopSettings()]));
     expect([host.gets, ui().sidebarViewMode]).toEqual([1, 'timeline']);
+    // Unless another client said that they changed.
+    host.saved.sidebarViewMode = 'threads';
+    await settle(() => refreshDesktopSettings({ isStale: true }));
+    expect(ui().sidebarViewMode).toBe('threads');
   });
 
   test('takes the folder list, but does not start in the folder another client has open', async () => {

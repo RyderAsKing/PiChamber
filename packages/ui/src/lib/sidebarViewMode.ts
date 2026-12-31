@@ -16,5 +16,8 @@ export type SidebarViewMode = (typeof SIDEBAR_VIEW_MODES)[number];
 
 export const DEFAULT_SIDEBAR_VIEW_MODE: SidebarViewMode = 'workspace';
 
+/** The view shown where only one folder is listed. The other two sort sessions by folder. */
+export const oneFolderViewMode = (mode: SidebarViewMode): SidebarViewMode => (mode === 'timeline' ? mode : 'threads');
+
 export const isSidebarViewMode = (value: unknown): value is SidebarViewMode =>
   typeof value === 'string' && (SIDEBAR_VIEW_MODES as readonly string[]).includes(value);

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { registerRuntimeAPIs } from '../contexts/runtimeAPIRegistry';
+import type { EditorAPI, RuntimeAPIs } from '../lib/api/types';
 import { CONTEXT_SURFACES, sortContextSurfaces } from '../lib/surfaces/registry';
 import { useUIStore } from './useUIStore';
 
@@ -218,4 +220,41 @@ test('a sidebar closed by a narrow window is saved as open', () => {
   expect(saved().isSidebarOpen).toBe(true);
   useUIStore.setState({ sidebarWaitsForRoom: false });
   expect(saved().isSidebarOpen).toBe(false);
+});
+
+describe('inside an editor', () => {
+  const asked: unknown[][] = [];
+  const editor = Object.fromEntries((['openFile', 'openDiff', 'openUrl', 'openSettings'] as const)
+    .map((name) => [name, (...args: unknown[]) => asked.push([name, ...args])])) as unknown as EditorAPI;
+  beforeEach(() => {
+    asked.length = 0;
+    registerRuntimeAPIs({ editor } as RuntimeAPIs);
+  });
+  afterEach(() => registerRuntimeAPIs(null));
+
+  test('files, changes, pages and settings open there, and the panel stays closed', () => {
+    const ui = useUIStore.getState();
+    ui.openContextFile('/repo', '/repo/a.ts');
+    ui.openContextFileAtLine('/repo', '/repo/a.ts', 4);
+    ui.openContextDiff('/repo', 'src/b.ts');
+    ui.openContextPreview('/repo', 'http://localhost:5173');
+    ui.openContextBrowser('/repo', 'https://example.com');
+    ui.openContextBrowser('/repo');
+    ui.setSettingsPage('providers');
+    ui.setSettingsDialogOpen(true);
+    expect(asked).toEqual([
+      ['openFile', '/repo/a.ts'],
+      ['openFile', '/repo/a.ts', 4, 1],
+      ['openDiff', '/repo/src/b.ts'],
+      ['openUrl', 'http://localhost:5173'],
+      ['openUrl', 'https://example.com'],
+      ['openSettings', 'providers'],
+    ]);
+    expect([useUIStore.getState().contextPanelByDirectory, useUIStore.getState().isSettingsDialogOpen]).toEqual([{}, false]);
+  });
+
+  test('what the chat itself owns still opens beside it', () => {
+    useUIStore.getState().openContextPanelTab('/repo', { mode: 'extension-panel', targetPath: 'subagents' });
+    expect(useUIStore.getState().contextPanelByDirectory['/repo']?.isOpen).toBe(true);
+  });
 });

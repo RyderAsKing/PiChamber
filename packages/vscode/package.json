@@ -1,0 +1,128 @@
+{
+  "name": "pichamber-vscode",
+  "displayName": "PiChamber",
+  "description": "Pi Coding Agent beside your code: the PiChamber chat in the VS Code side bar",
+  "version": "1.1.4",
+  "private": true,
+  "publisher": "pichamber",
+  "license": "MIT",
+  "homepage": "https://github.com/RyderAsKing/PiChamber",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RyderAsKing/PiChamber.git",
+    "directory": "packages/vscode"
+  },
+  "type": "module",
+  "main": "./src/extension.js",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Pi reads and runs what is in the folder."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "pichamber",
+          "title": "PiChamber",
+          "icon": "media/view.svg"
+        }
+      ]
+    },
+    "views": {
+      "pichamber": [
+        {
+          "type": "webview",
+          "id": "pichamber.chat",
+          "name": "Chat",
+          "icon": "media/view.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "pichamber.newSession",
+        "title": "New Session",
+        "category": "PiChamber",
+        "icon": "$(add)"
+      },
+      {
+        "command": "pichamber.openSettings",
+        "title": "Open Settings",
+        "category": "PiChamber",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "pichamber.addToChat",
+        "title": "Add to PiChamber Chat",
+        "category": "PiChamber"
+      },
+      {
+        "command": "pichamber.reconnect",
+        "title": "Reconnect to the Server",
+        "category": "PiChamber"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pichamber.newSession",
+          "when": "view == pichamber.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pichamber.openSettings",
+          "when": "view == pichamber.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "pichamber.reconnect",
+          "when": "view == pichamber.chat"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "pichamber.addToChat",
+          "when": "resourceScheme == file",
+          "group": "1_pichamber"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "pichamber.addToChat",
+          "when": "resourceScheme == file",
+          "group": "5_pichamber"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "PiChamber",
+      "properties": {
+        "pichamber.serverUrl": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The PiChamber server to use, such as `http://127.0.0.1:3000`. It must run where the workspace's files are. Leave empty to use the one that is running, or start one."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "mkdir -p dist && bunx @vscode/vsce@3.6.2 package --no-dependencies --out dist/pichamber.vsix",
+    "type-check": "node --check ./src/extension.js && node --check ./src/server.js && node --check ./src/page.js",
+    "test": "node --test ./src/server.test.js ./src/page.test.js"
+  }
+}

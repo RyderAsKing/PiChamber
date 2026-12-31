@@ -149,7 +149,7 @@ interface SidebarHeaderProps {
 
 /** The sidebar's actions, search and folder filter; on phones also its title. */
 export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilter, offerAddFolder, onOpenSettings }) => {
-  const { mobileVariant } = useSidebar();
+  const { mobileVariant, isOneFolder } = useSidebar();
   const openUpdate = useMobileAppActions()?.openUpdate;
   const selecting = useSessionMultiSelectStore((state) => state.enabled);
   const toggleSelecting = useSessionMultiSelectStore((state) => state.toggleMode);
@@ -170,10 +170,10 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilt
           <div className="flex shrink-0 items-center gap-1">
             {mobileVariant ? <HeaderAction icon="settings-3" label="Settings" onClick={() => onOpenSettings()} /> : null}
             {mobileVariant && openUpdate ? <HeaderAction icon="download" label="Update" onClick={openUpdate} /> : null}
-            {!mobileVariant && offerAddFolder ? <HeaderAction icon="folder-add" label="Add folder" onClick={() => sessionEvents.requestDirectoryDialog()} /> : null}
+            {!mobileVariant && offerAddFolder && !isOneFolder ? <HeaderAction icon="folder-add" label="Add folder" onClick={() => sessionEvents.requestDirectoryDialog()} /> : null}
             {/* All folders and one more would offer the same list twice. */}
             {folderFilter && folderFilter.options.length > 2 ? <FolderFilterMenu filter={folderFilter} /> : null}
-            {mobileVariant ? null : <HeaderAction icon="archive" label="Archive" onClick={() => setArchivePageOpen(true)} />}
+            {mobileVariant || isOneFolder ? null : <HeaderAction icon="archive" label="Archive" onClick={() => setArchivePageOpen(true)} />}
             <HeaderAction
               icon="search"
               label="Search sessions"

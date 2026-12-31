@@ -1,6 +1,7 @@
 import { mount, setGlobal, settle } from '@/test-kit/page';
 import { beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
+import type { RuntimeAPIs } from '@/lib/api/types';
 
 let said: string[];
 const toast = Object.fromEntries(['error', 'info'].map((kind) => [kind, (title: string, options?: { description?: string }) => said.push(`${title}: ${options?.description}`)]));
@@ -9,6 +10,7 @@ let opened: string[];
 mock.module('../openRequestActions', () => ({ openChatLink: (url: string) => opened.push(url) }));
 
 const { useMarkdownLinks } = await import('./markdownLinks');
+const { registerRuntimeAPIs } = await import('@/contexts/runtimeAPIRegistry');
 const { useUIStore } = await import('@/stores/useUIStore');
 const { useFilesViewTabsStore } = await import('@/stores/useFilesViewTabsStore');
 
@@ -51,6 +53,15 @@ test.each<[string, React.ReactNode, opened: string[], said: string[]]>([
   await page.click(page.select('a, code')[0]!);
   await settle(5);
   expect([opened, said]).toEqual([wentTo, told]);
+});
+
+test('an editor opens files outside the project too', async () => {
+  registerRuntimeAPIs({ editor: {} } as RuntimeAPIs);
+  const page = await mount(<Message><a href="file:///etc/hosts">hosts</a></Message>);
+  await page.click(page.select('a')[0]!);
+  await settle(5);
+  registerRuntimeAPIs(null);
+  expect([opened, said]).toEqual([['/repo /etc/hosts'], []]);
 });
 
 const slowLink = <a href="file:///shared/a.md">a</a>;

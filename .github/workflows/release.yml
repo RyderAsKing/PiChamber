@@ -203,6 +203,7 @@ jobs:
             'packages/ui/package.json',
             'packages/web/package.json',
             'packages/electron/package.json',
+            'packages/vscode/package.json',
           ];
           const mismatches = manifests.flatMap((manifest) => {
             const actual = JSON.parse(fs.readFileSync(manifest, 'utf8')).version;
