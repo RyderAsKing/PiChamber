@@ -68,6 +68,9 @@ export const putPick = (draftId: string, id: string, pick: DraftPick) => {
   const existing = useDraftRuntimeStore.getState().picks;
   if (existing && existing.draftId !== draftId) clearAllPickTimers();
   else clearPickTimer(draftId, id);
+  if (runningCommandPick && (runningCommandPick.draftId !== draftId || (runningCommandPick.id === id && runningCommandPick.pick !== pick))) {
+    runningCommandPick = null;
+  }
   useDraftRuntimeStore.setState({ picks: { draftId, values: { ...picksOf(draftId), [id]: pick } } });
 };
 
@@ -108,11 +111,9 @@ export const unsendPicks = (draftId: string) => {
 export const dropSentPicks = (draftId: string) => {
   const active = runningCommandPick?.draftId === draftId ? runningCommandPick : null;
   if (active) runningCommandPick = null;
-  changePicks(draftId, (id, pick) => {
-    if (pick.sentAt) return null;
-    if (active && id === active.id && pick.settled && pick.value === active.pick.value) return null;
-    return pick;
-  });
+  changePicks(draftId, (id, pick) => (
+    pick.sentAt || (active && id === active.id && pick === active.pick) ? null : pick
+  ));
 };
 
 /** Bind a draft `busy` command lifecycle event to the specific sent click that started it. */
@@ -172,13 +173,19 @@ export const followControls = (
   previous: readonly PiComposerControl[],
   controls: readonly PiComposerControl[],
 ) => changePicks(draftId, (id, pick) => {
+  const track = (next: DraftPick | null) => {
+    if (runningCommandPick?.draftId === draftId && runningCommandPick.id === id && runningCommandPick.pick === pick) {
+      runningCommandPick = next ? { draftId, id, pick: next } : null;
+    }
+    return next;
+  };
   const value = valueIn(controls, id);
   if (pick.sentAt) {
     const gone = !controls.some((control) => control.id === id);
-    return gone || (!pick.once && value === pick.value) ? settled(pick, pick.value) : pick;
+    return gone || (!pick.once && value === pick.value) ? track(settled(pick, pick.value)) : pick;
   }
   if (!pick.settled || value === pick.value) return pick;
-  if (previous.some((control) => control.id === id)) return settled(pick, value);
+  if (previous.some((control) => control.id === id)) return track(settled(pick, value));
   return value === undefined ? pick : { value: pick.value };
 });
 

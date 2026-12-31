@@ -861,5 +861,32 @@ describe('draft runtime', () => {
     runImpl = async () => ({ ran: true });
     await applyDraftControlPicks('draft-2', 'pi-fresh-2', null);
     expect(calls).toEqual([['run', { sessionId: 'pi-fresh-2', id: 'live-review', value: false, clientId: 'tab-1' }]]);
+
+    // Toggling off and back to the reported value creates a newer settled pick that must also survive discard.
+    createImpl = async () => detail('pi-draft-3', [toggle(false)]);
+    const pendingRun3 = deferred<{ ran: boolean }>();
+    runImpl = () => pendingRun3.promise;
+    await ensureDraftRuntime({ draftId: 'draft-3', directory: '/work' });
+    pickDraftControl('draft-3', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }, 'pi-draft-3'));
+    emit(event('extension.control', { control: toggle(true) }, 'pi-draft-3'));
+    emit(event('extension.dialog', {
+      requestId: 'req-early-report-3',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }, 'pi-draft-3'));
+    pickDraftControl('draft-3', toggle(true), false);
+    pickDraftControl('draft-3', toggle(true), true);
+
+    expect(consumeDraftRuntime('draft-3', '/work')).toBeNull();
+    pendingRun3.resolve({ ran: true });
+    await settle();
+
+    calls.length = 0;
+    runImpl = async () => ({ ran: true });
+    await applyDraftControlPicks('draft-3', 'pi-fresh-3', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh-3', id: 'live-review', value: true, clientId: 'tab-1' }]]);
   });
 });
