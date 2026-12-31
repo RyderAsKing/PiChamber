@@ -1,4 +1,5 @@
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -94,6 +95,25 @@ it('stays hidden and marked, and becomes the session with what its controls did 
   const fallback = await create({ cwd, draftSessionId: 'gone' });
   expect(fallback).not.toBe('gone');
   expect((await listed()).sort()).toEqual([id, fallback].sort());
+});
+
+it('adopts a draft across equivalent path spellings and discards one from another folder', async () => {
+  const { cwd, id, click, send, device, request } = await startDraft();
+  await expect(click('mode', 'smart')).resolves.toEqual({ ran: true });
+  // Browser clients normalize Windows paths to forward slashes while Pi resolves native separators.
+  const equivalentCwd = process.platform === 'win32'
+    ? `${cwd.replace(/\\/g, '/').replace(/^[A-Z]:/, (drive) => drive.toLowerCase())}/`
+    : `${cwd}/./`;
+  const adopted = await send({ cwd: equivalentCwd, title: 'Sent' });
+  expect(adopted.session.id).toBe(id);
+  expect(adopted.extensionControls[0]).toMatchObject({ id: 'mode', value: 'smart' });
+
+  const otherDraft = await request('sessions.create', { cwd, draft: true });
+  const otherDir = join(cwd, 'other');
+  await mkdir(otherDir);
+  const moved = await request('sessions.create', { cwd: otherDir, draftSessionId: otherDraft.session.id });
+  expect(moved.session.id).not.toBe(otherDraft.session.id);
+  expect((await device.next('session.deleted', (payload) => payload.sessionId === otherDraft.session.id)).draft).toBe(true);
 });
 
 it('is discarded without a trace, and nothing but a draft can be', async () => {
