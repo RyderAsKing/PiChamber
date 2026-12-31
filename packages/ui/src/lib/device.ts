@@ -1,5 +1,6 @@
 import React from 'react';
 import { shallow } from 'zustand/shallow';
+import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isDesktopShell } from '@/lib/desktop';
 import { isIPadApp } from '@/lib/platform';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
@@ -23,7 +24,8 @@ const matchesMedia = (query: string): boolean => window.matchMedia?.(query).matc
 export const prefersReducedMotion = (): boolean => matchesMedia('(prefers-reduced-motion: reduce)');
 
 const hasDesktopSurfaceOverride = (): boolean => (
-  new URLSearchParams(window.location.search).get('surface') === 'desktop'
+  Boolean(getRegisteredRuntimeAPIs()?.editor)
+  || new URLSearchParams(window.location.search).get('surface') === 'desktop'
 );
 
 const isExplicitTablet = (): boolean => {

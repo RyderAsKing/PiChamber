@@ -1,7 +1,6 @@
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { saveOrShareFile } from '@/lib/nativeFileSave';
-import { getExternalFaviconUrl, isExternalHttpUrl, isLoopbackHttpUrl } from '@/lib/url';
-import { ensureOfflineModeResolved, getKnownOfflineMode, subscribeOfflineMode } from '@/lib/system-info';
+import { isExternalHttpUrl, isLoopbackHttpUrl } from '@/lib/url';
 import { dropdownMenuItemClass, dropdownMenuPopupClass } from '@/components/ui/dropdown-menu.styles';
 import type { IconName } from '@/components/icon/icons';
 import { getMermaidViewerController } from './mermaidViewer';
@@ -24,8 +23,8 @@ export type DecorateContext = {
 // Reference the app's icon sprite (injected into <body> by the shared Icon
 // component) so DOM-built controls use the same themed icons as the rest of
 // the app. Sprite symbols are registered under `#oc-<name>`.
-const spriteIcon = (name: IconName): string =>
-  `<svg class="remixicon size-3.5" viewBox="0 0 24 24" aria-hidden="true"><use href="#oc-${name}"></use></svg>`;
+const spriteIcon = (name: IconName, sizeClass = 'size-3.5'): string =>
+  `<svg class="remixicon ${sizeClass}" viewBox="0 0 24 24" aria-hidden="true"><use href="#oc-${name}"></use></svg>`;
 
 const ICONS = {
   copy: spriteIcon('file-copy'),
@@ -35,6 +34,7 @@ const ICONS = {
   zoomOut: spriteIcon('subtract'),
   fit: spriteIcon('refresh'),
   preview: spriteIcon('global'),
+  link: spriteIcon('external-link', 'size-3'),
 } as const;
 
 const ICON_BTN_CLASS =
@@ -404,66 +404,26 @@ const decorateMermaid = (root: HTMLElement, ctx: DecorateContext): void => {
 };
 
 // ---------------------------------------------------------------------------
-// External links: favicon + loopback preview button
+// External links: local link icon + loopback preview button
 // ---------------------------------------------------------------------------
-
-const applyLinkFavicon = (anchor: HTMLAnchorElement, offlineMode: boolean | null): void => {
-  const state = anchor.getAttribute('data-md-link-favicon');
-  if (state === 'done') return;
-  const href = anchor.getAttribute('href') ?? '';
-  if (!isExternalHttpUrl(href)) return;
-  if (offlineMode === null) {
-    anchor.setAttribute('data-md-link-favicon', 'pending');
-    return;
-  }
-  if (offlineMode) {
-    anchor.setAttribute('data-md-link-favicon', 'skipped-offline');
-    return;
-  }
-  anchor.setAttribute('data-md-link-favicon', 'done');
-  const faviconUrl = getExternalFaviconUrl(href);
-  if (!faviconUrl || anchor.previousElementSibling?.hasAttribute('data-md-link-favicon-wrap')) return;
-  const favWrap = document.createElement('span');
-  favWrap.setAttribute('data-md-link-favicon-wrap', 'true');
-  favWrap.className =
-    'mr-1 inline-flex size-[18px] items-center justify-center rounded border border-[var(--border)] bg-[var(--interactive-hover)] align-middle';
-  const img = document.createElement('img');
-  img.src = faviconUrl;
-  img.alt = '';
-  img.setAttribute('aria-hidden', 'true');
-  img.loading = 'lazy';
-  img.decoding = 'async';
-  img.className = 'size-3.5 rounded-sm';
-  img.addEventListener('error', () => favWrap.remove(), { once: true });
-  favWrap.appendChild(img);
-  anchor.parentNode?.insertBefore(favWrap, anchor);
-};
-
-const decoratePendingLinkFavicons = (root: HTMLElement): void => {
-  const offlineMode = getKnownOfflineMode();
-  if (offlineMode === null) return;
-  const selector = offlineMode
-    ? 'a[data-md-link-favicon="pending"]'
-    : 'a[data-md-link-favicon="pending"], a[data-md-link-favicon="skipped-offline"]';
-  const anchors = root.querySelectorAll<HTMLAnchorElement>(selector);
-  for (const anchor of Array.from(anchors)) {
-    applyLinkFavicon(anchor, offlineMode);
-  }
-};
 
 const decorateLinks = (root: HTMLElement, ctx: DecorateContext): void => {
   const anchors = root.querySelectorAll<HTMLAnchorElement>('a[href]');
-  let offlineMode: boolean | null | undefined;
   for (const anchor of Array.from(anchors)) {
     const href = anchor.getAttribute('href') ?? '';
     if (!isExternalHttpUrl(href)) continue;
 
-    if (anchor.getAttribute('data-md-link-favicon') !== 'done') {
-      if (offlineMode === undefined) {
-        offlineMode = getKnownOfflineMode();
-        if (offlineMode === null) ensureOfflineModeResolved();
+    if (anchor.getAttribute('data-md-link-icon') !== 'done') {
+      anchor.setAttribute('data-md-link-icon', 'done');
+      if (!anchor.previousElementSibling?.hasAttribute('data-md-link-icon-wrap')) {
+        const iconWrap = document.createElement('span');
+        iconWrap.setAttribute('data-md-link-icon-wrap', 'true');
+        iconWrap.setAttribute('aria-hidden', 'true');
+        iconWrap.className =
+          'mr-1 inline-flex size-[18px] items-center justify-center rounded border border-[var(--border)] bg-[var(--surface-muted)] text-muted-foreground align-middle';
+        setIconHtml(iconWrap, ICONS.link);
+        anchor.parentNode?.insertBefore(iconWrap, anchor);
       }
-      applyLinkFavicon(anchor, offlineMode);
     }
 
     if (ctx.onPreviewLoopback && isLoopbackHttpUrl(href) && anchor.getAttribute('data-md-link-preview') !== 'true') {
@@ -611,13 +571,8 @@ export const attachMarkdownInteractions = (
     }
   };
 
-  decoratePendingLinkFavicons(container);
-  const unsubscribeOffline = subscribeOfflineMode(() => {
-    decoratePendingLinkFavicons(container);
-  });
   container.addEventListener('click', handleClick);
   return () => {
-    unsubscribeOffline();
     container.removeEventListener('click', handleClick);
   };
 };

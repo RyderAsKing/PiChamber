@@ -12,6 +12,8 @@ export interface DeleteRequest {
 /** What every row and list in one sidebar shares. The actions never change identity. */
 export interface Sidebar {
   mobileVariant: boolean;
+  /** Only one folder's sessions are listed, so nothing names it or offers others. */
+  isOneFolder: boolean;
   /** Touch has no hover, so row and folder actions stay visible. */
   alwaysShowActions: boolean;
   /** Archive (Shift: Delete) in place of the time on hover: pointer desktops only. */

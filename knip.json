@@ -31,6 +31,7 @@
       "entry": [
         "src/mobile-main.tsx",
         "src/mini-chat-main.tsx",
+        "src/vscode-main.tsx",
         "src/main.tsx",
         "src/sw.ts",
         "server/lib/updates/detect-package-manager.js",
@@ -55,6 +56,14 @@
       "project": [
         "*.{js,cjs,mjs}",
         "scripts/**/*.{js,cjs,mjs}"
+      ]
+    },
+    "packages/vscode": {
+      "entry": [
+        "src/*.test.js"
+      ],
+      "project": [
+        "src/*.js"
       ]
     },
     "packages/mobile": {

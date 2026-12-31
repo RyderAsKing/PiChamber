@@ -1,6 +1,7 @@
 import { mount, setGlobal, settle } from '@/test-kit/page';
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import type { DesktopSettings } from '@/lib/desktop';
+import type { ThemeSystemProvider as Provider } from './ThemeSystemContext';
 import type { ThemeContextValue } from './theme-system-context';
 
 const saved: Partial<DesktopSettings>[] = [];
@@ -26,9 +27,9 @@ const Probe = () => {
   shown = useThemeSystem();
   return null;
 };
-const open = async (stored: Record<string, string> = {}) => {
+const open = async (stored: Record<string, string> = {}, props: Omit<React.ComponentProps<typeof Provider>, 'children'> = {}) => {
   for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
-  await mount(<ThemeSystemProvider><Probe /></ThemeSystemProvider>);
+  await mount(<ThemeSystemProvider {...props}><Probe /></ThemeSystemProvider>);
   await settle();
 };
 const state = () => [shown.themeMode, shown.lightThemeId, shown.darkThemeId, shown.currentTheme.metadata.id];
@@ -115,4 +116,14 @@ test('a custom theme from the server replaces the built-in one with its id; a br
   expect(shown.currentTheme.metadata.name).toBe('Mine');
   expect(shown.availableThemes.filter(({ metadata }) => ['flexoki-dark', 'broken'].includes(metadata.id))).toHaveLength(1);
   expect(shown.customThemesLoading).toBe(false);
+});
+
+test('an editor decides what is shown, and the chosen mode stays', async () => {
+  await open({ themeMode: 'light' }, { shownVariant: 'dark' });
+  expect(state()).toEqual(['light', ...DEFAULTS, 'pichamber-dark']);
+  expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  await settle(() => { shown.setThemeFamily('flexoki-light', 'flexoki-dark'); });
+  expect(state()).toEqual(['light', 'flexoki-light', 'flexoki-dark', 'flexoki-dark']);
+  expect([localStorage.getItem('themeMode'), localStorage.getItem('selectedThemeVariant')]).toEqual(['light', 'light']);
+  expect(Object.assign({}, ...saved)).toMatchObject({ themeId: 'flexoki-light', themeVariant: 'light', useSystemTheme: false });
 });

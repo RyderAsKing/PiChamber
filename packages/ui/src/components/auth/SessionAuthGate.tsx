@@ -9,10 +9,13 @@ import { useSessionAuthGateController } from './useSessionAuthGateController';
 
 interface SessionAuthGateProps {
   children: React.ReactNode;
+  /** Shown in place of the password form where signing in here cannot work. */
+  locked?: React.ReactNode;
 }
 
 export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   children,
+  locked,
 }) => {
   const {
     state,
@@ -71,6 +74,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   }
 
   if (state === 'locked') {
+    if (locked) return <>{locked}</>;
     return (
       <AuthLockCard
         isTunnelLocked={isTunnelLocked}

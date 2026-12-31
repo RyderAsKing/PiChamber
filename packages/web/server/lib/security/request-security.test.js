@@ -53,6 +53,11 @@ describe('request security runtime', () => {
       },
       socket: {},
     })).toBe(true);
+
+    expect(runtime.isRequestOriginAllowed({
+      headers: { origin: 'vscode-webview://1f0c9a7e4b2d4c5e', host: '127.0.0.1:3000' },
+      socket: {},
+    })).toBe(true);
   });
 
   test('rejects unknown origins', () => {

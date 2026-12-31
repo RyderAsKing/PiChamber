@@ -1,6 +1,4 @@
-import { PACKAGED_CLIENT_ORIGINS } from '../security/packaged-client-origins.js';
-
-const ALLOWED_UI_CORS_ORIGINS = PACKAGED_CLIENT_ORIGINS;
+import { isPackagedClientOrigin } from '../security/packaged-client-origins.js';
 
 const LOOPBACK_HTTP_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1):\d+$/;
 
@@ -34,7 +32,7 @@ const EXPOSED_UI_CORS_HEADERS = [
 
 export const isAllowedUiCorsOrigin = (origin) => (
   typeof origin === 'string'
-  && (ALLOWED_UI_CORS_ORIGINS.has(origin) || LOOPBACK_HTTP_ORIGIN.test(origin))
+  && (isPackagedClientOrigin(origin) || LOOPBACK_HTTP_ORIGIN.test(origin))
 );
 
 const resolveAllowedCorsHeaders = (requestHeaders) => {
