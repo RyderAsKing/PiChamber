@@ -188,12 +188,13 @@ export const syncDesktopSettings = (): Promise<void> => runSettingsSync('load');
  * server reach this one: when the page becomes visible, the network returns or
  * the Pi connection is made again. It never reverts a local change: it does
  * not start while a save is waiting or on its way, and drops its result when a
- * change was made meanwhile. A failed read changes nothing.
+ * change was made meanwhile. A failed read changes nothing. `isStale` says that
+ * another client did change them, so a recent read does not count.
  */
-export const refreshDesktopSettings = async (): Promise<void> => {
+export const refreshDesktopSettings = async ({ isStale = false } = {}): Promise<void> => {
   if (typeof window === 'undefined' || pending || flushesInFlight > 0) return;
   const target = currentOwner();
-  if (target.document && Date.now() - target.document.at < SETTINGS_REFRESH_MIN_INTERVAL_MS) return;
+  if (!isStale && target.document && Date.now() - target.document.at < SETTINGS_REFRESH_MIN_INTERVAL_MS) return;
   target.document = null;
   await runSettingsSync('refresh');
 };

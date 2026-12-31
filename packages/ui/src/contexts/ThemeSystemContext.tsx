@@ -114,7 +114,11 @@ const updateBrowserChrome = (theme: Theme): void => {
   setThemeColorMeta(`meta[name="theme-color"][media="${media}"]`, color, media);
 };
 
-export function ThemeSystemProvider({ children }: { children: React.ReactNode }) {
+/**
+ * `shownVariant` is what a host such as VS Code asks for. It decides only what
+ * is on screen: the mode the user chose for PiChamber stays, and stays saved.
+ */
+export function ThemeSystemProvider({ children, shownVariant }: { children: React.ReactNode; shownVariant?: Variant }) {
   const [preferences, setPreferences] = useState(readInitialPreferences);
   const [systemPrefersDark, setSystemPrefersDark] = useState(() => darkSystemQuery().matches);
   const [customThemes, setCustomThemes] = useState<Theme[]>([]);
@@ -163,14 +167,15 @@ export function ThemeSystemProvider({ children }: { children: React.ReactNode })
     return [themeOrFirst(lightThemeId, 'light'), themeOrFirst(darkThemeId, 'dark')];
   }, [availableThemes, darkThemeId, findTheme, lightThemeId]);
 
+  const prefersDark = themeMode === 'system' ? systemPrefersDark : themeMode === 'dark';
+  const { id: currentThemeId, variant: currentVariant } = (prefersDark ? darkTheme : lightTheme).metadata;
   // Hover, pressed, border and selection come from the theme's ink, so the
   // editor, terminal and diagrams read the same states the CSS does.
-  const showsDark = themeMode === 'system' ? systemPrefersDark : themeMode === 'dark';
+  const showsDark = shownVariant ? shownVariant === 'dark' : prefersDark;
   const currentTheme = useMemo(
     () => withInkStates(showsDark ? darkTheme : lightTheme),
     [darkTheme, lightTheme, showsDark],
   );
-  const { id: currentThemeId, variant: currentVariant } = currentTheme.metadata;
 
   const reloadCustomThemes = useCallback(async () => {
     const request = ++customThemesRequestRef.current;

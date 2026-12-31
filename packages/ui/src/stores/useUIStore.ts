@@ -8,7 +8,8 @@ import type { DraftStarterRef } from '@/lib/draftStarters';
 import { DEFAULT_MONO_FONT, DEFAULT_UI_FONT, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
 import { getStoredMobileKeyboardMode, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import type { TerminalShell } from '@/lib/api/types';
-import { isFilePathWithinDirectory } from '@/lib/path-utils';
+import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
+import { isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
 import { DEFAULT_SIDEBAR_VIEW_MODE, type SidebarViewMode } from '@/lib/sidebarViewMode';
 import { DEFAULT_WALLPAPER, isWallpaper, type Wallpaper } from '@/lib/wallpaper';
 import { isSessionRetentionDaysSetting } from '@/lib/sessionRetention';
@@ -476,6 +477,9 @@ const filePlace = (directory: string) => ({ runtimeKey: useFilesViewTabsStore.ge
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 
+/** The editor PiChamber runs in, which then opens files, changes, pages and settings itself. */
+const getEditor = () => getRegisteredRuntimeAPIs()?.editor;
+
 const lineOrColumn = (value: number | undefined): number =>
   (value !== undefined && Number.isFinite(value) ? Math.max(1, Math.trunc(value)) : 1);
 
@@ -617,6 +621,12 @@ const createUIStore = (
     ...createInitialValues(),
     ...plainSetters,
 
+    setSettingsDialogOpen: (open) => {
+      const editor = getEditor();
+      if (open && editor) editor.openSettings(get().settingsPage);
+      else set({ isSettingsDialogOpen: open });
+    },
+
     toggleSidebar: () => get().setSidebarOpen(!get().isSidebarOpen),
 
     setSidebarOpen: (open) => {
@@ -706,6 +716,11 @@ const createUIStore = (
     openContextDiff: (directory, path, staged = false, scope = null) => {
       const key = directoryKey(directory);
       if (!key || !path) return;
+      const editor = getEditor();
+      if (editor) {
+        editor.openDiff(toAbsoluteFilePath(directory, path));
+        return;
+      }
 
       // Leaving an open file for its changes: remember the way back.
       const panel = get().contextPanelByDirectory[key];
@@ -729,6 +744,11 @@ const createUIStore = (
     openContextFile: (directory, filePath) => {
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
+      const editor = getEditor();
+      if (editor) {
+        editor.openFile(path);
+        return;
+      }
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
       set({ pendingFileFocusPath: path, pendingFileNavigation: null, pendingFilePlace: filePlace(directory) });
     },
@@ -736,6 +756,11 @@ const createUIStore = (
     openContextFileAtLine: (directory, filePath, line, column) => {
       const path = normalizeContextTargetPath(filePath);
       if (!directoryKey(directory) || !path) return;
+      const editor = getEditor();
+      if (editor) {
+        editor.openFile(path, lineOrColumn(line), lineOrColumn(column));
+        return;
+      }
       get().openContextPanelTab(directory, { mode: 'file', targetPath: path });
       set({
         pendingFileFocusPath: null,
@@ -749,6 +774,11 @@ const createUIStore = (
     openContextPreview: (directory, url) => {
       const targetPath = (url || '').trim();
       if (!targetPath) return;
+      const editor = getEditor();
+      if (editor) {
+        editor.openUrl(targetPath);
+        return;
+      }
       get().openContextPanelTab(directory, {
         mode: 'preview',
         targetPath,
@@ -759,6 +789,11 @@ const createUIStore = (
 
     openContextBrowser: (directory, url = '', options) => {
       const targetUrl = url.trim() || null;
+      const editor = getEditor();
+      if (editor) {
+        if (targetUrl) editor.openUrl(targetUrl);
+        return;
+      }
       const route = options?.route ?? null;
       const existed = get().contextPanelByDirectory[directoryKey(directory)]?.tabs.some((tab) => tab.id === BROWSER_TAB_ID);
       // A new Browser tab starts with this address as its first page.

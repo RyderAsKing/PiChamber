@@ -7,6 +7,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 ## [Unreleased]
 
 - **External links stay local.** Chat links no longer fetch favicons from DuckDuckGo; they render a plain local link icon instead, so linked hostnames are never sent to a third party.
+- **The folder filter selects several folders.** The sidebar toolbar's Filter by folder menu now keeps multiple folder selections across Threads, By folder, and Timeline, with removable pills and per-device persistence. The Workspace folder rail keeps its single-folder behavior.
 - **Optional self-hosted webhook notifications.** Configure a server-side webhook under Settings → Notifications using the generic JSON `POST`, `ntfy`, or `Gotify` format, with separate toggles for work completed, work failed, and input needed. Webhooks run independently of desktop and browser notifications, deduplicate input-needed alerts across reconnects and restarts, omit session titles and directories by default, and include clickable session links when `PICHAMBER_PUBLIC_URL` is set.
 - **Desktop notifications no longer depend on an open window.** The desktop app's local server could not read Pi's live events, so only an open window could tell you that work completed or failed. The server now sends these alerts itself, and each one still shows once.
 - **A clearer, more even look.** The chat and its panel sit as one sheet on the app frame, the open session, settings page, and panel button stand out as a raised row, and text sizes, spacing, and icons follow one scale. Inter now comes with PiChamber and is the interface font for new installs. An existing one keeps its font until you pick Inter in Settings, under Appearance.
@@ -146,6 +147,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Diagrams follow the theme.** After a theme switch, diagrams kept the old colors until the chat was opened again. Tables copied or downloaded as Markdown keep their columns when a cell holds a `|`, and a turn just under two minutes no longer says "1m 60s".
 - **Files in a sandboxed project's extra folders open.** The Files panel listed them through a symlink in the project, but opening one failed with "Access to file denied", and chat links said the file was outside the project. They now open, and you can edit them where the folder is set to read and write.
 - **Detached worktrees have names.** Every worktree without a branch was listed as "Detached HEAD", so several of them looked the same. They now show their folder name or, in a repository shared with Jujutsu, their jj workspace name.
+- **PiChamber in VS Code (#324).** A new extension puts the PiChamber chat and session list in the side bar, with your sessions from the desktop and web apps for the open folder. Files, diffs, and links from the chat open in VS Code, and a menu entry adds selected code to your message. It is not in the Marketplace yet: build it from `packages/vscode`.
+- **Panels in narrow windows.** An open side panel squeezed the chat to a strip too thin to read. It now covers the chat until you close it, and composer buttons that do not fit fold into one.
 
 ## [1.1.4] - 2026-12-25
 

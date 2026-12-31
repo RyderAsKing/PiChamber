@@ -76,6 +76,9 @@ const GitReturnBar: React.FC<{ file: ContextPanelTab; onBack: () => void }> = ({
   );
 };
 
+/** Where the chat would get less than this, the panel lies over it. */
+const CHAT_MIN_WIDTH = 280;
+
 /** The width of the area the panel shares with the chat, kept current. */
 const useAreaWidth = (panelRef: React.RefObject<HTMLElement | null>): number | null => {
   const [areaWidth, setAreaWidth] = React.useState<number | null>(null);
@@ -108,10 +111,11 @@ export const ContextPanel: React.FC = () => {
   const activeTab = tabs.find((tab) => tab.id === panel?.activeTabId) ?? tabs.at(-1) ?? null;
   const mode = activeTab?.mode;
   const isOpen = Boolean(panel?.isOpen && activeTab);
-  const isExpanded = Boolean(isOpen && panel?.expanded);
 
   const panelRef = React.useRef<HTMLElement | null>(null);
   const areaWidth = useAreaWidth(panelRef);
+  const isCrowded = areaWidth !== null && areaWidth - clampContextPanelWidth(0) < CHAT_MIN_WIDTH;
+  const isExpanded = Boolean(isOpen && (panel?.expanded || isCrowded));
   // A width the user set stays; the default follows the window.
   const fitWidth = (width: number) => Math.min(clampContextPanelWidth(width), areaWidth ?? Infinity);
   const dockedWidth = fitWidth(panel?.width ?? CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION * (areaWidth ?? window.innerWidth));
@@ -306,11 +310,13 @@ export const ContextPanel: React.FC = () => {
                 onClick={tree.toggle}
               />
             ) : null}
-            <HeaderButton
-              icon={isExpanded ? 'fullscreen-exit' : 'fullscreen'}
-              label={isExpanded ? 'Collapse panel' : 'Expand panel'}
-              onClick={() => toggleContextPanelExpanded(directoryKey)}
-            />
+            {isCrowded ? null : (
+              <HeaderButton
+                icon={isExpanded ? 'fullscreen-exit' : 'fullscreen'}
+                label={isExpanded ? 'Collapse panel' : 'Expand panel'}
+                onClick={() => toggleContextPanelExpanded(directoryKey)}
+              />
+            )}
             <HeaderButton icon="close" label="Close panel" onClick={() => closeContextPanel(directoryKey)} />
           </div>
         </header>

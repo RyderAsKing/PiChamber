@@ -468,8 +468,9 @@ The global session store separately retains authoritative per-directory snapshot
 persisted PiChamber project store; with no project selected it connects the
 runtime cluster without adopting the daemon process cwd or the filesystem home
 as a visible project, so chrome is `ready` with an empty folder focus instead
-of remaining on `loading`. `App.tsx`, `MobileApp.tsx`, and `ElectronMiniChatApp.tsx`
-mount `PiSessionProvider` around `MainLayout` / the mobile shell / mini-chat.
+of remaining on `loading`. `App.tsx`, `MobileApp.tsx`, and `ConversationApp.tsx`
+mount `PiSessionProvider` around `MainLayout` / the mobile shell / the mini-chat
+window and the VS Code webviews.
 
 `usePiSessionSnapshot` caches by store snapshot identity and does not re-run a
 selector that closed over a different session or message id while that snapshot

@@ -2,9 +2,9 @@ import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { HOME_PROJECT_ID, type ProjectSection } from './types';
 
 /**
- * Which folder the Threads, By folder and Timeline lists show. It is strict:
- * every section, shelf and search result keeps only that folder's sessions.
- * The choice is kept per device.
+ * Which folders the Threads, By folder and Timeline lists show. It is strict:
+ * every section, shelf and search result keeps only the selected folders' sessions.
+ * The choices are kept per device.
  */
 
 export const FOLDER_FILTER_ALL = 'all';
@@ -18,9 +18,31 @@ export interface FolderFilterOption {
   directory?: string;
 }
 
-export const readFolderFilter = (): string => getDeferredSafeStorage().getItem(STORAGE_KEY) || FOLDER_FILTER_ALL;
+const cleanIds = (ids: readonly string[]): string[] => [
+  ...new Set(ids.filter((id) => id && id !== FOLDER_FILTER_ALL)),
+];
 
-export const writeFolderFilter = (id: string): void => getDeferredSafeStorage().setItem(STORAGE_KEY, id);
+export const readFolderFilter = (): string[] => {
+  const raw = getDeferredSafeStorage().getItem(STORAGE_KEY);
+  if (!raw || raw === FOLDER_FILTER_ALL) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return cleanIds(parsed.filter((id): id is string => typeof id === 'string'));
+    }
+    if (typeof parsed === 'string') return cleanIds([parsed]);
+    return [];
+  } catch {
+    return cleanIds([raw]);
+  }
+};
+
+export const writeFolderFilter = (ids: readonly string[]): void => {
+  const storage = getDeferredSafeStorage();
+  const next = cleanIds(ids);
+  if (next.length === 0) storage.removeItem(STORAGE_KEY);
+  else storage.setItem(STORAGE_KEY, JSON.stringify(next));
+};
 
 /** All folders, then those with a session in one of the lists, so no choice is an empty page. */
 export const folderFilterOptions = (...lists: ReadonlyArray<readonly ProjectSection[]>): FolderFilterOption[] => {
@@ -38,7 +60,8 @@ export const folderFilterOptions = (...lists: ReadonlyArray<readonly ProjectSect
   ];
 };
 
-/** A choice whose folder is gone, or has no sessions left, falls back to All. */
-export const resolveFolderFilter = (selected: string, options: readonly FolderFilterOption[]): FolderFilterOption => (
-  options.find((option) => option.id === selected) ?? options[0]
-);
+/** Missing folders and folders without sessions fall back to All. */
+export const resolveFolderFilter = (selected: readonly string[], options: readonly FolderFilterOption[]): FolderFilterOption[] => {
+  const selectedIds = new Set(selected);
+  return options.filter((option) => option.id !== FOLDER_FILTER_ALL && selectedIds.has(option.id));
+};

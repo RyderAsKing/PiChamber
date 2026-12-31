@@ -5,6 +5,7 @@ import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { UpdateDialog } from '@/components/ui/UpdateDialog';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useUIStore } from '@/stores/useUIStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 import { sidebarRowIconClassName, sidebarRowLabelClassName } from './utils';
@@ -63,18 +64,22 @@ const UpdateButton: React.FC = () => {
   );
 };
 
-export const SidebarFooter: React.FC<{ onOpenSettings: (page?: string) => void }> = ({ onOpenSettings }) => (
-  <div className="flex shrink-0 items-center gap-0.5 px-2 py-2">
-    <button
-      type="button"
-      onClick={() => onOpenSettings()}
-      className="mr-auto inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-    >
-      <Icon name="settings-3" className={sidebarRowIconClassName} />
-      <span className={sidebarRowLabelClassName}>Settings</span>
-    </button>
-    <UpdateButton />
-    <FooterButton icon="command" label="Shortcuts" onClick={() => useUIStore.getState().toggleHelpDialog()} />
-    <FooterButton icon="information" label="About PiChamber" onClick={() => onOpenSettings('about')} />
-  </div>
-);
+export const SidebarFooter: React.FC<{ onOpenSettings: (page?: string) => void }> = ({ onOpenSettings }) => {
+  // An editor has shortcuts of its own, so few of PiChamber's work there.
+  const hasEditor = Boolean(useRuntimeAPIs().editor);
+  return (
+    <div className="flex shrink-0 items-center gap-0.5 px-2 py-2">
+      <button
+        type="button"
+        onClick={() => onOpenSettings()}
+        className="mr-auto inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-3 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+      >
+        <Icon name="settings-3" className={sidebarRowIconClassName} />
+        <span className={sidebarRowLabelClassName}>Settings</span>
+      </button>
+      <UpdateButton />
+      {hasEditor ? null : <FooterButton icon="command" label="Shortcuts" onClick={() => useUIStore.getState().toggleHelpDialog()} />}
+      <FooterButton icon="information" label="About PiChamber" onClick={() => onOpenSettings('about')} />
+    </div>
+  );
+};

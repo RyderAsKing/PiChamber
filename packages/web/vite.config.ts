@@ -38,12 +38,12 @@ type ChunkGraph = {
 
 const normalizeModuleId = (id: string): string => id.replace(/\\/g, '/');
 const WORKSPACE_UI_ENTRY = '/packages/ui/src/main.tsx';
-const HTML_ENTRY_SHELLS = ['index.html', 'mobile.html', 'mini-chat.html'].map((name) => normalizeModuleId(path.resolve(__dirname, name)));
+const HTML_ENTRY_SHELLS = ['index.html', 'mobile.html', 'mini-chat.html', 'vscode.html'].map((name) => normalizeModuleId(path.resolve(__dirname, name)));
 
 // Packages the workspace UI imports statically at boot (reachable from
 // `ui/src/main.tsx` without crossing a dynamic import). Built once per build;
 // reset by `bootVendorGraphPlugin`. Modules the HTML entry shells reach are
-// excluded so the small entry scripts (web, hosted mobile, mini chat) keep
+// excluded so the small entry scripts (web, hosted mobile, mini chat, VS Code) keep
 // their own chunks instead of statically depending on the whole boot chunk.
 let uiBootModules: Set<string> | null = null;
 
@@ -215,6 +215,7 @@ export default defineConfig({
         main: path.resolve(__dirname, 'index.html'),
         mobile: path.resolve(__dirname, 'mobile.html'),
         miniChat: path.resolve(__dirname, 'mini-chat.html'),
+        vscode: path.resolve(__dirname, 'vscode.html'),
       },
       external: ['node:child_process', 'node:fs', 'node:path', 'node:url'],
       output: {
