@@ -6,6 +6,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **New sessions on Windows keep what you set before sending.** The first message could start a fresh session instead of using the one you had prepared, which lost anything extensions had set there, such as a mode. This happened when the browser and Pi wrote the same folder path differently.
+- **Enhanced packages are described correctly.** A marketplace page said PiChamber does not load the extra features of packages made for it. It does, and the page now says so.
 - **Bundled fonts load locally on demand.** All Settings interface and monospace fonts and the terminal Nerd Font symbols (`Symbols Nerd Font Mono`) now ship with PiChamber and load only when selected or when a terminal opens — no requests go to `cdn.jsdelivr.net`, and custom fonts work offline as well.
 - **External links stay local.** Chat links no longer fetch favicons from DuckDuckGo; they render a plain local link icon instead, so linked hostnames are never sent to a third party.
 - **The folder filter selects several folders.** The sidebar toolbar's Filter by folder menu now keeps multiple folder selections across Threads, By folder, and Timeline, with removable pills and per-device persistence. The Workspace folder rail keeps its single-folder behavior.
