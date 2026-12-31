@@ -212,14 +212,27 @@ function RowText({ label, note, className }: { label: string; note?: string | (s
 }
 
 /** One sheet row: a switch, a row of options, a Run button, or a menu's items. Text only, so every row starts at the same edge. */
-function ControlRow({ item: { control, shown, busy, defaultOn, choose } }: { item: ComposerItem }) {
+function ControlRow({ item: { control, shown, busy, defaultOn, choose }, onRun }: { item: ComposerItem; onRun: () => void }) {
   const { label, description } = control;
   const differs = defaultOn !== undefined && shown !== defaultOn;
   const text = (
     <RowText label={label} note={[description, differs ? `${defaultOn ? 'On' : 'Off'} by default` : undefined]} className="font-medium" />
   );
+  // Running an action or menu command can open a dialog, panel, or notice in
+  // the chat; close the sheet so its scrim never sits over what the command shows.
   const run = (name: string, value?: string, disabled = false) => (
-    <Button variant="outline" size="sm" disabled={busy || disabled} aria-label={`Run ${name}`} onClick={() => choose(value)}>{'Run'}</Button>
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={busy || disabled}
+      aria-label={`Run ${name}`}
+      onClick={() => {
+        onRun();
+        choose(value);
+      }}
+    >
+      {'Run'}
+    </Button>
   );
   if (control.kind === 'toggle') {
     return (
@@ -289,7 +302,11 @@ function ControlSheet({ plugins, extensions, className, isPhone = true }: ItemsP
     <>
       <p className="px-4 pt-3 pb-1 text-pretty typography-meta text-muted-foreground">{says}</p>
       <ul className="divide-y divide-border/60">
-        {items.map((item) => <li key={item.key} className="min-w-0 px-4 py-3.5"><ControlRow item={item} /></li>)}
+        {items.map((item) => (
+          <li key={item.key} className="min-w-0 px-4 py-3.5">
+            <ControlRow item={item} onRun={() => setOpen(false)} />
+          </li>
+        ))}
       </ul>
     </>
   ) : null);
