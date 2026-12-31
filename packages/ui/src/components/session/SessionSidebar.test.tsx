@@ -10,6 +10,7 @@ import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore'
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useSessionShelfStore } from '@/stores/useSessionShelfStore';
 import { useSidebarSpaceStore } from '@/stores/useSidebarSpaceStore';
+import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 
@@ -55,6 +56,7 @@ beforeEach(() => {
   useSessionPinnedStore.setState({ ids: new Set() });
   useSessionShelfStore.setState({ entries: {}, status: 'idle' });
   useSidebarSpaceStore.getState().clearSpaceSelection();
+  useWorktreeStore.setState({ projects: new Map() });
   useDirectoryStore.setState({ homeDirectory: '/home/me' });
   useProjectsStore.setState({
     projects: [{ id: 'a', path: '/work/alpha' }, { id: 'b', path: '/work/beta' }], activeProjectId: 'a',
@@ -162,6 +164,31 @@ test.each<[string, () => void, unknown[]]>([
       await page.unmount();
     }
   }
+});
+
+test('a list narrowed to one folder waits for that folder alone', async () => {
+  only();
+  pi.fail('listSessions:/work/beta', new Error('unreadable'));
+  const list = () => said().filter((line) => NO_SESSIONS.includes(line as string));
+  const plain = () => page.lines().filter((line) => line === 'New session').length;
+  for (const view of ['threads', 'workspace'] as const) {
+    for (const [projectId, expected, buttons] of [['a', NO_SESSIONS, 1], ['b', [], 2]] as const) {
+      await open(view, { projectId });
+      expect([view, projectId, list(), plain()]).toEqual([view, projectId, [...expected], buttons]);
+      await page.unmount();
+    }
+  }
+  const worktree = { head: '', name: 'wt', branch: 'wt', path: '/work/alpha-wt', isPrimary: false, detached: false, locked: false, prunable: false };
+  useWorktreeStore.setState({ projects: new Map([['/work/alpha', { worktrees: [worktree], status: 'ready' as const, error: null, fetchedAt: NOW }]]) });
+  // Alpha's worktree is part of it; its own checkout is not part of the worktree.
+  for (const [path, expected] of [[null, NO_SESSIONS], ['/work/alpha-wt', []]] as const) {
+    useSidebarSpaceStore.getState().selectWorktree('a', path);
+    await open('workspace');
+    expect([path, list()]).toEqual([path, [...expected]]);
+    await page.unmount();
+  }
+  await open('threads', { projectId: 'a' });
+  expect(list()).toEqual([]);
 });
 
 test('a session opens from its row, and says so to a drawer', async () => {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
+import { normalizePath } from '@/lib/pathNormalization';
 import { sessionEvents } from '@/lib/sessionEvents';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -37,10 +38,13 @@ const Timeline: React.FC<{ items: readonly SessionListItem[]; isVisible: boolean
  * A list is only sure to be empty once every folder it covers was listed. A
  * closed folder stays in the catalog unlisted, so only the known ones count.
  */
-const useListing = (): 'ready' | 'loading' | 'failed' => {
+const useListing = (directories: readonly string[] | null): 'ready' | 'loading' | 'failed' => {
   const connection = usePiSessionSnapshot((state) => state.connection, undefined, 'chrome');
   const statusByDirectory = usePiSessionSnapshot((state) => state.catalog.listStatusByDirectory, undefined, 'catalog');
-  const statuses = listKnownSessionDirectories().map((directory) => statusByDirectory.get(directory));
+  const covered = directories && new Set(directories.map((directory) => normalizePath(directory)?.toLowerCase()));
+  const statuses = listKnownSessionDirectories()
+    .filter((directory) => !covered || covered.has(directory.toLowerCase()))
+    .map((directory) => statusByDirectory.get(directory));
   if (statuses.includes('failed')) return 'failed';
   return connection === 'ready' && statuses.length > 0 && statuses.every((status) => status === 'ready') ? 'ready' : 'loading';
 };
@@ -50,6 +54,8 @@ interface SidebarSessionListProps {
   isVisible: boolean;
   /** Names the folder and search the sessions are narrowed to. */
   scope: string;
+  /** The directories it is narrowed to, or `null` for every one. */
+  directories: readonly string[] | null;
   /** The sessions to list, already narrowed to the chosen folder and the search. */
   sections: readonly ProjectSection[];
   /** For the Archived shelf; empty where archived sessions are listed in place. */
@@ -60,9 +66,9 @@ interface SidebarSessionListProps {
 }
 
 /** The sidebar's sessions, laid out as the view asks. */
-export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode, isVisible, scope, sections, archivedSections, folder, onEditFolder }) => {
+export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode, isVisible, scope, directories, sections, archivedSections, folder, onEditFolder }) => {
   const { query, newSession, isOneFolder, mobileVariant } = useSidebar();
-  const listing = useListing();
+  const listing = useListing(directories);
   const hasFolders = useProjectsStore((state) => state.projects.length > 0);
   const pinnedIds = useSessionPinnedStore((state) => state.ids);
   const items = React.useMemo(() => listSessions(sections, pinnedIds), [pinnedIds, sections]);
