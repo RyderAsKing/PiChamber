@@ -1,29 +1,52 @@
 import { CODE_FONT_OPTION_MAP, UI_FONT_OPTION_MAP, type FontFaceSource, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
-import { getRuntimeKey } from '@/lib/runtime-switch';
-import { fetchSystemInfo, getKnownOfflineMode } from '@/lib/system-info';
 
 const loadedFaces = new Set<string>();
 const pendingFaces = new Map<string, Promise<void>>();
 
-const TERMINAL_NERD_FONT_RANGE = 'U+E000-F8FF, U+F0000-FFFFF';
-const TERMINAL_NERD_FONT_SOURCES = [
+const TERMINAL_NERD_FONT_RANGE = 'U+23FB-23FE, U+2B58, U+E000-F8FF, U+F0000-FFFFF';
+
+export const TERMINAL_NERD_FONT_SOURCES = [
   {
-    family: 'JetBrainsMono Nerd Font',
-    url: 'https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/JetBrainsMonoNerdFont-Regular.woff2',
-  },
-  {
-    family: 'FiraCode Nerd Font',
-    url: 'https://cdn.jsdelivr.net/gh/mshaugh/nerdfont-webfonts@v3.3.0/build/fonts/FiraCodeNerdFont-Regular.woff2',
+    family: 'Symbols Nerd Font Mono',
+    assetKey: 'nerd-fonts-symbols/SymbolsNerdFontMono-Regular.woff2',
   },
 ] as const;
 
 let nerdFontsLoaded = false;
 let nerdFontsPending: Promise<void> | null = null;
 
-const buildFontUrl = (source: FontFaceSource, weight: number) => {
-  const packageName = encodeURIComponent(source.packageName).replace('%40', '@').replace('%2F', '/');
-  return `https://cdn.jsdelivr.net/npm/${packageName}/files/${source.filePrefix}-latin-${weight}-normal.woff2`;
+// Vite emits each bundled `.woff2` as a standalone hashed static asset and maps
+// its path to a URL string here; the browser downloads a font file only when
+// `FontFace.load()` is invoked for that chosen family or when a terminal mounts.
+// `inter` is excluded because `styles/inter.css` owns the default interface font.
+const loadBundledFontModules = (): Record<string, string> => {
+  try {
+    return import.meta.glob<string>(['../assets/fonts/*/*.woff2', '!../assets/fonts/inter/*.woff2'], {
+      eager: true,
+      import: 'default',
+      query: '?url',
+    });
+  } catch {
+    // Running outside Vite (for example Bun unit tests without the glob transform).
+    return {};
+  }
 };
+
+const BUNDLED_FONT_ASSET_MAP = new Map<string, string>();
+for (const [assetPath, url] of Object.entries(loadBundledFontModules())) {
+  const match = assetPath.match(/assets\/fonts\/([^/]+\/[^/]+\.woff2)$/i);
+  if (match?.[1] && url) {
+    BUNDLED_FONT_ASSET_MAP.set(match[1], url);
+  }
+}
+
+let testAssetOverrides: Map<string, string> | null = null;
+
+const resolveBundledFontUrl = (assetKey: string): string | null =>
+  testAssetOverrides?.get(assetKey) ?? BUNDLED_FONT_ASSET_MAP.get(assetKey) ?? null;
+
+export const fontFaceAssetKey = (source: FontFaceSource, weight: number): string =>
+  `${source.assetDir}/${source.filePrefix}-latin-${weight}-normal.woff2`;
 
 const loadFace = (source: FontFaceSource, weight: number) => {
   const key = `${source.family}:${weight}`;
@@ -40,7 +63,12 @@ const loadFace = (source: FontFaceSource, weight: number) => {
     return Promise.resolve();
   }
 
-  const face = new FontFace(source.family, `url(${buildFontUrl(source, weight)}) format('woff2')`, {
+  const url = resolveBundledFontUrl(fontFaceAssetKey(source, weight));
+  if (!url) {
+    return Promise.resolve();
+  }
+
+  const face = new FontFace(source.family, `url(${url}) format('woff2')`, {
     style: 'normal',
     weight: String(weight),
     display: 'swap',
@@ -63,22 +91,8 @@ const loadFace = (source: FontFaceSource, weight: number) => {
   return promise;
 };
 
-const isOfflineForFonts = async (): Promise<boolean> => {
-  const known = getKnownOfflineMode();
-  if (known !== null) return known;
-  try {
-    return (await fetchSystemInfo()).offlineMode === true;
-  } catch {
-    // Fail closed so offline/air-gapped hosts never hit jsDelivr or stall startup.
-    return true;
-  }
-};
-
 const loadSource = async (source: FontFaceSource | undefined) => {
   if (!source || typeof document === 'undefined' || typeof FontFace === 'undefined' || !document.fonts) {
-    return;
-  }
-  if (await isOfflineForFonts()) {
     return;
   }
 
@@ -90,25 +104,11 @@ export const loadUiFont = (font: UiFontOption) => loadSource(UI_FONT_OPTION_MAP[
 export const loadMonoFont = (font: MonoFontOption) => loadSource(CODE_FONT_OPTION_MAP[font]?.source);
 
 /**
- * Loads the optional terminal Nerd Fonts from jsDelivr once on first terminal
- * mount when the active runtime is confirmed online. Skipped when offline or
- * while offline state cannot be resolved so terminals stay fast and quiet.
+ * Loads the bundled terminal Nerd Font symbols once on first terminal mount so
+ * Powerline/Nerd Font glyphs work offline without fetching from a CDN.
  */
 export const loadTerminalNerdFonts = async (): Promise<void> => {
   if (nerdFontsLoaded || typeof document === 'undefined' || typeof FontFace === 'undefined' || !document.fonts) {
-    return;
-  }
-  if (nerdFontsPending) {
-    return nerdFontsPending;
-  }
-  const runtimeKey = getRuntimeKey();
-  if (await isOfflineForFonts()) {
-    return;
-  }
-  if (getRuntimeKey() !== runtimeKey) {
-    return;
-  }
-  if (nerdFontsLoaded) {
     return;
   }
   if (nerdFontsPending) {
@@ -118,7 +118,11 @@ export const loadTerminalNerdFonts = async (): Promise<void> => {
   let anyLoaded = false;
   const loadPromise = Promise.allSettled(
     TERMINAL_NERD_FONT_SOURCES.map((source) => {
-      const face = new FontFace(source.family, `url(${source.url}) format('woff2')`, {
+      const url = resolveBundledFontUrl(source.assetKey);
+      if (!url) {
+        return Promise.resolve();
+      }
+      const face = new FontFace(source.family, `url(${url}) format('woff2')`, {
         style: 'normal',
         weight: '400',
         display: 'swap',
@@ -149,12 +153,18 @@ export const loadTerminalNerdFonts = async (): Promise<void> => {
   return loadPromise;
 };
 
+/** Test-only: provide bundled font asset URLs when running outside Vite's glob transform. */
+export const setBundledFontAssetsForTests = (assets: Record<string, string> | null): void => {
+  testAssetOverrides = assets ? new Map(Object.entries(assets)) : null;
+};
+
 /** Test-only: clear loaded/in-flight face tracking between cases. */
 export const resetFontLoaderForTests = (): void => {
   loadedFaces.clear();
   pendingFaces.clear();
   nerdFontsLoaded = false;
   nerdFontsPending = null;
+  testAssetOverrides = null;
   if (typeof document !== 'undefined') {
     document.documentElement?.classList?.remove('fonts-loaded');
   }

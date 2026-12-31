@@ -2,7 +2,7 @@ import { defineConfig, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -73,6 +73,23 @@ const isUiBootModule = (id: string, graph: ChunkGraph): boolean => {
   return uiBootModules.has(id);
 };
 
+// The fonts are under licenses that must travel with every copy, so each
+// bundled font's LICENSE.txt ships as `font-licenses/<font>.txt`.
+const fontLicensesPlugin = () => ({
+  name: 'pichamber-font-licenses',
+  apply: 'build' as const,
+  generateBundle(this: { emitFile: (file: { type: 'asset'; fileName: string; source: string }) => string }) {
+    const fontsDir = path.resolve(__dirname, '../ui/src/assets/fonts');
+    for (const entry of readdirSync(fontsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const font = entry.name;
+      const license = path.join(fontsDir, font, 'LICENSE.txt');
+      if (!existsSync(license)) throw new Error(`Bundled font has no LICENSE.txt: ${font}`);
+      this.emitFile({ type: 'asset', fileName: `font-licenses/${font}.txt`, source: readFileSync(license, 'utf-8') });
+    }
+  },
+});
+
 const bootVendorGraphPlugin = () => ({
   name: 'pichamber-boot-vendor-graph',
   buildStart() {
@@ -136,6 +153,7 @@ export default defineConfig({
     },
     themeJsonHmrPlugin(),
     bootVendorGraphPlugin(),
+    fontLicensesPlugin(),
     VitePWA({
       strategies: 'injectManifest',
       srcDir: 'src',
