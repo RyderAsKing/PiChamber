@@ -238,16 +238,20 @@ test.each<[behavior: 'queue' | 'steer', running: string, keys: string, expected:
 test('a follow-up takes its files along, and they are sent with it', async () => {
   await busy();
   await open();
-  await type('\n\nlook @a.ts\n');
+  await type('\n\nlook @a');
+  await settle(() => menu.onFileSelect({ name: 'a.ts', path: '/repo/a.ts' } as never));
+  await type('and @types/node\n');
+  expect(shown()).toBe('\n\nlook @a.ts and @types/node\n|');
   await settle(() => input().addAttachedFile(textFile('a.txt')));
   await page.click('Add follow-up');
-  expect(queued()).toMatchObject([{ content: 'look @a.ts', attachments: [{ filename: 'a.txt' }] }]);
+  // Pi's tools read `@a.ts` as a name with an @, so a picked file goes as its path.
+  expect(queued()).toMatchObject([{ content: 'look a.ts and @types/node', attachments: [{ filename: 'a.txt' }] }]);
   expect([text, files()]).toEqual(['', []]);
   await settle(() => input().addAttachedFile(textFile('b.txt')));
   await page.click('Send now with steering');
   await settle();
   expect(pi.inputs.get('sendSteer')).toHaveLength(1);
-  expect(pi.inputs.get('sendSteer')![0]![0]).toMatchObject({ text: 'look @a.ts', attachments: [{}] });
+  expect(pi.inputs.get('sendSteer')![0]![0]).toMatchObject({ text: 'look a.ts and @types/node', attachments: [{}] });
   expect([queued(), files()]).toEqual([[], ['b.txt']]);
 });
 
@@ -649,10 +653,10 @@ test('a menu opens for what is typed, takes the keys, and puts the choice in', a
   expect(shown()).toBe('/review |the tests');
 
   menuTakesKeys = false;
-  await write('fix #123');
+  await write('fix #123 in @lib/b.ts');
   await press('Enter');
   menuTakesKeys = true;
-  expect(sent()).toEqual(['prompt fix #123']);
+  expect(sent()).toEqual(['prompt fix #123 in lib/b.ts']);
 });
 
 const snippet = [{ id: 'sig', name: 'sig', content: 'Best, R', scope: 'global' }];

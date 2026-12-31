@@ -97,6 +97,25 @@ export function scanMentions(text: string): MentionToken[] {
     return tokens;
 }
 
+/** What may follow a mentioned path: anything that does not make it the start of a longer name. */
+const AFTER_MENTION = /^(?:$|\.(?![\p{L}\p{N}_])|[^\p{L}\p{N}_./\\@-])/u;
+
+/**
+ * `text` with each `@path` the user picked or dropped written as the plain
+ * path. Pi's file tools take a leading `@` as part of the name (since 1.11),
+ * so a model that repeats it would miss the file, or write a new one under an
+ * `@src` folder. Only picked names: a typed `@scope/package` is not a file.
+ */
+export function mentionsAsPaths(text: string, confirmedMentions: ReadonlySet<string>): string {
+    const paths = [...confirmedMentions].filter(Boolean);
+    if (paths.length === 0) return text;
+    return text.replace(/@/g, (at, index: number) => {
+        if (!isMentionBoundary(text, index)) return at;
+        const rest = text.slice(index + 1);
+        return paths.some((path) => rest.startsWith(path) && AFTER_MENTION.test(rest.slice(path.length))) ? '' : at;
+    });
+}
+
 /**
  * A name looks like a file when it carries path structure (a separator or an
  * extension) or when the user confirmed it explicitly through the picker, a
