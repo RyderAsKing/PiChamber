@@ -127,9 +127,21 @@ A sandboxed project runs its sessions in a separate daemon started through a lau
 
 This module defines the authenticated session API boundary consumed by the Pi-native session UI. Session leases coordinate PiChamber daemons only: the standalone `pi` CLI runs its own foreground runtime and does not honor these leases, so concurrently editing the same session through PiChamber and `pi` remains unsupported until Pi provides compatible upstream locking. Resource configuration and richer attachment extraction remain owned by their dedicated workstreams. The session event stream is SSE over the existing authenticated runtime transport; WebSocket callers fall back to it, without a second daemon listener. The public route emits named heartbeat events so native `EventSource` clients can detect a silent foreground connection, reconnect, and resume from their last accepted sequence.
 
-The Pi SDK is pinned exactly at `1.9.0`. Any Pi upgrade requires a deliberate SDK/release-note review and repeat of this module's disposable-runtime smoke validation.
+The Pi SDK is pinned exactly at `1.12.0`. Any Pi upgrade requires a deliberate SDK/release-note review and repeat of this module's disposable-runtime smoke validation.
 
 ## SDK upgrade validation
+
+The 1.9.0 to 1.12.0 upgrade needs one composer change, one provider settings change, and no daemon change or PiChamber data migration. The session JSONL format is unchanged, `sdk-upgrade.test.js` and `pi-runtime-smoke.test.js` pass unchanged, and the unexported modules that `pi-dist-module.js` loads still exist. What changed in the SDK (1.9.1 to 1.12.0) and how it affects PiChamber:
+
+- File tools keep a leading `@` (1.11.0). `read`, `edit` and `write` used to strip it from a path. Now `@src/a.ts` is a file in a folder named `@src`: `read` and `edit` fail, and `write` creates that folder. Pi's own editor inserts plain paths since. The composer still shows `@src/a.ts`, but sends a picked or dropped file as `src/a.ts`, and Add to Chat in VS Code writes the path in backticks. A mention typed in full without picking it goes to Pi as written, as in Pi's own terminal.
+- `models.json` entries with a `type` (1.11.0). `classifier` and `image` entries are not chat models, and may share an id with one. Pi's model registry leaves them out of the chat list. `model-config-store.js` does the same for the provider editor, and writes them back untouched when the provider is saved.
+- Codemode `reachesTools` (1.10.0, breaking). `pi.registerPendingNamespace()` replaces it. PiChamber calls neither; the built-in MCP extension moved with Pi.
+- llama.cpp thinking levels (1.10.0). Pi also asks sleeping models for `/props`, and a server that lists models but refuses `/props` fails the whole refresh. llama.cpp's router answers both.
+- Replaced model runtimes (1.11.0). A fork, a clone, or an extension that switches the session retires the model runtime of the session it replaces, which then refuses new requests but finishes those under way. Only title generation borrows a session's runtime, and only for a provider an extension registers, so a title whose request had not started yet fails and the session keeps the one from its first message.
+- First model of a session (1.11.0). Without a saved model Pi may refresh a dynamic provider's catalog first, for 5 seconds at most, and not with `PI_OFFLINE`. A fallback model now starts at the default thinking level.
+- Radius sign-in (1.11.0). The browser flow also asks for a pasted code, a `manual_code` prompt that `pi-login.js` already passes on.
+- Built-in extensions. `sdk-upgrade.test.js` finds no new built-in that `builtin-extensions.js` does not load.
+- Dependencies. The pi-* packages move to 1.12.0, Pi's `minimatch` to 11.0.13 and its `semver` to 7.8.6, which fixes a slow regular expression.
 
 The 1.7.0 to 1.9.0 upgrade needs no daemon change and no PiChamber data migration. The session JSONL format is unchanged, and `sdk-upgrade.test.js` and `pi-runtime-smoke.test.js` pass unchanged. What changed in the SDK (1.8.0, 1.9.0) and how it affects PiChamber:
 
