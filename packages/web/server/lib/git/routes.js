@@ -101,7 +101,7 @@ export function registerGitRoutes(app) {
     })
   ));
 
-  route('get', 'worktrees', 'list git worktrees', async (git, directory) => ({ worktrees: await git.getWorktrees(directory) }));
+  route('get', 'worktrees', 'list git worktrees', async (git, directory) => ({ worktrees: await git.getWorktrees(directory, { jjNames: true }) }));
 
   route('post', 'worktrees/validate', 'validate git worktree', (git, directory, req) => (
     git.validateWorktreeCreate(directory, req.body ?? {})
