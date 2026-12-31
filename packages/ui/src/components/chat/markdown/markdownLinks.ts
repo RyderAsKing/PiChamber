@@ -1,5 +1,6 @@
 import React from 'react';
 import { toast } from '@/components/ui';
+import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
 import { ensureOutsideFileGrantForDesktop, readFileState } from '@/lib/outsideFileGrants';
 import { getDirectoryForFilePath, isFilePathWithinDirectory, toAbsoluteFilePath } from '@/lib/path-utils';
@@ -44,7 +45,8 @@ const codeReference = (code: Element): ParsedFileReference | null => {
   return parsed && isLikelyFilePathValue(parsed.path) ? parsed : null;
 };
 
-const canOpenOutsideFiles = () => isDesktopShell() && isDesktopLocalOriginActive();
+const isInEditor = () => Boolean(getRegisteredRuntimeAPIs()?.editor);
+const canOpenOutsideFiles = () => isInEditor() || (isDesktopShell() && isDesktopLocalOriginActive());
 
 const isOpenable = async (reference: ParsedFileReference, directory: string): Promise<boolean> => {
   const path = toAbsoluteFilePath(directory, reference.path);
@@ -55,8 +57,9 @@ const isOpenable = async (reference: ParsedFileReference, directory: string): Pr
 
 /**
  * Files inside the project, and in the extra folders of its sandbox, open in
- * the Files viewer. Other files outside it open only in the desktop app on its
- * own machine, which can grant access; the server refuses them, so elsewhere a
+ * the Files viewer. Other files outside it open only in an editor PiChamber
+ * runs in, which reads them itself, and in the desktop app on its own machine,
+ * which can grant access; the server refuses them, so elsewhere a
  * toast says why nothing opened.
  */
 const openFile = async (reference: ParsedFileReference, directory: string, isLatest = useUIStore.getState().beginFileOpen()): Promise<void> => {
@@ -81,7 +84,7 @@ const openFile = async (reference: ParsedFileReference, directory: string, isLat
   } else if (!directory || !canOpenOutsideFiles()) {
     toast.info('This file is outside the project', { description: path });
     return;
-  } else if (!await ensureOutsideFileGrantForDesktop(path, directory)) {
+  } else if (!isInEditor() && !await ensureOutsideFileGrantForDesktop(path, directory)) {
     if (!isLatest()) return;
     // Missing, a folder, or not permitted: the Files viewer would show nothing.
     toast.error('Couldn\'t open the file', { description: path });

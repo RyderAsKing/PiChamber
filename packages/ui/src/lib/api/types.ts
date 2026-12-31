@@ -1112,6 +1112,18 @@ export interface ClientAuthAPI {
   getPairingTransports(): Promise<PairingTransports>;
 }
 
+/**
+ * A host that is a code editor itself, such as VS Code. Where one is given, files, changes, web pages and settings
+ * open there, and PiChamber's own Files, Git, Browser and Settings views stay out of the way.
+ */
+export interface EditorAPI {
+  openFile(path: string, line?: number, column?: number): void;
+  /** The uncommitted changes of a file. */
+  openDiff(path: string): void;
+  openUrl(url: string): void;
+  openSettings(page: string): void;
+}
+
 export interface RuntimeAPIs {
   runtime: RuntimeDescriptor;
   terminal: TerminalAPI;
@@ -1120,4 +1132,5 @@ export interface RuntimeAPIs {
   notifications: NotificationsAPI;
   github: GitHubAPI;
   clientAuth: ClientAuthAPI;
+  editor?: EditorAPI;
 }

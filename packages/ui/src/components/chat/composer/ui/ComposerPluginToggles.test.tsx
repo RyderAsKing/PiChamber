@@ -172,7 +172,7 @@ describe('extension controls', () => {
   });
 });
 
-test('pills drop to icons while there is no room for their labels', async () => {
+test('pills drop to icons while there is no room for their labels, then to one button', async () => {
   let measure!: () => void;
   const { ResizeObserver } = globalThis;
   globalThis.ResizeObserver = class { constructor(callback: () => void) { measure = callback; } observe() {} disconnect() {} } as never;
@@ -189,6 +189,10 @@ test('pills drop to icons while there is no room for their labels', async () => 
   // Review has no icon to drop to.
   expect(await resize(300, 200)).toBe('Review');
   expect(await resize(120, 299)).toBe('Review');
+  const button = () => page.select('[aria-haspopup="dialog"]').length;
+  expect([await resize(120, 100), button()]).toEqual(['', 1]);
+  expect([await resize(28, 119), button()]).toEqual(['', 1]);
+  expect([await resize(28, 120), button()]).toEqual(['Review', 0]);
   expect(await resize(120, 300)).toBe('AgentsDraftsPlanReview');
   globalThis.ResizeObserver = ResizeObserver;
 });

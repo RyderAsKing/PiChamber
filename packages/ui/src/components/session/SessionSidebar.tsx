@@ -9,7 +9,7 @@ import { BackgroundTasksMenu } from '@/components/worktree/BackgroundTasksMenu';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDeviceInfo } from '@/lib/device';
 import { normalizePath } from '@/lib/pathNormalization';
-import { DEFAULT_SIDEBAR_VIEW_MODE, isSidebarViewMode } from '@/lib/sidebarViewMode';
+import { DEFAULT_SIDEBAR_VIEW_MODE, isSidebarViewMode, oneFolderViewMode } from '@/lib/sidebarViewMode';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore';
@@ -39,6 +39,8 @@ import { WorktreeCloseDialog, type WorktreeCloseRequest } from './sidebar/Worktr
 interface SessionSidebarProps {
   isVisible?: boolean;
   mobileVariant?: boolean;
+  /** Lists this folder alone, and leaves out what is about several. */
+  projectId?: string;
   onSessionSelected?: (sessionId: string) => void;
   onNavigateAway?: () => void;
   allowReselect?: boolean;
@@ -47,6 +49,7 @@ interface SessionSidebarProps {
 const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   isVisible = true,
   mobileVariant = false,
+  projectId,
   onSessionSelected,
   onNavigateAway,
   allowReselect = false,
@@ -62,7 +65,9 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const { isTablet } = useDeviceInfo();
   const mobileAppActions = useMobileAppActions();
   const storedViewMode = useUIStore((state) => state.sidebarViewMode);
-  const viewMode = isSidebarViewMode(storedViewMode) ? storedViewMode : DEFAULT_SIDEBAR_VIEW_MODE;
+  const chosenViewMode = isSidebarViewMode(storedViewMode) ? storedViewMode : DEFAULT_SIDEBAR_VIEW_MODE;
+  const isOneFolder = projectId !== undefined;
+  const viewMode = isOneFolder ? oneFolderViewMode(chosenViewMode) : chosenViewMode;
   const isWorkspace = viewMode === 'workspace';
   const debouncedText = useDebouncedValue(searchText, 120);
   // Opening a session or closing the field ends the search at once.
@@ -117,9 +122,10 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     ...actions,
     query,
     mobileVariant,
+    isOneFolder,
     alwaysShowActions: mobileVariant || isTablet,
     allowQuickArchive: !mobileVariant && !isTablet,
-  }), [actions, isTablet, mobileVariant, query]);
+  }), [actions, isOneFolder, isTablet, mobileVariant, query]);
 
   // Workspace shows the folder picked in its bar; the other views filter by folder.
   const spaceId = useSidebarSpaceStore((state) => state.selectedSpaceId);
@@ -130,10 +136,10 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     [filterOptions, folderFilter],
   );
   const shownFolderIds = React.useMemo(
-    () => isWorkspace
+    () => projectId ?? (isWorkspace
       ? spaceId
-      : selectedFilter.length === 0 ? null : selectedFilter.map((option) => option.id),
-    [isWorkspace, selectedFilter, spaceId],
+      : selectedFilter.length === 0 ? null : selectedFilter.map((option) => option.id)),
+    [isWorkspace, projectId, selectedFilter, spaceId],
   );
   const shownWorktree = isWorkspace ? worktreePath : undefined;
   const shown = React.useMemo(
@@ -197,7 +203,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           {mobileVariant ? null : <SidebarNav onNewSession={() => actions.newSession()} />}
           <SidebarHeader
             search={{ text: searchText, setText: setSearchText, matches: query ? countSessions(shown) : null }}
-            folderFilter={isWorkspace ? null : {
+            folderFilter={isWorkspace || isOneFolder ? null : {
               options: filterOptions,
               selected: selectedFilter,
               onSelect: (id) => {

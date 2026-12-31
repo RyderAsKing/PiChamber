@@ -16,6 +16,7 @@ const DEFAULT_HEADERS = 'Content-Type,Authorization,Accept,X-Requested-With,Cach
 
 test.each([
   'pichamber-ui://app', 'capacitor://localhost', 'https://localhost', 'http://localhost', 'http://127.0.0.1:57123',
+  'vscode-webview://1f0c9a7e4b2d4c5e',
 ])('answers a preflight from the app at %s', (origin) => {
   expect(answer(origin)).toEqual({
     ended: true,
@@ -29,7 +30,7 @@ test.each([
   expect(answer(origin, { method: 'GET' }).ended).toBe(false);
 });
 
-test.each([undefined, 'https://example.test', 'http://127.0.0.1.example.test:80', 'http://localhost:80.example.test'])(
+test.each([undefined, 'https://example.test', 'http://127.0.0.1.example.test:80', 'http://localhost:80.example.test', 'https://vscode-webview.example.test', 'vscode-webview://a.example.test/'])(
   'gives a page at %s nothing', (origin) => {
     expect(answer(origin)).toEqual({ ended: false, headers: {} });
   },

@@ -2,6 +2,7 @@ import React from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from '@/components/icon/Icon';
 import { cn } from '@/lib/utils';
+import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useUIStore } from '@/stores/useUIStore';
 import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
 import {
@@ -16,6 +17,7 @@ const titlebarLeftInsetFallback = '0.75rem';
 export const SidebarNav: React.FC<{ onNewSession: () => void }> = ({ onNewSession }) => {
   const toggleSidebar = useUIStore((state) => state.toggleSidebar);
   const shortcutOverrides = useUIStore((state) => state.shortcutOverrides);
+  const hasEditor = Boolean(useRuntimeAPIs().editor);
   const toggleShortcut = formatShortcutForDisplay(getEffectiveShortcutCombo('toggle_sidebar', shortcutOverrides));
 
   return (
@@ -65,7 +67,7 @@ export const SidebarNav: React.FC<{ onNewSession: () => void }> = ({ onNewSessio
             </button>
           </TooltipTrigger>
           <TooltipContent>
-            <p>{`Hide sessions (${toggleShortcut})`}</p>
+            <p>{hasEditor ? 'Hide sessions' : `Hide sessions (${toggleShortcut})`}</p>
           </TooltipContent>
         </Tooltip>
       </div>

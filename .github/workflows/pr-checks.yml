@@ -37,8 +37,8 @@ jobs:
             run: bun run build
           - name: type-check and lint
             run: bun run type-check && bun run lint
-          - name: web and electron tests
-            run: bun run test:web && bun run test:electron
+          - name: web, electron and vscode tests
+            run: bun run test:web && bun run test:electron && bun run test:vscode
           - name: ui tests
             run: bun run test:ui
 

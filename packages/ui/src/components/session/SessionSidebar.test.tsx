@@ -327,6 +327,15 @@ test('search finds sessions, archived ones too, by title or folder', async () =>
   expect(rows()).toHaveLength(4);
 });
 
+test.each<[SidebarViewMode, string[]]>([
+  ['workspace', ['beta-yesterday', 'Archived', '1']],
+  ['timeline', ['Yesterday', 'beta-yesterday', 'This week', 'beta-gone']],
+])('for one folder, %s lists its sessions without naming it or offering others', async (view, expected) => {
+  await open(view, { projectId: 'b' });
+  expect(said()).toEqual(expected);
+  for (const label of ['Add folder', 'Archive', 'Filter by folder']) expect(page.select(`[data-session-sidebar] > div [aria-label="${label}"]:not([data-session-row] *)`)).toEqual([]);
+});
+
 test('the folder filter narrows views to selected folders and is remembered', async () => {
   await open();
   await page.pick('Filter by folder', 'Beta');

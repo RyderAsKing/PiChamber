@@ -1,4 +1,5 @@
 import MarkdownShikiWorkerUrl from './markdown-shiki.worker.ts?worker&url';
+import { createModuleWorker } from '@/lib/moduleWorker';
 import type { MarkdownTokenRun, MarkdownWorkerRequest, MarkdownWorkerResponse } from './markdown-worker-protocol';
 
 // Main-thread client for the markdown Shiki worker. Moves syntax tokenization
@@ -28,7 +29,7 @@ const getWorker = (): Worker | undefined => {
   if (worker) return worker;
   if (typeof window === 'undefined' || typeof Worker === 'undefined') return undefined;
   try {
-    worker = new Worker(MarkdownShikiWorkerUrl, { type: 'module' });
+    worker = createModuleWorker(MarkdownShikiWorkerUrl);
   } catch (err) {
     console.error('Failed to create Shiki worker:', err);
     return undefined;

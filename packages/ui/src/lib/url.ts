@@ -1,3 +1,5 @@
+import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
+
 type DesktopBridgeGlobal = {
   openExternal?: (url: string) => Promise<unknown>;
 };
@@ -80,7 +82,8 @@ export const extractLoopbackUrls = (text: string): string[] => {
 
 /**
  * Opens an external URL in the system browser.
- * In desktop runtime, uses the native shell for proper handling.
+ * In desktop runtime, uses the native shell for proper handling. An editor
+ * PiChamber runs in opens it itself.
  * Falls back to window.open() for web runtime.
  *
  * @param url - The URL to open
@@ -106,6 +109,12 @@ export const openExternalUrl = async (url: string): Promise<boolean> => {
   }
 
   const normalizedTarget = parsed.toString();
+
+  const editor = getRegisteredRuntimeAPIs()?.editor;
+  if (editor) {
+    editor.openUrl(normalizedTarget);
+    return true;
+  }
 
   const desktop = (window as unknown as { __PICHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__PICHAMBER_DESKTOP__;
   if (desktop?.openExternal) {

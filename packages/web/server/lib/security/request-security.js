@@ -1,5 +1,5 @@
 import { isAllowedUiCorsOrigin } from '../server/cors.js';
-import { PACKAGED_CLIENT_ORIGINS } from './packaged-client-origins.js';
+import { isPackagedClientOrigin } from './packaged-client-origins.js';
 import { httpOrigin, requestOrigin } from './request-address.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -39,7 +39,7 @@ export const createRequestSecurityRuntime = ({ getPublicUrl = () => null } = {})
 
   /** Whether `origin` is where this request's PiChamber is served from, or a packaged client. */
   const isOwnOrigin = (req, origin) => {
-    if (PACKAGED_CLIENT_ORIGINS.has(origin)) return true;
+    if (isPackagedClientOrigin(origin)) return true;
     const normalized = httpOrigin(origin);
     return normalized !== null && ownOrigins(req).has(normalized);
   };
