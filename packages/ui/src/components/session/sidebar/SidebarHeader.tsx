@@ -50,31 +50,45 @@ const FolderFilterIcon: React.FC<{ option: FolderFilterOption; className?: strin
 
 export interface SidebarFolderFilter {
   options: readonly FolderFilterOption[];
-  selected: FolderFilterOption;
+  selected: readonly FolderFilterOption[];
   onSelect: (id: string) => void;
 }
 
 const FolderFilterMenu: React.FC<{ filter: SidebarFolderFilter }> = ({ filter: { options, selected, onSelect } }) => {
   const [open, setOpen] = React.useState(false);
-  const active = selected.id !== FOLDER_FILTER_ALL;
+  const selectedIds = React.useMemo(() => new Set(selected.map((option) => option.id)), [selected]);
+  const active = selected.length > 0;
+  const label = active
+    ? `Filter by folder: ${selected.length === 1 ? selected[0]!.label : `${selected.length} folders`}`
+    : 'Filter by folder';
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <HeaderButton icon="filter-3" label={active ? `Filter by folder: ${selected.label}` : 'Filter by folder'} pressed={open || active} />
+            <HeaderButton icon="filter-3" label={label} pressed={open || active} />
           </DropdownMenuTrigger>
         </TooltipTrigger>
         <TooltipContent side="bottom" sideOffset={4}>Filter by folder</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="min-w-[180px]">
-        {options.map((option) => (
-          <DropdownMenuItem key={option.id} onSelect={() => onSelect(option.id)} className="gap-2">
-            <FolderFilterIcon option={option} />
-            <span className="truncate">{option.label}</span>
-            {option === selected ? <Icon name="check" className="ml-auto size-3.5 shrink-0" /> : null}
-          </DropdownMenuItem>
-        ))}
+        {options.map((option) => {
+          const checked = option.id === FOLDER_FILTER_ALL ? !active : selectedIds.has(option.id);
+          return (
+            <DropdownMenuItem
+              key={option.id}
+              onSelect={() => onSelect(option.id)}
+              closeOnClick={false}
+              role="menuitemcheckbox"
+              aria-checked={checked}
+              className="gap-2"
+            >
+              <FolderFilterIcon option={option} />
+              <span className="truncate">{option.label}</span>
+              {checked ? <Icon name="check" className="ml-auto size-3.5 shrink-0" /> : null}
+            </DropdownMenuItem>
+          );
+        })}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -154,7 +168,7 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilt
   const selecting = useSessionMultiSelectStore((state) => state.enabled);
   const toggleSelecting = useSessionMultiSelectStore((state) => state.toggleMode);
   const setArchivePageOpen = useUIStore((state) => state.setArchivePageOpen);
-  const filtered = folderFilter && folderFilter.selected.id !== FOLDER_FILTER_ALL ? folderFilter.selected : null;
+  const filtered = folderFilter && folderFilter.selected.length > 0 ? folderFilter.selected : null;
   const lineClassName = mobileVariant ? 'pb-2' : 'pb-1';
 
   return (
@@ -192,17 +206,20 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({ search, folderFilt
         </div>
 
         {filtered ? (
-          <div className={cn('flex min-w-0 px-1', lineClassName)}>
-            <button
-              type="button"
-              onClick={() => folderFilter?.onSelect(FOLDER_FILTER_ALL)}
-              aria-label={`Clear folder filter: ${filtered.label}`}
-              className="group/pill flex h-6 min-w-0 items-center gap-1 rounded-md bg-interactive-selection pl-2 pr-1 typography-ui-label text-interactive-selection-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-            >
-              <FolderFilterIcon option={filtered} className="size-3.5" />
-              <span className="truncate">{filtered.label}</span>
-              <Icon name="close" className="size-3.5 shrink-0 opacity-70 group-hover/pill:opacity-100" />
-            </button>
+          <div className={cn('flex min-w-0 flex-wrap gap-1 px-1', lineClassName)}>
+            {filtered.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => folderFilter?.onSelect(option.id)}
+                aria-label={`Clear folder filter: ${option.label}`}
+                className="group/pill flex h-6 min-w-0 items-center gap-1 rounded-md bg-interactive-selection pl-2 pr-1 typography-ui-label text-interactive-selection-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              >
+                <FolderFilterIcon option={option} className="size-3.5" />
+                <span className="truncate">{option.label}</span>
+                <Icon name="close" className="size-3.5 shrink-0 opacity-70 group-hover/pill:opacity-100" />
+              </button>
+            ))}
           </div>
         ) : null}
 

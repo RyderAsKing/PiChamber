@@ -57,4 +57,5 @@ test('sections are searched by title, folder, branch and path, and narrowed to a
   expect([undefined, null, '/trees/app-login'].map((path) => ids(scopeSections(sections, 'app', path))))
     .toEqual([[['main', 'linked']], [['main']], [['linked']]]);
   expect(ids(scopeSections(sections, null, null))).toEqual([['main', 'linked'], []]);
+  expect(ids(scopeSections(sections, ['app', 'empty']))).toEqual([['main', 'linked'], []]);
 });

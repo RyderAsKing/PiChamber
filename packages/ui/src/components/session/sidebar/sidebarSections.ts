@@ -132,16 +132,17 @@ export const searchSections = (sections: readonly ProjectSection[], query: strin
 );
 
 /**
- * One folder's section, or every section for `null`. A worktree path keeps the
- * sessions running there, `null` those in the folder's own checkout.
+ * One folder, several folders, or every section for `null`. A worktree path keeps
+ * the sessions running there, `null` those in the folder's own checkout.
  */
 export const scopeSections = (
   sections: readonly ProjectSection[],
-  projectId: string | null,
+  projectId: string | readonly string[] | null,
   worktreePath?: string | null,
 ): readonly ProjectSection[] => {
   if (projectId === null) return sections;
-  const chosen = sections.filter((section) => section.project.id === projectId);
+  const projectIds = typeof projectId === 'string' ? [projectId] : projectId;
+  const chosen = sections.filter((section) => projectIds.includes(section.project.id));
   if (worktreePath === undefined) return chosen;
   return chosen
     .map(({ project, sessions }) => ({ project, sessions: sessions.filter((node) => normalizePath(node.worktree?.path) === normalizePath(worktreePath)) }))

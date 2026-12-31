@@ -336,12 +336,17 @@ test.each<[SidebarViewMode, string[]]>([
   for (const label of ['Add folder', 'Archive', 'Filter by folder']) expect(page.select(`[data-session-sidebar] > div [aria-label="${label}"]:not([data-session-row] *)`)).toEqual([]);
 });
 
-test('the folder filter narrows a view to one folder, and is remembered', async () => {
+test('the folder filter narrows views to selected folders and is remembered', async () => {
   await open();
   await page.pick('Filter by folder', 'Beta');
   expect(rows()).toEqual(['beta-yesterday']);
+  await wholePage.click('Alpha');
+  expect(page.has('Filter by folder: 2 folders')).toBe(true);
+  expect([...rows()].sort()).toEqual(['alpha-now', 'alpha-old', 'beta-yesterday'].sort());
   await page.unmount();
   await open('timeline');
+  expect([...rows()].sort()).toEqual(['alpha-now', 'alpha-old', 'beta-gone', 'beta-yesterday'].sort());
+  await page.click('Clear folder filter: Alpha');
   expect(rows()).toEqual(['beta-yesterday', 'beta-gone']);
   await page.click('Clear folder filter: Beta');
   expect(rows()).toHaveLength(5);
