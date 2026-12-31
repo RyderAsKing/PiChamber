@@ -796,4 +796,70 @@ describe('draft runtime', () => {
     await applyDraftControlPicks('draft-1', 'pi-fresh', null);
     expect(calls).toEqual([['run', { sessionId: 'pi-fresh', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
   });
+
+  test('discarding a blocked draft drops its running command pick even after an early control report, while keeping newer unsent picks', async () => {
+    const toggle = (value: boolean): PiComposerControl => ({
+      id: 'live-review',
+      kind: 'toggle',
+      label: 'Live Review',
+      value,
+      command: 'live-review-toggle',
+    });
+    createImpl = async () => detail('pi-draft', [mode('economy'), toggle(false)]);
+    await ensureDraftRuntime(target);
+
+    // Earlier completed command survives discard.
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/balance' }));
+    emit(event('extension.control', { control: mode('balance') }));
+    emit(event('session.lifecycle', { state: 'idle' }));
+
+    // Toggle command starts, reports its new control value immediately, then blocks on a dialog.
+    pickDraftControl('draft-1', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+    emit(event('extension.control', { control: toggle(true) }));
+    emit(event('extension.dialog', {
+      requestId: 'req-early-report',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }));
+
+    calls.length = 0;
+    expect(consumeDraftRuntime('draft-1', '/work')).toBeNull();
+    expect(calls).toEqual([['discard', 'pi-draft']]);
+
+    calls.length = 0;
+    await applyDraftControlPicks('draft-1', 'pi-fresh', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
+
+    // A newer unsent click on the same control made while the blocked command is still running survives discard.
+    createImpl = async () => detail('pi-draft-2', [toggle(false)]);
+    const pendingRun = deferred<{ ran: boolean }>();
+    runImpl = () => pendingRun.promise;
+    await ensureDraftRuntime({ draftId: 'draft-2', directory: '/work' });
+    pickDraftControl('draft-2', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }, 'pi-draft-2'));
+    emit(event('extension.control', { control: toggle(true) }, 'pi-draft-2'));
+    emit(event('extension.dialog', {
+      requestId: 'req-early-report-2',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }, 'pi-draft-2'));
+    // User queues a newer click while sendPicks is still awaiting the blocked command.
+    pickDraftControl('draft-2', toggle(true), false);
+
+    expect(consumeDraftRuntime('draft-2', '/work')).toBeNull();
+    pendingRun.resolve({ ran: true });
+    await settle();
+
+    calls.length = 0;
+    runImpl = async () => ({ ran: true });
+    await applyDraftControlPicks('draft-2', 'pi-fresh-2', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh-2', id: 'live-review', value: false, clientId: 'tab-1' }]]);
+  });
 });

@@ -99,10 +99,20 @@ export const unsendPicks = (draftId: string) => {
   ));
 };
 
-/** The draft session became an ordinary one: the clicks sent there ran, and are not for the session this draft creates. */
+/**
+ * The draft session became an ordinary one or was discarded while blocked on a
+ * dialog: clicks sent there (including one whose control report already settled
+ * while its command is still running) are dropped so they do not replay on a
+ * fresh session, while earlier completed picks and newer unsent clicks remain.
+ */
 export const dropSentPicks = (draftId: string) => {
-  if (runningCommandPick?.draftId === draftId) runningCommandPick = null;
-  changePicks(draftId, (_, pick) => (pick.sentAt ? null : pick));
+  const active = runningCommandPick?.draftId === draftId ? runningCommandPick : null;
+  if (active) runningCommandPick = null;
+  changePicks(draftId, (id, pick) => {
+    if (pick.sentAt) return null;
+    if (active && id === active.id && pick.settled && pick.value === active.pick.value) return null;
+    return pick;
+  });
 };
 
 /** Bind a draft `busy` command lifecycle event to the specific sent click that started it. */
