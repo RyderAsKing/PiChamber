@@ -4,6 +4,7 @@ import { holdWaitsFrom, pass } from '@/test-kit/clock';
 import { mount, setGlobal, settle } from '@/test-kit/page';
 import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
 import { resetSystemInfoCache } from '@/lib/system-info';
+import { useConfigStore } from '@/stores/useConfigStore';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { ModelDetails } from '@/components/model-picker/ModelDetails';
 import { setLocalProviderLogoForTests } from './useProviderLogo';
@@ -12,6 +13,7 @@ holdWaitsFrom(100);
 switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: 'logo-init' });
 
 let systemInfoState: 'online' | 'offline' | 'down' = 'online';
+let modelsDevState: 'ok' | 'down' = 'ok';
 let systemInfoCalls = 0;
 let runtimeCounter = 0;
 
@@ -22,13 +24,21 @@ setGlobal('fetch', async (input: string | URL) => {
     if (systemInfoState === 'down') return new Response(null, { status: 503 });
     return Response.json({ pichamberVersion: '1.1.4', offlineMode: systemInfoState === 'offline' });
   }
+  if (url.hostname === 'models.dev' && url.pathname === '/api.json') {
+    if (modelsDevState === 'down') return new Response(null, { status: 503 });
+    return Response.json({
+      groq: { id: 'groq', models: { 'llama-3.3-70b': { id: 'llama-3.3-70b', name: 'Llama 3.3 70B' } } },
+    });
+  }
   return Response.json({});
 });
 
 beforeEach(() => {
   systemInfoState = 'online';
+  modelsDevState = 'ok';
   systemInfoCalls = 0;
   setLocalProviderLogoForTests('anthropic', '/assets/provider-logos/anthropic.svg');
+  useConfigStore.getState().invalidateModelMetadataCache();
   resetSystemInfoCache();
   switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `logo-${(runtimeCounter += 1)}` });
 });
@@ -113,6 +123,36 @@ describe('ProviderLogo & useProviderLogo offline behavior', () => {
     await settle();
     expect(recovered.select('img[data-provider-logo="image"]')[0]?.getAttribute('src')).toBe('https://models.dev/logos/groq.svg');
     await recovered.unmount();
+  });
+
+  test('does not request models.dev logos for unknown custom or local provider IDs even when online', async () => {
+    systemInfoState = 'online';
+    const page = await mount(
+      <div>
+        <ProviderLogo providerId="groq" className="size-3.5 shrink-0" />
+        <ProviderLogo providerId="demo" className="size-3.5 shrink-0" />
+        <ProviderLogo providerId="internal-vllm" className="size-3.5 shrink-0" />
+      </div>,
+    );
+    await settle();
+
+    const imgs = page.select('img[data-provider-logo="image"]');
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]?.getAttribute('src')).toBe('https://models.dev/logos/groq.svg');
+
+    const marks = page.select('[data-provider-logo="mark"]');
+    expect(marks).toHaveLength(2);
+    expect(marks.map((el) => el.getAttribute('data-provider-mark'))).toEqual(['D', 'I']);
+    await page.unmount();
+
+    // When models.dev metadata fails to load, stay fail-closed on fallback marks.
+    modelsDevState = 'down';
+    useConfigStore.getState().invalidateModelMetadataCache();
+    const downPage = await mount(<ProviderLogo providerId="groq" className="size-3.5 shrink-0" />);
+    await settle();
+    expect(downPage.select('img')).toHaveLength(0);
+    expect(downPage.select('[data-provider-logo="mark"]')[0]?.getAttribute('data-provider-mark')).toBe('G');
+    await downPage.unmount();
   });
 
   test('ModelDetails omits the empty facts list when models.dev metadata is absent', async () => {
