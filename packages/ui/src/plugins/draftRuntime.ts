@@ -12,6 +12,7 @@ import {
   dropSentPicks,
   followControls,
   forgetPicks,
+  noteDraftCommandStarted,
   picksOf,
   putPick,
   rearmPendingPickTimeouts,
@@ -160,6 +161,11 @@ const applyDraftEvent = (event: PiSessionEvent) => {
         if (hadDialogs && nextDialogs.length === 0) rearmPendingPickTimeouts(entry.draftId);
       }
       if (event.payload.snapshot.extensionControls) setControls(event.payload.snapshot.extensionControls);
+      if (event.payload.snapshot.lifecycle === 'busy' && event.payload.snapshot.command) {
+        noteDraftCommandStarted(entry.draftId, event.payload.snapshot.command);
+      } else if (event.payload.snapshot.lifecycle === 'idle') {
+        settleIdlePicks(entry.draftId);
+      }
       return;
     }
     case 'session.model':
@@ -173,11 +179,15 @@ const applyDraftEvent = (event: PiSessionEvent) => {
         settleIdlePicks(entry.draftId);
         return;
       }
+      if (event.payload.state === 'busy' && event.payload.command) {
+        noteDraftCommandStarted(entry.draftId, event.payload.command);
+        return;
+      }
       // Busy without a command is a model turn (a control's command sent a
       // message, or an extension did on its own). The daemon made the session
       // an ordinary one at that moment, listed and running, so the draft lets
       // go of it without discarding it.
-      if (event.payload.state !== 'busy' || event.payload.command) return;
+      if (event.payload.state !== 'busy') return;
       dropSentPicks(entry.draftId);
       patchEntry({ status: 'failed', sessionId: null, dialogs: [], failedAt: undefined, turnStarted: true });
       return;

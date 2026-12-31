@@ -47,6 +47,8 @@ export interface DraftPick {
   value: ControlValue;
   /** Sent to the draft session, which has not reported the value yet. */
   sentAt?: number;
+  /** Normalized slash command name (`/<name>`) sent for this click. */
+  command?: string;
   settled?: true;
   /** Runs a command and has no value: nothing to keep once it ran. */
   once?: true;

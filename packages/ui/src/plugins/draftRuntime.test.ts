@@ -678,6 +678,7 @@ describe('draft runtime', () => {
     try {
       pickDraftControl('draft-1', toggle, true);
       await settle();
+      emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
       const formDialog = {
         requestId: 'req-form-1',
         method: 'form' as const,
@@ -704,6 +705,7 @@ describe('draft runtime', () => {
       // Closing a dialog before the original timer fires cancels the stale timer so it cannot time out the pick early.
       pickDraftControl('draft-1', toggle, true);
       await settle();
+      emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
       const beforeDismissTimerId = scheduledIds.at(-1)!;
       emit(event('extension.dialog', formDialog));
       emit(event('extension.dialog.dismiss', { requestId: 'req-form-1', reason: 'answered' }));
@@ -717,6 +719,7 @@ describe('draft runtime', () => {
       // Snapshot restoring and then clearing open dialogs also cancels the prior timer and re-arms, and delete clears dialogs.
       pickDraftControl('draft-1', toggle, true);
       await settle();
+      emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
       const beforeSnapshotTimerId = scheduledIds.at(-1)!;
       emit(event('session.snapshot', { snapshot: { extensionDialogs: [formDialog] } }));
       expect(entry()?.dialogs).toEqual([formDialog]);
@@ -735,6 +738,30 @@ describe('draft runtime', () => {
       globalThis.setTimeout = realSetTimeout;
       globalThis.clearTimeout = realClearTimeout;
     }
+  });
+
+  test('an earlier command idle event does not settle a newer pending pick', async () => {
+    const toggle: PiComposerControl = { id: 'live-review', kind: 'toggle', label: 'Live Review', value: false, command: 'live-review-toggle' };
+    createImpl = async () => detail('pi-draft', [mode('economy'), toggle]);
+    await ensureDraftRuntime(target);
+
+    // Command A starts and reports its updated control value before finishing.
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/balance' }));
+    emit(event('extension.control', { control: mode('balance') }));
+
+    // User sends pick B before command A's idle event arrives.
+    pickDraftControl('draft-1', toggle, true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'idle' }));
+    expect(drawn()['live-review']?.sentAt).toBeDefined();
+    expect(drawn()['live-review']?.value).toBe(true);
+
+    // Once command B starts and later ends idle without changing its control, only B settles.
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+    emit(event('session.lifecycle', { state: 'idle' }));
+    expect(drawn()['live-review']).toBeUndefined();
   });
 
   test('sending while a draft dialog is unanswered discards the blocked draft without re-running its in-flight click', async () => {

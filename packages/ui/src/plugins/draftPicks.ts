@@ -15,6 +15,21 @@ const PICK_SETTLE_MS = 1_500;
 
 const NO_PICKS: DraftPicks = {};
 const pickTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** The specific sent click bound to the draft command currently running on the daemon. */
+let runningCommandPick: { draftId: string; id: string; pick: DraftPick } | null = null;
+
+const commandNameOf = (raw: string | undefined): string | undefined => {
+  const trimmed = raw?.trim().replace(/^\/+/, '');
+  const head = trimmed ? trimmed.split(/\s+/, 1)[0] : '';
+  return head ? `/${head}` : undefined;
+};
+
+const pickCommand = (control: PiComposerControl, value: ControlValue): string | undefined => {
+  if (control.kind === 'toggle' || control.kind === 'action') return commandNameOf(control.command);
+  if (control.kind === 'cycle') return commandNameOf(control.options.find((option) => option.value === value)?.command);
+  const item = control.items.find((entry) => !entry.separator && entry.id === value);
+  return item && !item.separator ? commandNameOf(item.command) : undefined;
+};
 
 const timerKey = (draftId: string, id: string) => `${draftId}\0${id}`;
 
@@ -77,19 +92,42 @@ const endPick = (draftId: string, id: string, pick: DraftPick, took: boolean) =>
 };
 
 /** The draft session is gone: its clicks go to the next one. */
-export const unsendPicks = (draftId: string) => changePicks(draftId, (_, pick) => (
-  pick.sentAt ? { value: pick.value, ...(pick.once ? { once: true } : {}) } : pick
-));
+export const unsendPicks = (draftId: string) => {
+  if (runningCommandPick?.draftId === draftId) runningCommandPick = null;
+  changePicks(draftId, (_, pick) => (
+    pick.sentAt ? { value: pick.value, ...(pick.once ? { once: true } : {}) } : pick
+  ));
+};
 
 /** The draft session became an ordinary one: the clicks sent there ran, and are not for the session this draft creates. */
-export const dropSentPicks = (draftId: string) => changePicks(draftId, (_, pick) => (pick.sentAt ? null : pick));
+export const dropSentPicks = (draftId: string) => {
+  if (runningCommandPick?.draftId === draftId) runningCommandPick = null;
+  changePicks(draftId, (_, pick) => (pick.sentAt ? null : pick));
+};
 
-/** A draft command ended (`idle`) without changing a waiting click's control: stop showing it as pending. */
+/** Bind a draft `busy` command lifecycle event to the specific sent click that started it. */
+export const noteDraftCommandStarted = (draftId: string, command: string) => {
+  const normalized = commandNameOf(command);
+  if (!normalized) {
+    if (runningCommandPick?.draftId === draftId) runningCommandPick = null;
+    return;
+  }
+  const match = Object.entries(picksOf(draftId)).find(([, pick]) => Boolean(pick.sentAt) && pick.command === normalized);
+  runningCommandPick = match ? { draftId, id: match[0], pick: match[1] } : null;
+};
+
+/**
+ * The running draft command ended (`idle`) without changing its click's control:
+ * settle only the specific pick bound to that command so a newer click sent
+ * before the earlier command finished stays pending.
+ */
 export const settleIdlePicks = (draftId: string) => {
+  const active = runningCommandPick?.draftId === draftId ? runningCommandPick : null;
+  if (active) runningCommandPick = null;
   const entry = getEntry();
-  if (!entry || entry.draftId !== draftId || entry.dialogs.length > 0) return;
+  if (!active || !entry || entry.draftId !== draftId || entry.dialogs.length > 0) return;
   changePicks(draftId, (id, pick) => (
-    pick.sentAt ? settled(pick, valueIn(entry.controls, id)) : pick
+    id === active.id && pick === active.pick && pick.sentAt ? settled(pick, valueIn(entry.controls, id)) : pick
   ));
 };
 
@@ -164,7 +202,8 @@ const sendPick = async (draftId: string, sessionId: string, id: string, pick: Dr
     endPick(draftId, id, pick, true);
     return 'done';
   }
-  const sent: DraftPick = { ...pick, sentAt: Date.now() };
+  const command = pickCommand(control, pick.value);
+  const sent: DraftPick = { ...pick, sentAt: Date.now(), ...(command ? { command } : {}) };
   putPick(draftId, id, sent);
   armPickTimeout(draftId, id, sent);
   try {
@@ -245,6 +284,7 @@ export const applyDraftControlPicks = async (
 
 export const forgetPicks = () => {
   sending = false;
+  runningCommandPick = null;
   clearAllPickTimers();
   useDraftRuntimeStore.setState({ picks: null });
 };
