@@ -15,6 +15,7 @@ import { updateSessionShelf } from './hooks/useSessionShelves';
 import type { SessionShelves } from './sessionShelves';
 import { SessionShelfRowContext } from './sessionShelfRowContext';
 import { useSidebar } from './sidebarContext';
+import { SidebarEmptyState } from './SidebarEmptyState';
 import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { SidebarSectionHeading } from './sidebarRowChrome';
 import type { SessionListItem } from './types';
@@ -68,9 +69,7 @@ export const SidebarThreadsList: React.FC<{
   const showWorking = working.length > 0;
   // First in the list, "Recent" would only repeat the toolbar's "Sessions" above it.
   const showRecentHeading = showPinned || showWorking;
-  const nothingRecent = snoozed.length > 0
-    ? 'Nothing recent. Snoozed sessions are below.'
-    : archived.length > 0 ? 'Nothing recent. Archived sessions are below.' : 'Nothing recent.';
+  const putAway = [snoozed.length > 0 && 'Snoozed', archived.length > 0 && 'Archived'].filter(Boolean).join(' and ');
 
   const list = (
     <SidebarListLayout snoozed={snoozed} archived={archived}>
@@ -90,11 +89,13 @@ export const SidebarThreadsList: React.FC<{
       <DropZone target="active" dragging={dragged !== null}>
         {showRecentHeading ? <SidebarSectionHeading label="Recent" /> : null}
         <SessionCards items={active} />
-        {active.length === 0 && !query ? (
+        {active.length > 0 || query ? null : dragged || showRecentHeading ? (
           <div className="px-3 py-1.5 typography-micro text-subtle-foreground">
-            {dragged ? 'Drop here to keep it in the list' : nothingRecent}
+            {dragged ? 'Drop here to keep it in the list' : 'Nothing recent'}
           </div>
-        ) : null}
+        ) : (
+          <SidebarEmptyState title="No recent sessions" text={`Your earlier ones are in ${putAway}, below.`} />
+        )}
       </DropZone>
     </SidebarListLayout>
   );

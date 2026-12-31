@@ -1,11 +1,16 @@
 import React from 'react';
+import { Button } from '@/components/ui/button';
+import { sessionEvents } from '@/lib/sessionEvents';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
+import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionShelves } from './hooks/useSessionShelves';
 import { useTimelineBoundaries } from './hooks/useTimelineBoundaries';
 import { ListMotion } from './ListMotion';
 import { useSidebar } from './sidebarContext';
+import { SidebarEmptyState, SidebarOutline, SidebarWelcome } from './SidebarEmptyState';
 import { SidebarFolderTree } from './SidebarFolderTree';
 import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { PagedRows, SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
@@ -27,6 +32,13 @@ const Timeline: React.FC<{ items: readonly SessionListItem[]; isVisible: boolean
   ));
 };
 
+/** A list is only sure to be empty once every folder was listed. */
+const useListing = () => usePiSessionSnapshot(({ connection, catalog }) => {
+  const statuses = [...catalog.listStatusByDirectory.values()];
+  if (statuses.includes('failed')) return 'failed';
+  return connection === 'ready' && statuses.length > 0 && statuses.every((status) => status === 'ready') ? 'ready' : 'loading';
+}, undefined, 'catalog');
+
 interface SidebarSessionListProps {
   viewMode: SidebarViewMode;
   isVisible: boolean;
@@ -43,7 +55,9 @@ interface SidebarSessionListProps {
 
 /** The sidebar's sessions, laid out as the view asks. */
 export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode, isVisible, scope, sections, archivedSections, folder, onEditFolder }) => {
-  const { query, newSession } = useSidebar();
+  const { query, newSession, isOneFolder, mobileVariant } = useSidebar();
+  const listing = useListing();
+  const hasFolders = useProjectsStore((state) => state.projects.length > 0);
   const pinnedIds = useSessionPinnedStore((state) => state.ids);
   const items = React.useMemo(() => listSessions(sections, pinnedIds), [pinnedIds, sections]);
   const archived = React.useMemo(() => listArchived(archivedSections), [archivedSections]);
@@ -52,6 +66,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
   const shelves = useSessionShelves(items, { enabled: isThreads || isTree, workingShelf: isThreads });
 
   let list: React.ReactNode;
+  let foot: React.ReactNode = null;
   // Threads and By folder bring the layout with them, inside what their rows need.
   let hasLayout = false;
   if (isTree ? sections.length === 0 && archived.length === 0 : items.length === 0 && (!isThreads || archived.length === 0)) {
@@ -60,14 +75,25 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
         <p className="typography-ui-label font-semibold">No matching sessions</p>
         <p className="mt-1 typography-meta">Try a different title, branch, folder, or path.</p>
       </div>
-    ) : (
+    ) : archived.length > 0 ? (
+      <SidebarEmptyState title="No recent sessions" text="Your earlier ones are in Archived, below." />
+    ) : listing === 'failed' ? (
       <SidebarSessionLikeButton
         icon="chat-new"
         onClick={() => newSession(folder ? { selectedProjectId: folder.projectId, directoryOverride: folder.directory } : undefined)}
       >
         New session
       </SidebarSessionLikeButton>
-    );
+    ) : listing === 'ready' ? <SidebarOutline /> : null;
+    if (!query && archived.length === 0 && listing === 'ready') {
+      foot = hasFolders || isOneFolder ? (
+        <SidebarWelcome title="No sessions yet" text="Send a message to start one. It will be listed above." />
+      ) : (
+        <SidebarWelcome title="Add your first folder" text="Open a project to work on. Its sessions will be listed above.">
+          <Button variant="outline" size={mobileVariant ? 'lg' : 'default'} className="w-full" onClick={() => sessionEvents.requestDirectoryDialog()}>Add folder</Button>
+        </SidebarWelcome>
+      );
+    }
   } else if (shelves) {
     hasLayout = true;
     list = isThreads
@@ -99,6 +125,7 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
       {hasLayout ? list : (
         <SidebarListLayout archived={viewMode === 'workspace' ? archived : undefined} showFolder={!folder}>{list}</SidebarListLayout>
       )}
+      {foot}
     </ListMotion>
   );
 };

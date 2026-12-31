@@ -112,14 +112,21 @@ test.each<[SidebarViewMode, unknown[]]>([
 });
 
 const only = (...ids: string[]) => { for (const id of [...pi.sessions.keys()]) if (!ids.includes(id)) pi.sessions.delete(id); };
+const NO_SESSIONS = ['No sessions yet', 'Send a message to start one. It will be listed above.'];
 test.each<[string, () => void, unknown[][]]>([
   ['only archived sessions', () => only('beta-gone'), [
-    ['Nothing recent. Archived sessions are below.', 'Archived', '1'],
+    ['No recent sessions', 'Your earlier ones are in Archived, below.', 'Archived', '1'],
     ['A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
     ['This week', ...card('beta-gone', 'Beta')],
-    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
+    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', 'No recent sessions', 'Your earlier ones are in Archived, below.', 'Archived', '1'],
   ]],
-  ['no folders', () => { only(); useProjectsStore.setState({ projects: [] }); }, [[], [], [], []]],
+  ['no folders', () => { only(); useProjectsStore.setState({ projects: [] }); }, Array(4).fill(['Add your first folder', 'Open a project to work on. Its sessions will be listed above.', 'Add folder'])],
+  ['folders without sessions', () => only(), [
+    NO_SESSIONS,
+    ['A', 'Alpha', 'B', 'Beta', 'Add folder'],
+    NO_SESSIONS,
+    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', ...NO_SESSIONS],
+  ]],
 ])('every view with %s', async (_, prepare, expected) => {
   prepare();
   const shown = [];
