@@ -125,16 +125,24 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const spaceId = useSidebarSpaceStore((state) => state.selectedSpaceId);
   const worktreePath = useSidebarSpaceStore((state) => state.selectedWorktreePath);
   const filterOptions = React.useMemo(() => folderFilterOptions(sections, archivedSections), [archivedSections, sections]);
-  const selectedFilter = resolveFolderFilter(folderFilter, filterOptions);
-  const shownFolderId = isWorkspace ? spaceId : selectedFilter.id === FOLDER_FILTER_ALL ? null : selectedFilter.id;
+  const selectedFilter = React.useMemo(
+    () => resolveFolderFilter(folderFilter, filterOptions),
+    [filterOptions, folderFilter],
+  );
+  const shownFolderIds = React.useMemo(
+    () => isWorkspace
+      ? spaceId
+      : selectedFilter.length === 0 ? null : selectedFilter.map((option) => option.id),
+    [isWorkspace, selectedFilter, spaceId],
+  );
   const shownWorktree = isWorkspace ? worktreePath : undefined;
   const shown = React.useMemo(
-    () => scopeSections(query ? searchSections(sections, query) : sections, shownFolderId, shownWorktree),
-    [query, sections, shownFolderId, shownWorktree],
+    () => scopeSections(query ? searchSections(sections, query) : sections, shownFolderIds, shownWorktree),
+    [query, sections, shownFolderIds, shownWorktree],
   );
   const shownArchived = React.useMemo(
-    () => scopeSections(archivedSections, shownFolderId, shownWorktree),
-    [archivedSections, shownFolderId, shownWorktree],
+    () => scopeSections(archivedSections, shownFolderIds, shownWorktree),
+    [archivedSections, shownFolderIds, shownWorktree],
   );
   const projects = React.useMemo(
     () => sections.map((section) => section.project).filter((project) => project.id !== HOME_PROJECT_ID),
@@ -192,7 +200,15 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
             folderFilter={isWorkspace ? null : {
               options: filterOptions,
               selected: selectedFilter,
-              onSelect: (id) => { setFolderFilter(id); writeFolderFilter(id); },
+              onSelect: (id) => {
+                const next = id === FOLDER_FILTER_ALL
+                  ? []
+                  : folderFilter.includes(id)
+                    ? folderFilter.filter((selectedId) => selectedId !== id)
+                    : [...folderFilter, id];
+                setFolderFilter(next);
+                writeFolderFilter(next);
+              },
             }}
             offerAddFolder={!(isWorkspace && projects.length > 0)}
             onOpenSettings={openSettings}
@@ -210,7 +226,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
           <SidebarSessionList
             viewMode={viewMode}
             isVisible={isVisible}
-            scope={`${shownFolderId}|${shownWorktree}|${query}`}
+            scope={JSON.stringify([shownFolderIds, shownWorktree, query])}
             sections={shown}
             archivedSections={shownArchived}
             folder={space ? { projectId: space.id, directory: worktreePath ?? space.normalizedPath } : null}
