@@ -78,7 +78,7 @@ export function getXtermTerminalOptions(
   theme: TerminalTheme,
 ) {
   const powerlineFallbacks =
-    '"JetBrainsMonoNL Nerd Font", "FiraCode Nerd Font", "Cascadia Code PL", "Fira Code", "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "Courier New", monospace';
+    '"JetBrainsMonoNL Nerd Font", "JetBrainsMono Nerd Font", "FiraCode Nerd Font", "Symbols Nerd Font Mono", "Cascadia Code PL", "Fira Code", "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "Courier New", monospace';
   const augmentedFontFamily = `${fontFamily}, ${powerlineFallbacks}`;
 
   return {
