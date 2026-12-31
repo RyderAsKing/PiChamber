@@ -149,6 +149,25 @@ export const scopeSections = (
     .filter((section) => section.sessions.length > 0);
 };
 
+/** The directories whose sessions `scopeSections` keeps, or `null` for all of them. */
+export const scopeDirectories = (
+  projects: readonly SidebarProject[],
+  worktreesByProject: WorktreesByProject,
+  homeDirectory: string | null,
+  projectId: string | readonly string[] | null,
+  worktreePath?: string | null,
+): string[] | null => {
+  if (projectId === null) return null;
+  if (worktreePath) return [worktreePath];
+  const projectIds = typeof projectId === 'string' ? [projectId] : projectId;
+  const chosen = projects.filter((project) => projectIds.includes(project.id));
+  return [
+    ...(projectIds.includes(HOME_PROJECT_ID) ? getGlobalSessionDirectories(homeDirectory) : []),
+    ...chosen.map((project) => project.normalizedPath),
+    ...(worktreePath === undefined ? chosen.flatMap((project) => worktreesByProject.get(project.normalizedPath) ?? []).map((worktree) => worktree.path) : []),
+  ];
+};
+
 /** The session a folder opens with: its first one that is not archived. */
 export const firstOpenSession = (sections: readonly ProjectSection[]): SessionNode | undefined =>
   sections.flatMap((section) => section.sessions).find((node) => !node.session.time?.archived);

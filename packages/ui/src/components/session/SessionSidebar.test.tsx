@@ -10,6 +10,7 @@ import { useSessionMultiSelectStore } from '@/stores/useSessionMultiSelectStore'
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useSessionShelfStore } from '@/stores/useSessionShelfStore';
 import { useSidebarSpaceStore } from '@/stores/useSidebarSpaceStore';
+import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 
@@ -55,6 +56,7 @@ beforeEach(() => {
   useSessionPinnedStore.setState({ ids: new Set() });
   useSessionShelfStore.setState({ entries: {}, status: 'idle' });
   useSidebarSpaceStore.getState().clearSpaceSelection();
+  useWorktreeStore.setState({ projects: new Map() });
   useDirectoryStore.setState({ homeDirectory: '/home/me' });
   useProjectsStore.setState({
     projects: [{ id: 'a', path: '/work/alpha' }, { id: 'b', path: '/work/beta' }], activeProjectId: 'a',
@@ -112,14 +114,21 @@ test.each<[SidebarViewMode, unknown[]]>([
 });
 
 const only = (...ids: string[]) => { for (const id of [...pi.sessions.keys()]) if (!ids.includes(id)) pi.sessions.delete(id); };
+const NO_SESSIONS = ['No sessions yet', 'Send a message to start one. It will be listed above.'];
 test.each<[string, () => void, unknown[][]]>([
   ['only archived sessions', () => only('beta-gone'), [
-    ['Nothing recent. Archived sessions are below.', 'Archived', '1'],
+    ['No recent sessions', 'Your earlier ones are in Archived, below.', 'Archived', '1'],
     ['A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
     ['This week', ...card('beta-gone', 'Beta')],
-    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', 'Archived', '1'],
+    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', 'No recent sessions', 'Your earlier ones are in Archived, below.', 'Archived', '1'],
   ]],
-  ['no folders', () => { only(); useProjectsStore.setState({ projects: [] }); }, [[], [], [], []]],
+  ['no folders', () => { only(); useProjectsStore.setState({ projects: [] }); }, Array(4).fill(['Add your first folder', 'Open a project to work on. Its sessions will be listed above.', 'Add folder'])],
+  ['folders without sessions', () => only(), [
+    NO_SESSIONS,
+    ['A', 'Alpha', 'B', 'Beta', 'Add folder'],
+    NO_SESSIONS,
+    ['All sessions', 'A', 'Alpha', 'B', 'Beta', 'Add folder', ...NO_SESSIONS],
+  ]],
 ])('every view with %s', async (_, prepare, expected) => {
   prepare();
   const shown = [];
@@ -129,6 +138,57 @@ test.each<[string, () => void, unknown[][]]>([
     await page.unmount();
   }
   expect(shown).toEqual(expected);
+});
+
+test.each<[string, () => void, unknown[]]>([
+  ['a folder still loading', () => useProjectsStore.setState({ projects: [{ id: 'c', path: '/work/unlisted' }] }), []],
+  ['a folder that could not be listed', () => pi.fail('listSessions:/work/beta', new Error('unreadable')), ['New session']],
+  ['a closed folder that could not be listed', () => {
+    pi.fail('listSessions:/work/beta', new Error('unreadable'));
+    useProjectsStore.setState({ projects: [{ id: 'a', path: '/work/alpha' }] });
+  }, NO_SESSIONS],
+])('the list is called empty only when its folders were listed: %s', async (_, prepare, expected) => {
+  for (const archived of [false, true]) {
+    only();
+    if (archived) add('old', 40, { archived: true, timeArchived: NOW - HOUR, directory: '/home/me' });
+    prepare();
+    for (const view of ['threads', 'workspace'] as const) {
+      await open(view);
+      const list = said().filter((line) => !['All sessions', 'A', 'Alpha', 'U', 'Unlisted', 'B', 'Beta', 'Add folder', 'Archived', '1'].includes(line as string));
+      const plain = page.lines().filter((line) => line === 'New session').length;
+      expect([view, list, plain]).toEqual([
+        view,
+        expected === NO_SESSIONS && archived ? ['No recent sessions', 'Your earlier ones are in Archived, below.'] : expected.filter((line) => line !== 'New session'),
+        expected.includes('New session') ? 2 : 1,
+      ]);
+      await page.unmount();
+    }
+  }
+});
+
+test('a list narrowed to one folder waits for that folder alone', async () => {
+  only();
+  pi.fail('listSessions:/work/beta', new Error('unreadable'));
+  const list = () => said().filter((line) => NO_SESSIONS.includes(line as string));
+  const plain = () => page.lines().filter((line) => line === 'New session').length;
+  for (const view of ['threads', 'workspace'] as const) {
+    for (const [projectId, expected, buttons] of [['a', NO_SESSIONS, 1], ['b', [], 2]] as const) {
+      await open(view, { projectId });
+      expect([view, projectId, list(), plain()]).toEqual([view, projectId, [...expected], buttons]);
+      await page.unmount();
+    }
+  }
+  const worktree = { head: '', name: 'wt', branch: 'wt', path: '/work/alpha-wt', isPrimary: false, detached: false, locked: false, prunable: false };
+  useWorktreeStore.setState({ projects: new Map([['/work/alpha', { worktrees: [worktree], status: 'ready' as const, error: null, fetchedAt: NOW }]]) });
+  // Alpha's worktree is part of it; its own checkout is not part of the worktree.
+  for (const [path, expected] of [[null, NO_SESSIONS], ['/work/alpha-wt', []]] as const) {
+    useSidebarSpaceStore.getState().selectWorktree('a', path);
+    await open('workspace');
+    expect([path, list()]).toEqual([path, [...expected]]);
+    await page.unmount();
+  }
+  await open('threads', { projectId: 'a' });
+  expect(list()).toEqual([]);
 });
 
 test('a session opens from its row, and says so to a drawer', async () => {

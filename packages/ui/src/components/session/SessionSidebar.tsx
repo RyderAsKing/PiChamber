@@ -30,7 +30,7 @@ import { FOLDER_FILTER_ALL, folderFilterOptions, readFolderFilter, resolveFolder
 import { SidebarFooter } from './sidebar/SidebarFooter';
 import { SidebarHeader } from './sidebar/SidebarHeader';
 import { SidebarNav } from './sidebar/SidebarNav';
-import { countSessions, firstOpenSession, scopeSections, searchSections } from './sidebar/sidebarSections';
+import { countSessions, firstOpenSession, scopeDirectories, scopeSections, searchSections } from './sidebar/sidebarSections';
 import { SidebarSessionList } from './sidebar/SidebarSessionList';
 import { SidebarSpacesBar } from './sidebar/SidebarSpacesBar';
 import { HOME_PROJECT_ID, type SidebarProject } from './sidebar/types';
@@ -154,6 +154,11 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
     () => sections.map((section) => section.project).filter((project) => project.id !== HOME_PROJECT_ID),
     [sections],
   );
+  const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
+  const shownDirectories = React.useMemo(
+    () => scopeDirectories(projects, worktreesByProject, homeDirectory, shownFolderIds, shownWorktree),
+    [homeDirectory, projects, shownFolderIds, shownWorktree, worktreesByProject],
+  );
   const space = isWorkspace ? projects.find((project) => project.id === spaceId) : undefined;
 
   React.useEffect(() => {
@@ -233,6 +238,7 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
             viewMode={viewMode}
             isVisible={isVisible}
             scope={JSON.stringify([shownFolderIds, shownWorktree, query])}
+            directories={shownDirectories}
             sections={shown}
             archivedSections={shownArchived}
             folder={space ? { projectId: space.id, directory: worktreePath ?? space.normalizedPath } : null}
