@@ -1,6 +1,7 @@
 // Making and removing sessions: new ones, the drafts behind a new-session
 // screen, forks, and deletion.
 import { rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 import { resolvePiChamberDataDir } from '../../pichamber-data-dir.js';
 import { isPiThinkingLevel } from '../thinking-levels.js';
@@ -9,6 +10,12 @@ import { validatePiSessionJsonlDirectory } from './session-jsonl.js';
 import { resolveEffectiveRetryLimit } from './session-retry-limits.js';
 
 const isOptional = (value, isValid) => value === undefined || isValid(value);
+
+const sameDirectory = (a, b) => (
+  process.platform === 'win32'
+    ? resolve(a).toLowerCase() === resolve(b).toLowerCase()
+    : resolve(a) === resolve(b)
+);
 
 const validateCreation = ({ cwd, title, model, thinking, parentId, draft, draftSessionId, ...payload }) => {
   const maxRetries = payload.maxRetries ?? payload.retryLimit ?? payload.defaultRetryLimit;
@@ -70,7 +77,7 @@ export const createSessionLifecycle = ({
   const adoptDraft = async ({ draftSessionId: sessionId, title, model, thinking }, cwd, parent) => {
     const runtime = residency.find(sessionId);
     const isUsable = () => drafts.has(sessionId) && residency.find(sessionId) === runtime && !idle.isDisposing(sessionId);
-    if (!runtime || !isUsable() || parent || runtime.cwd !== cwd) {
+    if (!runtime || !isUsable() || parent || !sameDirectory(runtime.cwd, cwd)) {
       void discardDraft(sessionId);
       return null;
     }
