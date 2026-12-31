@@ -125,6 +125,7 @@ const {
   pickDraftControl,
   releaseDraftRuntime,
   resetDraftRuntimeForTests,
+  settleDraftPicks,
 } = runtime;
 const { useDraftRuntimeStore } = await import('./draftRuntimeState');
 
@@ -640,5 +641,132 @@ describe('draft runtime', () => {
     // A runtime change to 'high' later is the runtime's own.
     emit(event('session.thinking', { thinking: 'high' }));
     expect(useFakeConfig.getState().currentVariant).toBe('high');
+  });
+
+  test('tracks draft blocking dialogs, pauses pending click timeout while open, and settles on idle or expiry', async () => {
+    const toggle: PiComposerControl = { id: 'live-review', kind: 'toggle', label: 'Live Review', value: false, command: 'live-review-toggle' };
+    createImpl = async () => detail('pi-draft', [toggle]);
+    await ensureDraftRuntime(target);
+
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let nextTimerId = 1;
+    const activeTimers = new Map<number, () => void>();
+    const scheduledIds: number[] = [];
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms === 8_000) {
+        const id = nextTimerId++;
+        activeTimers.set(id, fn);
+        scheduledIds.push(id);
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(fn, ms);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+      if (typeof id === 'number' && activeTimers.has(id)) {
+        activeTimers.delete(id);
+        return;
+      }
+      realClearTimeout(id);
+    }) as typeof clearTimeout;
+    const fireTimer = (id: number) => {
+      const fn = activeTimers.get(id);
+      if (!fn) return;
+      activeTimers.delete(id);
+      fn();
+    };
+    try {
+      pickDraftControl('draft-1', toggle, true);
+      await settle();
+      const formDialog = {
+        requestId: 'req-form-1',
+        method: 'form' as const,
+        title: 'Live Reviewer Settings',
+        fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text' as const, required: true }],
+      };
+      emit(event('extension.dialog', formDialog));
+      expect(entry()?.dialogs).toEqual([formDialog]);
+      // Duplicate dialog event is ignored; 8s timeout does not clear the pending click while the dialog stays open.
+      emit(event('extension.dialog', formDialog));
+      expect(entry()?.dialogs).toHaveLength(1);
+      fireTimer(scheduledIds[0]!);
+      expect(drawn()['live-review']?.sentAt).toBeDefined();
+
+      // Dismissing the dialog re-arms a fresh safety timer, and idle settles a cancelled click and cancels that timer.
+      emit(event('extension.dialog.dismiss', { requestId: 'req-form-1', reason: 'cancelled' }));
+      expect(entry()?.dialogs).toEqual([]);
+      expect(scheduledIds.length).toBe(2);
+      expect(activeTimers.has(scheduledIds[1]!)).toBe(true);
+      emit(event('session.lifecycle', { state: 'idle' }));
+      expect(drawn()).toEqual({});
+      expect(activeTimers.size).toBe(0);
+
+      // Closing a dialog before the original timer fires cancels the stale timer so it cannot time out the pick early.
+      pickDraftControl('draft-1', toggle, true);
+      await settle();
+      const beforeDismissTimerId = scheduledIds.at(-1)!;
+      emit(event('extension.dialog', formDialog));
+      emit(event('extension.dialog.dismiss', { requestId: 'req-form-1', reason: 'answered' }));
+      expect(activeTimers.has(beforeDismissTimerId)).toBe(false);
+      const afterDismissTimerId = scheduledIds.at(-1)!;
+      expect(afterDismissTimerId).not.toBe(beforeDismissTimerId);
+      expect(activeTimers.has(afterDismissTimerId)).toBe(true);
+      emit(event('session.lifecycle', { state: 'idle' }));
+      expect(activeTimers.size).toBe(0);
+
+      // Snapshot restoring and then clearing open dialogs also cancels the prior timer and re-arms, and delete clears dialogs.
+      pickDraftControl('draft-1', toggle, true);
+      await settle();
+      const beforeSnapshotTimerId = scheduledIds.at(-1)!;
+      emit(event('session.snapshot', { snapshot: { extensionDialogs: [formDialog] } }));
+      expect(entry()?.dialogs).toEqual([formDialog]);
+      emit(event('session.snapshot', { snapshot: { extensionDialogs: [] } }));
+      expect(entry()?.dialogs).toEqual([]);
+      expect(activeTimers.has(beforeSnapshotTimerId)).toBe(false);
+      const snapshotRearmedId = scheduledIds.at(-1)!;
+      expect(snapshotRearmedId).not.toBe(beforeSnapshotTimerId);
+      expect(activeTimers.has(snapshotRearmedId)).toBe(true);
+
+      emit(event('session.snapshot', { snapshot: { extensionDialogs: [formDialog] } }));
+      expect(entry()?.dialogs).toEqual([formDialog]);
+      emit(event('session.deleted', {}));
+      expect(entry()?.dialogs).toEqual([]);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+
+  test('sending while a draft dialog is unanswered discards the blocked draft without re-running its in-flight click', async () => {
+    const toggle: PiComposerControl = { id: 'live-review', kind: 'toggle', label: 'Live Review', value: false, command: 'live-review-toggle' };
+    createImpl = async () => detail('pi-draft', [mode('economy'), toggle]);
+    await ensureDraftRuntime(target);
+
+    // Earlier settled pick should survive onto the freshly created session.
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    await settle();
+    emit(event('extension.control', { control: mode('balance') }));
+
+    // A second click opens a blocking dialog that the user leaves unanswered before sending.
+    pickDraftControl('draft-1', toggle, true);
+    await settle();
+    emit(event('extension.dialog', {
+      requestId: 'req-abandoned',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }));
+
+    const start = Date.now();
+    await settleDraftPicks('draft-1');
+    expect(Date.now() - start).toBeLessThan(500);
+
+    calls.length = 0;
+    expect(consumeDraftRuntime('draft-1', '/work')).toBeNull();
+    expect(calls).toEqual([['discard', 'pi-draft']]);
+
+    calls.length = 0;
+    await applyDraftControlPicks('draft-1', 'pi-fresh', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
   });
 });

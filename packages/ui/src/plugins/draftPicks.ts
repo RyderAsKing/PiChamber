@@ -14,6 +14,23 @@ const PICK_PENDING_MS = 8_000;
 const PICK_SETTLE_MS = 1_500;
 
 const NO_PICKS: DraftPicks = {};
+const pickTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+const timerKey = (draftId: string, id: string) => `${draftId}\0${id}`;
+
+const clearPickTimer = (draftId: string, id: string) => {
+  const key = timerKey(draftId, id);
+  const timer = pickTimers.get(key);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pickTimers.delete(key);
+  }
+};
+
+const clearAllPickTimers = () => {
+  for (const timer of pickTimers.values()) clearTimeout(timer);
+  pickTimers.clear();
+};
 
 export const picksOf = (draftId: string): DraftPicks => {
   const { picks } = useDraftRuntimeStore.getState();
@@ -25,6 +42,7 @@ const changePicks = (draftId: string, change: (id: string, pick: DraftPick) => D
   const before = Object.entries(picksOf(draftId));
   const after = before.flatMap(([id, pick]): Array<[string, DraftPick]> => {
     const next = change(id, pick);
+    if (pick.sentAt && (!next || !next.sentAt || next !== pick)) clearPickTimer(draftId, id);
     return next ? [[id, next]] : [];
   });
   if (after.length === before.length && after.every(([, pick], index) => pick === before[index][1])) return;
@@ -32,6 +50,9 @@ const changePicks = (draftId: string, change: (id: string, pick: DraftPick) => D
 };
 
 export const putPick = (draftId: string, id: string, pick: DraftPick) => {
+  const existing = useDraftRuntimeStore.getState().picks;
+  if (existing && existing.draftId !== draftId) clearAllPickTimers();
+  else clearPickTimer(draftId, id);
   useDraftRuntimeStore.setState({ picks: { draftId, values: { ...picksOf(draftId), [id]: pick } } });
 };
 
@@ -62,6 +83,35 @@ export const unsendPicks = (draftId: string) => changePicks(draftId, (_, pick) =
 
 /** The draft session became an ordinary one: the clicks sent there ran, and are not for the session this draft creates. */
 export const dropSentPicks = (draftId: string) => changePicks(draftId, (_, pick) => (pick.sentAt ? null : pick));
+
+/** A draft command ended (`idle`) without changing a waiting click's control: stop showing it as pending. */
+export const settleIdlePicks = (draftId: string) => {
+  const entry = getEntry();
+  if (!entry || entry.draftId !== draftId || entry.dialogs.length > 0) return;
+  changePicks(draftId, (id, pick) => (
+    pick.sentAt ? settled(pick, valueIn(entry.controls, id)) : pick
+  ));
+};
+
+const armPickTimeout = (draftId: string, id: string, pick: DraftPick) => {
+  clearPickTimer(draftId, id);
+  const key = timerKey(draftId, id);
+  const timer = setTimeout(() => {
+    if (pickTimers.get(key) === timer) pickTimers.delete(key);
+    const entry = getEntry();
+    // Keep a pending click alive while the user is actively answering a dialog it opened.
+    if (entry?.draftId === draftId && entry.dialogs.length > 0) return;
+    endPick(draftId, id, pick, false);
+  }, PICK_PENDING_MS);
+  pickTimers.set(key, timer);
+};
+
+/** Re-arm the pending safety timeout once the last draft dialog closes. */
+export const rearmPendingPickTimeouts = (draftId: string) => {
+  for (const [id, pick] of Object.entries(picksOf(draftId))) {
+    if (pick.sentAt) armPickTimeout(draftId, id, pick);
+  }
+};
 
 /**
  * The draft session reported its controls. A sent click it now shows is
@@ -116,7 +166,7 @@ const sendPick = async (draftId: string, sessionId: string, id: string, pick: Dr
   }
   const sent: DraftPick = { ...pick, sentAt: Date.now() };
   putPick(draftId, id, sent);
-  setTimeout(() => endPick(draftId, id, sent, false), PICK_PENDING_MS);
+  armPickTimeout(draftId, id, sent);
   try {
     const { ran } = await piClient.runExtensionControl(
       { sessionId, id, ...(pick.value !== undefined ? { value: pick.value } : {}), clientId: getTabClientId() },
@@ -143,9 +193,11 @@ const sendPick = async (draftId: string, sessionId: string, id: string, pick: Dr
  */
 export const settleDraftPicks = async (draftId: string): Promise<void> => {
   const entry = getEntry();
-  if (entry?.draftId !== draftId || entry.status !== 'ready') return;
+  if (entry?.draftId !== draftId || entry.status !== 'ready' || entry.dialogs.length > 0) return;
   const deadline = Date.now() + PICK_SETTLE_MS;
   while ((sending || Object.values(picksOf(draftId)).some((pick) => pick.sentAt)) && Date.now() < deadline) {
+    const current = getEntry();
+    if (current?.draftId !== draftId || current.dialogs.length > 0) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 };
@@ -193,5 +245,6 @@ export const applyDraftControlPicks = async (
 
 export const forgetPicks = () => {
   sending = false;
+  clearAllPickTimers();
   useDraftRuntimeStore.setState({ picks: null });
 };

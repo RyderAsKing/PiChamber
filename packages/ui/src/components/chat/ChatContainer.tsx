@@ -111,7 +111,16 @@ const DraftPane: React.FC<{ autoOpenDraft: boolean }> = ({ autoOpenDraft }) => {
     if (autoOpenDraft && !isOpen && !parseRoute().sessionId) openNewSessionDraft({ automatic: true });
   }, [autoOpenDraft, isOpen, openNewSessionDraft]);
 
-  if (isOpen) return <ComposerFirst heading><ChatInput /></ComposerFirst>;
+  if (isOpen) {
+    return (
+      <ComposerFirst heading>
+        <div className="flex w-full min-w-0 flex-col gap-2">
+          <ExtensionPromptDock sessionId={null} />
+          <ChatInput />
+        </div>
+      </ComposerFirst>
+    );
+  }
   // The draft opens on the next tick; until then a plain page is better than a flash of the logo.
   if (autoOpenDraft) return <div className={PAGE} />;
   return (
