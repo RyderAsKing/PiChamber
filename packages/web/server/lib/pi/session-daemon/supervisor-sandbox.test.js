@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -357,6 +358,27 @@ describe('a sandbox is refused', () => {
       spawn: () => ({ pid: 1, unref() {}, once(event, listener) { if (event === 'exit') queueMicrotask(listener); } }),
     });
     await expect(supervisor.start()).rejects.toMatchObject({ code: 'SANDBOX_LAUNCH_FAILED' });
+  });
+
+  it('with the daemon\'s own reason when it recorded one and ended during a probe', async () => {
+    let end;
+    const record = (state) => {
+      const { stateFile, endpoint, profileKey } = supervisor.paths;
+      writeFileSync(stateFile, JSON.stringify({ protocolVersion: 1, pid: 1, endpoint, profileKey, ...state }), { mode: 0o600 });
+    };
+    const supervisor = await createSupervisor({
+      daemonReadyTimeoutMs: 5_000,
+      spawn: () => {
+        record({ state: 'ready', startedAt: new Date().toISOString() });
+        return { pid: 1, unref() {}, once(event, listener) { if (event === 'exit') end = listener; } };
+      },
+      request: async () => {
+        record({ state: 'failed', error: { code: 'MALFORMED_SESSION_JSONL' } });
+        end();
+        throw Object.assign(new Error('refused'), { code: 'DAEMON_CONNECTION_REFUSED' });
+      },
+    });
+    await expect(supervisor.start()).rejects.toMatchObject({ code: 'MALFORMED_SESSION_JSONL' });
   });
 
   it('when its socket path does not fit a Unix socket address, which is shorter on macOS', async () => {

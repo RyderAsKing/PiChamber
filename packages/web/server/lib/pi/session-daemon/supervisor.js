@@ -485,14 +485,16 @@ export const createPiSessionDaemonSupervisor = ({
   const waitUntilReady = async (daemon, credential) => {
     const deadline = Date.now() + daemonReadyTimeoutMs;
     while (Date.now() < deadline) {
+      // Taken before the probe: a daemon records why it failed just before it
+      // ends, so only a probe begun after that is sure to read the reason.
+      const hadExited = daemon.hasExited;
       try {
         return await probe(credential);
       } catch (error) {
         if (daemon.hasFailed) throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
-        // A launcher stays as long as its daemon, so one that ended refused
-        // to start it. Its reason is in the daemon log.
-        if (launch && daemon.hasExited) throw new PiSessionDaemonUnavailableError('SANDBOX_LAUNCH_FAILED');
         if (PERMANENT_FAILURES.has(error.code)) throw error;
+        // A launcher stays as long as its daemon, so no answer will come now.
+        if (launch && hadExited) throw new PiSessionDaemonUnavailableError('SANDBOX_LAUNCH_FAILED');
         await wait(RETRY_DELAY_MS);
       }
     }
