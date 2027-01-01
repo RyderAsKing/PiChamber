@@ -3,7 +3,7 @@ import type { ExtraFolderAccess, FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
 import { isBinaryFile, isImageFile, isPdfFile, isSvgFile, looksLikeBinaryText } from '@/lib/fileTypes';
 import { ensureOutsideFileGrant, getOutsideFileGrant } from '@/lib/outsideFileGrants';
-import { isFilePathWithinDirectory } from '@/lib/path-utils';
+import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
@@ -100,7 +100,7 @@ export class FileDocument {
   /** Requests go to the server in use, so a file of another one must not send any. */
   private get reachable() { return getRuntimeKey() === this.runtimeKey; }
   private get outsideWorkspaceSession() {
-    return useFilesViewTabsStore.getState().outsideWorkspaceByRoot[this.root] === true;
+    return useFilesViewTabsStore.getState().outsideWorkspaceByRoot[normalizeFilePath(this.root)] === true;
   }
   /** A file outside the project opens with the desktop app's grant; without one the server decides. */
   get readOptions() {

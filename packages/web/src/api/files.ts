@@ -180,7 +180,12 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
     async downloadFile(path, options) {
       const target = normalizePath(path);
       const response = await runtimeFetch('/api/fs/raw', {
-        query: { path: target, download: true },
+        query: {
+          path: target,
+          download: true,
+          allowOutsideWorkspace: options?.allowOutsideWorkspace ? 'true' : undefined,
+          outsideFileGrant: options?.outsideFileGrant || undefined,
+        },
         headers: directoryHeaders(options?.directory),
       });
       if (!response.ok) throw new Error(`Download failed (${response.status})`);

@@ -31,6 +31,7 @@ type FilesViewTabsActions = {
   collapseAllExpandedPaths: (root: string) => void;
   expandPaths: (root: string, paths: string[]) => void;
   setOutsideWorkspace: (root: string, enabled: boolean) => void;
+  clearOutsideWorkspace: () => void;
   resetForRuntimeSwitch: (runtimeKey: string) => void;
 };
 
@@ -142,6 +143,8 @@ export const useFilesViewTabsStore = create<FilesViewTabsStore>()(
               return { outsideWorkspaceByRoot: next };
             });
           },
+
+          clearOutsideWorkspace: () => set({ outsideWorkspaceByRoot: {} }),
 
           addOpenPath: (rawRoot, rawPath, options) => updateRoot(rawRoot, (tabs, root) => {
             const path = normalizeFilePath(rawPath);

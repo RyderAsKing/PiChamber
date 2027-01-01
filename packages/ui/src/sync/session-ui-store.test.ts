@@ -6,6 +6,7 @@ import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 
 import { FakePi, settle } from './__tests__/fake-pi';
@@ -452,6 +453,12 @@ test('showing a session selects it, or reads it again when it is selected but no
   pi.fail('getSession:s1', new Error('offline'));
   await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
   expect(await shown('s1')).toEqual({ selected: 's1', reads: ['getSession:s1'] });
+});
+
+test('switching sessions clears outside-workspace file access', () => {
+  useFilesViewTabsStore.getState().setOutsideWorkspace('/repo', true);
+  ui().setCurrentSession('other', '/repo');
+  expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({});
 });
 
 test('the folder of a session comes from the list when it is not the open one', async () => {

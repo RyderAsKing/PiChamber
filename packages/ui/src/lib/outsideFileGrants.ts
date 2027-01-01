@@ -13,17 +13,17 @@ export const getOutsideFileGrant = (path: string): string | undefined => {
 
 /**
  * Whether the server opens a file for a project: one in it, or in an extra folder of its sandbox. Never cached: a
- * file Pi has just written must count, and a refused or failed request must not read as "missing". A file it opens
- * needs no grant, and with one it could not be edited, so a grant from before is dropped.
+ * file Pi has just written must count, and a refused or failed request must not read as "missing". Session mode
+ * mints a read-write grant for an outside file. Without session mode, a per-file grant is read-only and is dropped.
  */
 export const readFileState = async (path: string, directory: string): Promise<'exists' | 'missing' | 'unavailable'> => {
   const requestedPath = normalizeFilePath(path);
   if (!requestedPath || !directory) return 'unavailable';
-  const outsideSession = useFilesViewTabsStore.getState().outsideWorkspaceByRoot[directory] === true;
-  const outsideFileGrant = outsideSession && !isFilePathWithinDirectory(requestedPath, directory)
-    ? await ensureOutsideFileGrant(requestedPath)
-    : undefined;
+  const outsideSession = useFilesViewTabsStore.getState().outsideWorkspaceByRoot[normalizeFilePath(directory)] === true;
   try {
+    const outsideFileGrant = outsideSession && !isFilePathWithinDirectory(requestedPath, directory)
+      ? await ensureOutsideFileGrant(requestedPath)
+      : undefined;
     const params = new URLSearchParams({ path: requestedPath, optional: 'true', directory });
     if (outsideFileGrant) {
       params.set('allowOutsideWorkspace', 'true');

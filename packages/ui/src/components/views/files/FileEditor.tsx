@@ -65,7 +65,7 @@ const useRootLabel = (root: string) => {
 export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, wrapLines, onWrapLinesChange, onBack }) => {
   const { files } = useRuntimeAPIs();
   const document = React.useMemo(() => FileDocument.of(files, root, path), [files, root, path]);
-  const outsideWorkspace = useFilesViewTabsStore((state) => state.outsideWorkspaceByRoot[root] ?? false);
+  const outsideWorkspace = useFilesViewTabsStore((state) => state.outsideWorkspaceByRoot[normalizeFilePath(root)] ?? false);
   const file = React.useSyncExternalStore(document.subscribe, document.getState);
   const { format, mode, show, choose } = useViewMode(path);
   const autoSave = useUIStore((state) => state.autoSaveEnabled);
@@ -125,7 +125,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const extensions = useEditorExtensions(path, wrapLines);
 
   const download = (intent?: 'share') => {
-    files.downloadFile(path, { directory: root, ...(intent ? { intent } : {}) }).catch(() => {
+    files.downloadFile(path, { ...document.readOptions, ...(intent ? { intent } : {}) }).catch(() => {
       toast.error(intent ? 'Could not share the file' : 'Operation failed');
     });
   };

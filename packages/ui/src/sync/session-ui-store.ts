@@ -10,6 +10,7 @@ import { getPiSessionStore } from "@/apps/pi-session-store"
 import { useConfigStore } from "@/stores/useConfigStore"
 import { useProjectsStore } from "@/stores/useProjectsStore"
 import { useDirectoryStore } from "@/stores/useDirectoryStore"
+import { useFilesViewTabsStore } from "@/stores/useFilesViewTabsStore"
 import { markPendingUserSendAnimation } from "@/lib/userSendAnimation"
 import { createChatDraftIdentity, getChatDraftIdentityKey } from "@/lib/chatDraftPersistence"
 import { normalizePath } from "@/lib/pathNormalization"
@@ -290,6 +291,11 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     return get().currentSessionDirectory
   },
 }))
+
+useSessionUIStore.subscribe((state, previous) => {
+  if (state.currentSessionId === previous.currentSessionId) return;
+  useFilesViewTabsStore.getState().clearOutsideWorkspace();
+});
 
 // The server's settings are the authority on the last directory. When they
 // arrive without one, the directory store drops the cached path it booted in;
