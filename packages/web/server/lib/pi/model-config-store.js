@@ -223,9 +223,11 @@ export const createPiModelConfigStore = ({ file }) => {
       const config = await readConfig();
       const previous = config.providers[nextProvider.providerId];
       const previousEntries = previous && typeof previous === 'object' && !Array.isArray(previous) && Array.isArray(previous.models)
-        ? previous.models.filter((model) => model && typeof model === 'object' && typeof model.id === 'string')
+        ? previous.models
         : [];
-      const previousModels = new Map(previousEntries.filter(isChatEntry).map((model) => [model.id, model]));
+      const previousModels = new Map(previousEntries
+        .filter((model) => isPlainObject(model) && isChatEntry(model) && typeof model.id === 'string')
+        .map((model) => [model.id, model]));
       // The UI edits only supported fields. Preserve every unexposed field on
       // existing models so credential-blind edits do not erase Pi metadata.
       const models = nextProvider.models.map((model) => {

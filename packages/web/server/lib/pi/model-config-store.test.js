@@ -49,11 +49,13 @@ it('keeps what the editor does not show when a provider is edited', async () => 
   };
   // A decision model may share the id of a chat model.
   const decision = { type: 'classifier', id: 'model-1', api: 'typesafe-system-one' };
-  await save({ custom: custom([{ id: 'model-1', name: 'Old', maxTokens: 4096, reasoning: true, ...hidden }, decision, { id: 'gone' }], { apiKey: '{env:KEPT}', customMetadata: true }) });
+  // Written by hand and not finished. The editor cannot show it, so it must not delete it.
+  const unfinished = { type: 'image', name: 'No id yet' };
+  await save({ custom: custom([{ id: 'model-1', name: 'Old', maxTokens: 4096, reasoning: true, ...hidden }, decision, { id: 'gone' }, unfinished], { apiKey: '{env:KEPT}', customMetadata: true }) });
   expect((await store.get('custom')).models.map(({ id }) => id)).toEqual(['model-1', 'gone']);
   const answer = await store.update(edit([{ id: 'model-1', name: 'Edited', maxTokens: 8192 }]));
-  expect((await saved()).custom).toEqual(custom([{ id: 'model-1', name: 'Edited', maxTokens: 8192, ...hidden }, decision], { apiKey: '{env:KEPT}', customMetadata: true }));
-  expect(JSON.stringify(answer)).not.toMatch(/X-Hidden|KEPT|classifier/);
+  expect((await saved()).custom).toEqual(custom([{ id: 'model-1', name: 'Edited', maxTokens: 8192, ...hidden }, decision, unfinished], { apiKey: '{env:KEPT}', customMetadata: true }));
+  expect(JSON.stringify(answer)).not.toMatch(/X-Hidden|KEPT|classifier|No id yet/);
 });
 
 it('adds a model to a provider, once, also when two adds race', async () => {
