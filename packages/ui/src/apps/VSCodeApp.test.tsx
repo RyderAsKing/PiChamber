@@ -1,4 +1,4 @@
-import { mount, settle, until } from '@/test-kit/page';
+import { mount, settle, until, wholePage } from '@/test-kit/page';
 import { FakePi } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { getPiSessionStore } from '@/apps/pi-session-store';
@@ -60,11 +60,22 @@ test('starts with a new session in the workspace folder and does what the extens
 });
 
 test('lists the sessions of the workspace folder', async () => {
+  pi.add('s3', { title: 'Here too', directory: '/repo', createdAt: 50, updatedAt: 50 });
   useUIStore.setState({ isSidebarOpen: true });
   await open('chat');
   await getPiSessionStore().refreshAllDirectoryCatalogs(['/repo', '/other']);
   await until(() => page.has('Here'));
   expect(page.has('Elsewhere')).toBe(false);
+  await page.click('Here');
+  expect(chat().currentSessionId).toBe('s1');
+
+  // Alt+Down/Up steps only across this workspace's sessions (never /other's s2).
+  await wholePage.press(document.body as never, 'ArrowDown', { code: 'ArrowDown', altKey: true });
+  expect(chat().currentSessionId).toBe('s3');
+  await wholePage.press(document.body as never, 'ArrowDown', { code: 'ArrowDown', altKey: true });
+  expect(chat().currentSessionId).toBe('s1');
+  await wholePage.press(document.body as never, 'ArrowUp', { code: 'ArrowUp', altKey: true });
+  expect(chat().currentSessionId).toBe('s3');
   await page.click('Here');
   expect(chat().currentSessionId).toBe('s1');
 
@@ -87,6 +98,12 @@ test('shows the settings page the extension asks for', async () => {
   expect(page.text()).toBe('Settings');
   await say({ type: 'showSettingsPage', page: 'providers' });
   expect(useUIStore.getState().settingsPage).toBe('providers');
+
+  // Settings tab does not hijack Alt+Down to switch chat sessions.
+  chat().setCurrentSession('s1', '/repo');
+  await getPiSessionStore().refreshAllDirectoryCatalogs(['/repo', '/other']);
+  await wholePage.press(document.body as never, 'ArrowDown', { code: 'ArrowDown', altKey: true });
+  expect(chat().currentSessionId).toBe('s1');
 
   await settle(() => { window.dispatchEvent(new CustomEvent('pichamber:settings-synced', { detail: {} })); });
   expect(toHost.at(-1)).toEqual({ type: 'settingsChanged' });

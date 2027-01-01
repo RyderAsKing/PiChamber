@@ -9,6 +9,7 @@ import { BackgroundTasksMenu } from '@/components/worktree/BackgroundTasksMenu';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDeviceInfo } from '@/lib/device';
 import { normalizePath } from '@/lib/pathNormalization';
+import { setActiveSidebarSearchQuery } from '@/lib/sessionCycle';
 import { DEFAULT_SIDEBAR_VIEW_MODE, isSidebarViewMode, oneFolderViewMode } from '@/lib/sidebarViewMode';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -72,6 +73,10 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const debouncedText = useDebouncedValue(searchText, 120);
   // Opening a session or closing the field ends the search at once.
   const query = searchText === null ? '' : (debouncedText ?? '').trim().toLowerCase();
+  React.useEffect(() => {
+    setActiveSidebarSearchQuery(query);
+    return () => setActiveSidebarSearchQuery('');
+  }, [query]);
 
   const { worktreesByProject, sections, archivedSections, openSessions } = useSidebarSessions(isVisible, query !== '' || viewMode === 'timeline');
   const editingFolder = useProjectsStore((state) => state.projects.find((project) => project.id === editingFolderId) ?? null);

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
@@ -18,7 +19,7 @@ const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 const { useKeyboardShortcuts } = await import('./useKeyboardShortcuts');
 
 const ui = () => useUIStore.getState();
-const initial = [useUIStore, useSessionUIStore, useConfigStore, useDirectoryStore].map((store) => [store, store.getState()] as const);
+const initial = [useUIStore, useSessionUIStore, useConfigStore, useDirectoryStore, useProjectsStore].map((store) => [store, store.getState()] as const);
 let pi: FakePi;
 let hook: { unmount: () => Promise<void> };
 
@@ -151,5 +152,28 @@ describe('keyboard shortcuts', () => {
     expect(pi.requests.filter((request) => request.startsWith('sendPrompt'))).toEqual([]);
     await press('Ctrl+Alt+r');
     expect(pi.requests.filter((request) => request.startsWith('sendPrompt'))).toHaveLength(1);
+  });
+
+  test('Alt+Up and Alt+Down step through visible sidebar sessions and honor overrides', async () => {
+    pi.add('s2', { directory: '/repo', createdAt: 200, updatedAt: 200 });
+    pi.add('s3', { directory: '/repo', createdAt: 100, updatedAt: 100 });
+    useProjectsStore.setState({ projects: [{ id: 'repo', path: '/repo' }], activeProjectId: 'repo' });
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/repo']);
+    useUIStore.setState({ sidebarViewMode: 'threads' });
+    useSessionUIStore.setState({ currentSessionId: 's1', currentSessionDirectory: '/repo' });
+
+    await wholePage.press(page(), 'ArrowDown', { code: 'ArrowDown', altKey: true });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('s2');
+    await wholePage.press(page(), 'ArrowDown', { code: 'ArrowDown', altKey: true });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('s3');
+    await wholePage.press(page(), 'ArrowUp', { code: 'ArrowUp', altKey: true });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('s2');
+
+    // Custom override replaces Alt+Down.
+    useUIStore.setState({ shortcutOverrides: { next_session: 'mod+shift+j' } });
+    await wholePage.press(page(), 'ArrowDown', { code: 'ArrowDown', altKey: true });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('s2');
+    await press('Ctrl+Shift+j');
+    expect(useSessionUIStore.getState().currentSessionId).toBe('s3');
   });
 });

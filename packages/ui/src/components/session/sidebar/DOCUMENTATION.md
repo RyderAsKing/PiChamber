@@ -61,6 +61,7 @@ Working indicator: shown only while the session is streaming. `card` rows overla
 - `sessionAttention.ts`: Shared attention rank plus accessible-label helpers; unit-tested in `sessionAttention.test.ts`.
 - `SessionNeedsInputIndicator.tsx`: Status-warning sibling of `SessionUnreadDot` for the needs-input state.
 - `sidebarSections.ts`: Folder ownership (`createSessionOwner`), the sections, and search, scope and list helpers over them. Worktree ownership comes from Git discovery, not from the path lying below the project. Tested in `sidebarSections.test.ts`.
+- `lib/sessionCycle.ts`: Keyboard stepping (`previous_session` / `next_session`, default `Alt+Up` / `Alt+Down`) walks only the sessions currently visible in the active sidebar view, skipping collapsed shelves and collapsed folders while reading live `rankById` even when the sidebar is closed; `SessionSidebar` publishes its active search query into it.
 - `FolderSession.ts`: Follows the active folder to its last or first session, or to a draft there. While a draft is open it never steals the view; on phones the drawer stays open so another session can be picked.
 
 ### Hooks

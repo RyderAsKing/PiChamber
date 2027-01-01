@@ -27,17 +27,16 @@ import { SessionShelfRowContext } from './sessionShelfRowContext';
 import { useSidebar } from './sidebarContext';
 import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { DisclosureChevron, SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
-import { readStoredSet, writeStored } from './sidebarStorage';
+import { COLLAPSED_FOLDERS_STORAGE_KEY, readStoredSet, writeStored } from './sidebarStorage';
 import { HOME_PROJECT_ID, type ProjectSection, type SessionListItem, type SessionNode } from './types';
 import { sidebarRowIconClassName, sidebarRowLabelClassName } from './utils';
 
-const COLLAPSED_KEY = 'oc.sessions.projectCollapse';
 const SAVE_DELAY_MS = 700;
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 /** Which folders are closed is kept on this device and, once it settles, with the folders on the server. */
 const saveCollapsed = (collapsed: ReadonlySet<string>) => {
-  writeStored(COLLAPSED_KEY, [...collapsed]);
+  writeStored(COLLAPSED_FOLDERS_STORAGE_KEY, [...collapsed]);
   clearTimeout(saveTimer);
   const runtimeKey = getRuntimeKey();
   saveTimer = setTimeout(() => {
@@ -50,7 +49,7 @@ const saveCollapsed = (collapsed: ReadonlySet<string>) => {
 
 /** The closed folders. Turning to another folder opens it. */
 const useCollapsedFolders = () => {
-  const [collapsed, setCollapsed] = React.useState(() => readStoredSet(COLLAPSED_KEY));
+  const [collapsed, setCollapsed] = React.useState(() => readStoredSet(COLLAPSED_FOLDERS_STORAGE_KEY));
   const toggle = React.useCallback((id: string) => {
     setCollapsed((previous) => {
       const next = new Set(previous);

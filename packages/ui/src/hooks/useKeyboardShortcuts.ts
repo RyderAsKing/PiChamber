@@ -12,6 +12,7 @@ import { useCurrentSessionActivity } from '@/hooks/useSessionActivity';
 import { addSelectionToChat } from '@/lib/addSelectionToChat';
 import { canUseElectronDesktopIPC } from '@/lib/desktop';
 import { cycleDraftFolder, cycleSessionFolder } from '@/lib/folderCycle';
+import { cycleSidebarSession, shouldYieldSessionStepKey } from '@/lib/sessionCycle';
 import { triggerPromptText } from '@/lib/pi/command-triggers';
 import {
   eventMatchesShortcut,
@@ -102,6 +103,8 @@ const ACTIONS: ReadonlyArray<readonly [actionId: string, run: (event: KeyboardEv
   ['add_selection_to_chat', () => void addSelectionToChat()],
   ['toggle_sidebar', () => useUIStore.getState().toggleSidebar()],
   ['focus_input', () => void focusChatInput()],
+  ['previous_session', (event) => (shouldYieldSessionStepKey(event) ? false : cycleSidebarSession(-1))],
+  ['next_session', (event) => (shouldYieldSessionStepKey(event) ? false : cycleSidebarSession(1))],
   ['cycle_session_folder', () => cycleSessionFolder()],
   ['cycle_draft_folder', () => cycleDraftFolder()],
   ['open_right_sidebar', () => {
@@ -253,6 +256,27 @@ export const useMiniChatKeyboardShortcuts = () => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const action = MINI_CHAT_ACTIONS.find(([id]) => isAction(event, id));
       if (action && action[1](event) !== false) event.preventDefault();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+};
+
+/** Sidebar session stepping for VS Code's single-folder chat view (not Mini Chat or Settings). */
+export const useSidebarSessionShortcuts = (projectId?: string) => {
+  const projectIdRef = React.useRef(projectId);
+  projectIdRef.current = projectId;
+
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' || isTerminalEventTarget(event.target)) return;
+      let direction: 1 | -1 | null = null;
+      if (isAction(event, 'previous_session')) direction = -1;
+      else if (isAction(event, 'next_session')) direction = 1;
+      if (direction === null || shouldYieldSessionStepKey(event)) return;
+      if (cycleSidebarSession(direction, { projectId: projectIdRef.current })) {
+        event.preventDefault();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);

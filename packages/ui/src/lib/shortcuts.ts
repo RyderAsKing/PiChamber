@@ -197,6 +197,20 @@ const SHORTCUT_ACTIONS: ReadonlyArray<ShortcutAction> = [
     customizable: true,
   },
   {
+    id: 'previous_session',
+    defaultCombo: 'alt+arrowup',
+    label: 'Previous session',
+    description: 'Switch to the previous visible session in the sidebar',
+    customizable: true,
+  },
+  {
+    id: 'next_session',
+    defaultCombo: 'alt+arrowdown',
+    label: 'Next session',
+    description: 'Switch to the next visible session in the sidebar',
+    customizable: true,
+  },
+  {
     id: 'cycle_session_folder',
     defaultCombo: 'mod+shift+f',
     label: 'Cycle session folder',
@@ -481,7 +495,7 @@ export function eventMatchesShortcut(
   }
 
   let eventKeyRaw = event.key;
-  if (event.altKey) {
+  if (event.altKey && typeof event.code === 'string') {
     if (event.code.startsWith('Key') && event.code.length === 4) {
       eventKeyRaw = event.code.slice(3).toLowerCase();
     } else if (event.code.startsWith('Digit') && event.code.length === 6) {

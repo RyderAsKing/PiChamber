@@ -50,20 +50,22 @@ export function handleComposerKey(event: KeyboardEvent, { box, menu, history, mo
   const text = box.textRef.current;
   const { start, end } = editor.getSelection();
   const withModifier = event.ctrlKey || event.metaKey;
+  const withAnyModifier = withModifier || event.altKey;
+  const plainArrow = !withAnyModifier && !event.shiftKey;
 
   if (mode !== 'normal' && (key === 'Escape' || (key === 'Backspace' && !text))) {
     // Backspace takes back one `!` at a time.
     setMode(key === 'Backspace' && mode === 'shell-private' ? 'shell' : 'normal');
-  } else if (menu.kind && PICKER_KEYS.has(key) && menu.pickerRef.current?.handleKeyDown(key)) {
+  } else if (menu.kind && !withAnyModifier && PICKER_KEYS.has(key) && menu.pickerRef.current?.handleKeyDown(key)) {
     event.stopPropagation();
-  } else if (!menu.kind && key === 'ArrowUp' && end === 0) {
+  } else if (!menu.kind && plainArrow && key === 'ArrowUp' && end === 0) {
     const recalled = history.older(box.marks + text);
     if (recalled !== null) {
       showMessage(recalled);
       // Stays at the start, so the next press goes further back.
       requestAnimationFrame(() => editor.setSelection(0));
     }
-  } else if (!menu.kind && key === 'ArrowDown' && start === text.length) {
+  } else if (!menu.kind && plainArrow && key === 'ArrowDown' && start === text.length) {
     const recalled = history.newer(box.marks + text);
     if (recalled !== null) showMessage(recalled);
   } else if (key === 'Enter' && !event.shiftKey && (!isMobile || withModifier)) {

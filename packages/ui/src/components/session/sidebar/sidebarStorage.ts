@@ -1,5 +1,8 @@
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 
+export const COLLAPSED_FOLDERS_STORAGE_KEY = 'oc.sessions.projectCollapse';
+export const EXPANDED_SHELVES_STORAGE_KEY = 'oc.sidebar.shelves.expanded';
+
 /** Per-device view state. Storage that is missing or broken reads as nothing saved. */
 export const readStored = (key: string): unknown => {
   try {

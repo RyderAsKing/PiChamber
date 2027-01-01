@@ -17,6 +17,7 @@ import { SettingsView } from '@/components/views/SettingsView';
 import { ThemeSystemProvider } from '@/contexts/ThemeSystemContext';
 import { useContextUsage } from '@/hooks/useContextUsage';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useSidebarSessionShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { useProjectForDirectory } from '@/hooks/useProjectForDirectory';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
@@ -51,6 +52,7 @@ const HEADER_HEIGHT = { '--oc-header-height': '3rem' } as React.CSSProperties;
 /** The main window's sidebar and chat, without what VS Code has itself: files, changes, terminal and browser. */
 const ChatView: React.FC<{ directory: string }> = ({ directory }) => {
   const project = useProjectForDirectory(directory);
+  useSidebarSessionShortcuts(project?.id);
   const open = useOpenSession();
   const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);
   const setSidebarOpen = useUIStore((state) => state.setSidebarOpen);
