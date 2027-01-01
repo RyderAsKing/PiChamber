@@ -144,7 +144,7 @@ export const ModelControls: React.FC<ModelControlsProps> = ({ className, keepLab
       className={cn(
         'flex items-center',
         isPhone ? 'gap-x-0' : 'gap-x-0.5',
-        keepLabels ? 'w-max shrink-0' : 'min-w-0 @container/model-controls',
+        keepLabels ? (isPhone ? 'w-max shrink-0' : 'min-w-0') : 'min-w-0 @container/model-controls',
         // Only force full-width + truncation behaviors on true mobile layouts.
         isPhone && !keepLabels && 'w-full overflow-hidden',
         className,
