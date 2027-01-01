@@ -2,6 +2,8 @@ import { createServer } from 'node:http';
 import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
+import { exceedsUnixSocketPathLimit, maxUnixSocketPathBytes } from '../pi/session-daemon/daemon-paths.js';
+
 // The PiChamber server's Open request intake: a Unix socket next to the
 // session daemon's socket. The `$BROWSER` handler (browser-handler.mjs)
 // posts `{ url, sessionId? }` here. Filesystem permissions are the access
@@ -167,6 +169,13 @@ export const createOpenUrlIntake = ({
 
   const start = async () => {
     if (platform === 'win32' || typeof socketPath !== 'string' || socketPath.length === 0) return false;
+    if (exceedsUnixSocketPathLimit(socketPath, platform)) {
+      const error = new Error(
+        `The Open request intake socket path exceeds the ${maxUnixSocketPathBytes(platform)}-byte Unix socket limit.`,
+      );
+      error.code = 'OPEN_URL_SOCKET_TOO_LONG';
+      throw error;
+    }
     server = await listen();
     checkTimer = setInterval(() => { void rebindIfMissing(); }, checkIntervalMs);
     checkTimer.unref?.();

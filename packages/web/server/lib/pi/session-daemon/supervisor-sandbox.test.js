@@ -391,7 +391,15 @@ describe('a sandbox is refused', () => {
     const longDataDir = `/${'d'.repeat(104 - SOCKET_NAME.length - 1)}`;
     const linux = await createSupervisor({ dataDir: longDataDir, platform: 'linux' });
     expect(Buffer.byteLength(linux.paths.endpoint)).toBe(104);
+    expect(Buffer.byteLength(linux.paths.openUrlSocket)).toBe(106);
     await expect(createSupervisor({ dataDir: longDataDir, platform: 'darwin' })).rejects.toMatchObject({ code: 'SANDBOX_ENDPOINT_TOO_LONG' });
+
+    // Also fail when daemon.sock fits (106 on Linux, 102 on macOS) but the
+    // two-byte-longer open-url.sock exceeds the Unix socket address limit.
+    const openUrlTooLongLinux = `/${'d'.repeat(106 - SOCKET_NAME.length - 1)}`;
+    await expect(createSupervisor({ dataDir: openUrlTooLongLinux, platform: 'linux' })).rejects.toMatchObject({ code: 'SANDBOX_ENDPOINT_TOO_LONG' });
+    const openUrlTooLongMac = `/${'d'.repeat(102 - SOCKET_NAME.length - 1)}`;
+    await expect(createSupervisor({ dataDir: openUrlTooLongMac, platform: 'darwin' })).rejects.toMatchObject({ code: 'SANDBOX_ENDPOINT_TOO_LONG' });
     expect(spawns).toEqual([]);
   });
 });
