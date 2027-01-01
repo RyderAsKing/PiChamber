@@ -155,6 +155,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Detached worktrees have names.** Every worktree without a branch was listed as "Detached HEAD", so several of them looked the same. They now show their folder name or, in a repository shared with Jujutsu, their jj workspace name.
 - **PiChamber in VS Code (#324).** A new extension puts the PiChamber chat and session list in the side bar, with your sessions from the desktop and web apps for the open folder. Files, diffs, and links from the chat open in VS Code, and a menu entry adds selected code to your message. It is not in the Marketplace yet: build it from `packages/vscode`.
 - **Panels in narrow windows.** An open side panel squeezed the chat to a strip too thin to read. It now covers the chat until you close it, and composer buttons that do not fit fold into one.
+- **WebSocket security fixes.** The library behind PiChamber's live connections (`ws`) is updated to 8.23.4, which fixes four ways a crafted message could stall the server, crash it, or use up its memory.
 
 ## [1.1.4] - 2026-12-25
 
