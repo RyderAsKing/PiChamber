@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM oven/bun:1.4.2 AS base
+# oven/bun 1.4.2 multi-architecture image index. Keep the digest pinned so
+# amd64 and arm64 builds resolve reproducibly from the same release.
+FROM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895 AS base
 WORKDIR /app
 
 FROM base AS deps
@@ -20,7 +22,7 @@ RUN bun run build:web
 # Passkeys load this bundle instead of the installed dependency (issue #290).
 RUN test -f packages/web/server/vendor/simplewebauthn-server.js
 
-FROM oven/bun:1.4.2 AS runtime
+FROM oven/bun:1.4.2@sha256:9114c058aeae42162ee16dd5084b95fe9473970bb6bcb5b232ab1630f0546895 AS runtime
 WORKDIR /home/pichamber
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
