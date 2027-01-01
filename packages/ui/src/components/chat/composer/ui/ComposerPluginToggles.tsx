@@ -184,10 +184,11 @@ function ControlPills({ plugins, extensions, className }: ItemsProps) {
   const { outerRef, innerRef, fit } = useFit(items.map(({ key }) => key).join());
   return (
     // Takes the footer's free space, so it can tell when the labels no longer
-    // fit, while reserving the 36px folded ControlSheet button slot (matching
-    // mobile.css's 36px touch-target floor at narrow widths) so the shrinking
-    // model picker never crowds it into Send.
-    <div ref={outerRef} className={cn('ml-1.5 flex min-w-9 flex-1 overflow-x-clip', className)}>
+    // fit, while reserving an unscaled 36px folded ControlSheet button slot
+    // (matching mobile.css's literal 36px touch-target floor even at reduced
+    // spacing density, where `min-w-9` scales down with `--padding-scale`) so
+    // the shrinking model picker never crowds or clips it against Send.
+    <div ref={outerRef} className={cn('ml-1.5 flex min-w-[36px] flex-1 overflow-x-clip', className)}>
       {/* An off pill shows no edge, only its label, so spacing is set between
           labels: the footer's gap and `ml-1.5` before the first, then each
           pill's 8px padding on both sides plus `gap-x-1`, about as far apart
