@@ -1,4 +1,7 @@
 [install]
 # Wait 3 days after release before resolving new package versions.
 # Applies to dependency resolution (`bun add`, `bun update`); frozen lockfile installs are unaffected.
+# Urgent security fixes (<3d old, including Renovate vulnerability PRs whose lockfile update Bun blocks):
+# run `bun install --minimum-release-age 0` (or temporarily add `minimumReleaseAgeExcludes` for the
+# patched package) on the PR branch, verify the `bun.lock` diff, and commit.
 minimumReleaseAge = 259200
