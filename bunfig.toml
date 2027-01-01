@@ -2,8 +2,9 @@
 # Wait 3 days after release before resolving new package versions.
 # Applies to dependency resolution (`bun add`, `bun update`); frozen lockfile installs are unaffected.
 # Urgent security fixes (<3d old, including Renovate vulnerability PRs whose lockfile update Bun blocks):
-# run `bun update <pkg> --minimum-release-age-excludes=<pkg>` for in-range/transitive locked fixes
-# (updates locked copies without widening ranges; out-of-range fixes still need a range or override
-# update) or `bun install --minimum-release-age-excludes=<pkg>` when `package.json` changed, then
-# verify `bun.lock` contains the patched version and commit.
+# run `bun update <pkg> --minimum-release-age 0` for in-range/transitive locked fixes (updates locked
+# copies without widening ranges; out-of-range fixes still need a range or override edit), or
+# `bun install --minimum-release-age 0` if `package.json` was edited too. Because `--minimum-release-age 0`
+# lifts the wait for everything that command resolves/updates, inspect `bun.lock` afterwards to confirm
+# only the intended patched package(s) changed, then commit.
 minimumReleaseAge = 259200
