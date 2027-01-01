@@ -7,6 +7,7 @@
 
 import { create } from "zustand"
 import { getPiSessionStore } from "@/apps/pi-session-store"
+import { refreshDocuments } from "@/components/views/files/fileDocument"
 import { useConfigStore } from "@/stores/useConfigStore"
 import { useProjectsStore } from "@/stores/useProjectsStore"
 import { useDirectoryStore } from "@/stores/useDirectoryStore"
@@ -15,6 +16,7 @@ import { markPendingUserSendAnimation } from "@/lib/userSendAnimation"
 import { createChatDraftIdentity, getChatDraftIdentityKey } from "@/lib/chatDraftPersistence"
 import { normalizePath } from "@/lib/pathNormalization"
 import { getRuntimeKey } from "@/lib/runtime-switch"
+import { clearSessionOutsideFileGrants } from "@/lib/outsideFileGrants"
 import { markSessionViewed } from "./notification-store"
 import { setActiveSession } from "./sync-context"
 import * as actions from "./session-actions"
@@ -293,8 +295,10 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 }))
 
 useSessionUIStore.subscribe((state, previous) => {
-  if (state.currentSessionId === previous.currentSessionId) return;
-  useFilesViewTabsStore.getState().clearOutsideWorkspace();
+  if (state.currentSessionId === previous.currentSessionId) return
+  useFilesViewTabsStore.getState().clearOutsideWorkspace()
+  clearSessionOutsideFileGrants()
+  refreshDocuments()
 });
 
 // The server's settings are the authority on the last directory. When they

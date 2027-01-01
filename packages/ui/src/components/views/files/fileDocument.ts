@@ -109,8 +109,13 @@ export class FileDocument {
   }
 
   /** What may be done with the file, by the server's answer to a request made with `options`. */
-  private accessFrom(options: object, extraFolder: ExtraFolderAccess | null = null) {
-    return { extraFolder, readOnly: extraFolder === 'read' || (!this.outsideWorkspaceSession && 'outsideFileGrant' in options) };
+  private accessFrom(extraFolder: ExtraFolderAccess | null = null) {
+    const outside = !isFilePathWithinDirectory(this.path, this.root);
+    return { extraFolder, readOnly: extraFolder === 'read' || (outside && !this.outsideWorkspaceSession) };
+  }
+
+  refreshAccess() {
+    this.set(this.accessFrom(this.state.extraFolder));
   }
 
   /** An editor shows the file until the returned function is called. */
@@ -153,7 +158,7 @@ export class FileDocument {
       const content = normalizeEditorLineEndings(raw);
       this.revision = revision;
       this.lineEnding = detectFileLineEnding(raw);
-      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, ...this.accessFrom(options, extraFolder) });
+      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, ...this.accessFrom(extraFolder) });
     } catch (error) {
       if (load !== this.load || !this.reachable) return;
       if (isNoFileError(error)) {
@@ -174,7 +179,7 @@ export class FileDocument {
     const now = await this.files.statFile(this.path, { ...options, knownRevision: known }).catch(() => null);
     if (!now?.revision || this.revision !== known || this.dirty) return;
     // A changed sandbox setting does not touch the file.
-    const access = this.accessFrom(options, now.extraFolder);
+    const access = this.accessFrom(now.extraFolder);
     if (access.extraFolder !== this.state.extraFolder || access.readOnly !== this.state.readOnly) this.set(access);
     if (now.revision === known) return;
     if (isAsset) this.revision = now.revision;
@@ -230,6 +235,14 @@ export class FileDocument {
     }
   }
 }
+
+export const refreshDocuments = (root?: string): void => {
+  for (const document of documents.values()) {
+    if (root && normalizeFilePath(document.root) !== normalizeFilePath(root)) continue;
+    document.refreshAccess();
+    void document.reload();
+  }
+};
 
 const documentsIn = (root: string, path: string) => [...documents.values()].filter((document) => (
   document.root === root && document.dirty && isFilePathWithinDirectory(document.path, path)

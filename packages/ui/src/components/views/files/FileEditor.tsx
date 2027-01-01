@@ -15,6 +15,7 @@ import { copyWithToast } from '@/lib/copyWithToast';
 import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
 import { getClientPlatform } from '@/lib/platform';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
+import { clearSessionOutsideFileGrants } from '@/lib/outsideFileGrants';
 import { cn, getModifierLabel, hasModifier } from '@/lib/utils';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useGitStatus } from '@/stores/useGitStore';
@@ -22,7 +23,7 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { GoToLineDialog } from '../GoToLineDialog';
 import { FileActionsMenu, FileActionsToolbar, type FileAction } from './FileActions';
-import { FileDocument } from './fileDocument';
+import { FileDocument, refreshDocuments } from './fileDocument';
 import { FilePathBar } from './FilePathBar';
 import { BinaryNotice, FileMessage, FormatPreview, ImagePreview, PdfPreview, SourceView, SvgPreview } from './FilePreview';
 import { FileSaveConflictDialog } from './FileSaveConflictDialog';
@@ -162,8 +163,9 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
         hint: 'This session',
         on: outsideWorkspace,
         run: () => {
+          if (outsideWorkspace) clearSessionOutsideFileGrants();
           useFilesViewTabsStore.getState().setOutsideWorkspace(root, !outsideWorkspace);
-          void document.reload();
+          refreshDocuments(root);
         },
       },
       ...((kind === 'text' || kind === 'svg') && file.draft

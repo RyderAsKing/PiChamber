@@ -112,6 +112,25 @@ describe('files on this computer', () => {
     expect([await readFileState('/shared/a.txt', '/repo'), getOutsideFileGrant('/shared/a.txt')]).toEqual(['exists', undefined]);
   });
 
+  test('session grants clear without removing desktop grants', async () => {
+    const { ensureOutsideFileGrant, ensureOutsideFileGrantForDesktop, clearSessionOutsideFileGrants, getOutsideFileGrant } = await import('./outsideFileGrants');
+    const { useFilesViewTabsStore } = await import('@/stores/useFilesViewTabsStore');
+    useFilesViewTabsStore.getState().setOutsideWorkspace('/repo', true);
+    setGlobal('fetch', async (input: RequestInfo | URL) => Response.json(
+      String(input).includes('/api/fs/grant')
+        ? { path: '/shared/a.txt', outsideFileGrant: 'grant-session' }
+        : { exists: true },
+    ));
+    await ensureOutsideFileGrant('/shared/a.txt');
+    expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-session');
+    answer = () => ({ path: '/shared/b.txt', outsideFileGrant: 'grant-desktop' });
+    await ensureOutsideFileGrantForDesktop('/shared/b.txt', '/repo');
+    clearSessionOutsideFileGrants();
+    expect(getOutsideFileGrant('/shared/a.txt')).toBeUndefined();
+    expect(getOutsideFileGrant('/shared/b.txt')).toBe('grant-desktop');
+    useFilesViewTabsStore.getState().clearOutsideWorkspace();
+  });
+
   test('open in their folder, or by themselves when that fails', async () => {
     answer = (command) => { if (command === 'desktop_reveal_path') throw new Error('no file manager'); };
     expect(await desktop.revealDesktopPath(' /a ')).toBe(true);

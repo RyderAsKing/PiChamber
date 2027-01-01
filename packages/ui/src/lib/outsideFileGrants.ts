@@ -4,11 +4,18 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 
 const GRANT_TTL_MS = 10 * 60 * 1000;
-const grantsByPath = new Map<string, { outsideFileGrant: string; expiresAt: number }>();
+type OutsideFileGrantEntry = { outsideFileGrant: string; expiresAt: number; session: boolean };
+const grantsByPath = new Map<string, OutsideFileGrantEntry>();
 
 export const getOutsideFileGrant = (path: string): string | undefined => {
   const entry = grantsByPath.get(normalizeFilePath(path));
   return entry && entry.expiresAt > Date.now() ? entry.outsideFileGrant : undefined;
+};
+
+export const clearSessionOutsideFileGrants = (): void => {
+  for (const [path, entry] of grantsByPath) {
+    if (entry.session) grantsByPath.delete(path);
+  }
 };
 
 /**
@@ -55,7 +62,7 @@ export const ensureOutsideFileGrantForDesktop = async (
   if (!success || !grantedPath || !outsideFileGrant) return undefined;
 
   // The app may answer with the file's real path, so both spellings find the grant.
-  const entry = { outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS };
+  const entry = { outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS, session: false };
   grantsByPath.set(normalizeFilePath(grantedPath), entry);
   grantsByPath.set(requestedPath, entry);
   return outsideFileGrant;
@@ -66,8 +73,8 @@ export const ensureOutsideFileGrant = async (path: string): Promise<string | und
   const requestedPath = normalizeFilePath(path);
   if (!requestedPath) return undefined;
 
-  const existing = getOutsideFileGrant(requestedPath);
-  if (existing) return existing;
+  const existing = grantsByPath.get(requestedPath);
+  if (existing?.session && existing.expiresAt > Date.now()) return existing.outsideFileGrant;
 
   const response = await runtimeFetch('/api/fs/grant', {
     method: 'POST',
@@ -80,7 +87,7 @@ export const ensureOutsideFileGrant = async (path: string): Promise<string | und
   if (typeof answer?.outsideFileGrant !== 'string' || !answer.outsideFileGrant) return undefined;
 
   const grantedPath = typeof answer.path === 'string' ? answer.path : requestedPath;
-  const entry = { outsideFileGrant: answer.outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS };
+  const entry = { outsideFileGrant: answer.outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS, session: true };
   grantsByPath.set(normalizeFilePath(grantedPath), entry);
   grantsByPath.set(requestedPath, entry);
   return entry.outsideFileGrant;
