@@ -13,6 +13,7 @@ import { handleComposerHostMouseDown } from '../editor/hostMouseDown';
 import { keepUndoWithin, undoHistory } from '../editor/undoHistory';
 import { composerEditorTheme, composerNativeSelectionExtension } from '../editor/theme';
 import { __setFencedLanguagePackLoaderForTests, getLoadedFencedLanguage, loadFencedLanguage } from './fencedCodeLanguages';
+import { mentionsAsPaths } from './mentions';
 import { tokenizeComposer, type ComposerLanguageContext } from './tokenize';
 import { resolveAutocompleteTrigger } from './triggers';
 
@@ -74,6 +75,19 @@ describe('what stands out in a message', () => {
   test('is nothing in a shell command', () => {
     expect(tokenizeComposer('@build **x** /review', { ...workspace, inputMode: 'shell' })).toEqual([]);
   });
+});
+
+test.each([
+  ['@src/a.ts', 'src/a.ts'],
+  ['see (@src/a.ts), "@src/a.ts:12" and @src/a.ts.', 'see (src/a.ts), "src/a.ts:12" and src/a.ts.'],
+  ["@my notes/to do.md's end\n@src", "my notes/to do.md's end\nsrc"],
+  // An @ inside a picked name belongs to it, and a leading # would name a snippet.
+  ['@notes @src/a.ts @src/a.ts', 'notes @src/a.ts src/a.ts'],
+  ['@#sig.md @@types/a.d.ts', './#sig.md @types/a.d.ts'],
+  // Not picked, or only the start of another name.
+  ['@src/b.ts @src/a.tsx @src-old @src/a.ts.bak @types/node me@src @', '@src/b.ts @src/a.tsx @src-old @src/a.ts.bak @types/node me@src @'],
+])('%j leaves the box with its picked files as plain paths', (text, expected) => {
+  expect(mentionsAsPaths(text, new Set(['src', 'src/a.ts', 'notes @src/a.ts', 'my notes/to do.md', '#sig.md', '@types/a.d.ts']))).toBe(expected);
 });
 
 describe('the picker that opens at the caret', () => {

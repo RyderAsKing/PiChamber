@@ -65,7 +65,7 @@ const openUrl = (url) => {
 const describeForChat = (uri, editor) => {
   // By path, because the sides of a diff have a scheme of their own.
   const path = vscode.workspace.asRelativePath(uri.fsPath, false);
-  if (!editor || editor.selection.isEmpty) return `@${path}`;
+  if (!editor || editor.selection.isEmpty) return `\`${path}\``;
   const { start, end } = editor.selection;
   // A selection that ends at the start of a line does not hold that line.
   const lastLine = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
