@@ -3,6 +3,7 @@ import { FakePi } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
 import { getPiSessionStore } from '@/apps/pi-session-store';
+import { resetSessionMru } from '@/lib/sessionMru';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -20,6 +21,7 @@ let hook: { unmount: () => Promise<void> };
 
 beforeEach(async () => {
   pi = new FakePi();
+  resetSessionMru();
   getPiSessionStore().clear();
   for (const [store, state] of initial) (store.setState as (next: unknown, replace: true) => void)(state, true);
   pi.add('s1', { directory: '/repo' });
@@ -119,5 +121,53 @@ describe('keyboard shortcuts', () => {
     expect(pi.requests.filter((request) => request.startsWith('sendPrompt'))).toEqual([]);
     await press('Ctrl+Alt+r');
     expect(pi.requests.filter((request) => request.startsWith('sendPrompt'))).toHaveLength(1);
+  });
+
+  test('Ctrl+Tab switches recent sessions on Desktop, yields to focused terminal, and stays unassigned on Web by default', async () => {
+    pi.add('s2', { directory: '/repo', createdAt: 200, updatedAt: 200 });
+    pi.add('s3', { directory: '/repo', createdAt: 100, updatedAt: 100 });
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/repo']);
+    await settle(() => useSessionUIStore.getState().setCurrentSession('s2', '/repo'));
+    await settle(() => useSessionUIStore.getState().setCurrentSession('s3', '/repo'));
+
+    // On Web (default), Ctrl+Tab is unassigned and does nothing.
+    await wholePage.press(page(), 'Tab', { code: 'Tab', ctrlKey: true });
+    expect(useSessionUIStore.getState().currentSessionId).toBe('s3');
+
+    const win = window as unknown as { __PICHAMBER_ELECTRON__?: { runtime: string } };
+    win.__PICHAMBER_ELECTRON__ = { runtime: 'electron' };
+    try {
+      // Quick tap Ctrl+Tab switches s3 -> s2 and commits on Control keyup.
+      await wholePage.press(page(), 'Tab', { code: 'Tab', ctrlKey: true });
+      expect(useSessionUIStore.getState().currentSessionId).toBe('s2');
+      await wholePage.fire(page(), 'keyup', { key: 'Control' });
+
+      // Next quick tap bounces right back s2 -> s3.
+      await wholePage.press(page(), 'Tab', { code: 'Tab', ctrlKey: true });
+      expect(useSessionUIStore.getState().currentSessionId).toBe('s3');
+      await wholePage.fire(page(), 'keyup', { key: 'Control' });
+
+      // Hold Ctrl across two taps walks deeper: s3 -> s2 -> s1.
+      await wholePage.press(page(), 'Tab', { code: 'Tab', ctrlKey: true });
+      expect(useSessionUIStore.getState().currentSessionId).toBe('s2');
+      await wholePage.press(page(), 'Tab', { code: 'Tab', ctrlKey: true });
+      expect(useSessionUIStore.getState().currentSessionId).toBe('s1');
+      await wholePage.fire(page(), 'keyup', { key: 'Control' });
+
+      // Embedded terminal keeps Ctrl+Tab when focused.
+      const terminal = document.createElement('div');
+      terminal.setAttribute('data-terminal-owner', 'dock');
+      const termTarget = document.createElement('textarea');
+      terminal.appendChild(termTarget);
+      document.body.appendChild(terminal);
+      try {
+        await wholePage.press(termTarget as never, 'Tab', { code: 'Tab', ctrlKey: true });
+        expect(useSessionUIStore.getState().currentSessionId).toBe('s1');
+      } finally {
+        terminal.remove();
+      }
+    } finally {
+      delete win.__PICHAMBER_ELECTRON__;
+    }
   });
 });

@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  eventMatchesShortcut,
   eventMatchesShortcutPrefix,
+  getEffectiveShortcutCombo,
   getEffectiveShortcutPrefix,
+  getShortcutHoldModifiers,
   isShortcutPrefixHeld,
   UNASSIGNED_SHORTCUT,
 } from './shortcuts';
@@ -76,5 +79,44 @@ describe('eventMatchesShortcutPrefix', () => {
 
   test('false for an unassigned prefix', () => {
     expect(eventMatchesShortcutPrefix(keydown('1', { ctrl: true }), UNASSIGNED_SHORTCUT)).toBe(false);
+  });
+});
+
+describe('runtime-scoped defaults and hold modifiers for recent sessions', () => {
+  const withElectron = (electron: boolean, run: () => void) => {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', {
+      value: electron ? { __PICHAMBER_ELECTRON__: { runtime: 'electron' } } : {},
+      configurable: true,
+    });
+    try {
+      run();
+    } finally {
+      if (prev) Object.defineProperty(globalThis, 'window', prev);
+      else delete (globalThis as Record<string, unknown>).window;
+    }
+  };
+
+  test('defaults Ctrl+Tab / Ctrl+Shift+Tab on Desktop Electron and leaves them unassigned on Web', () => {
+    withElectron(true, () => {
+      expect(getEffectiveShortcutCombo('recent_session_next', {})).toBe('ctrl+tab');
+      expect(getEffectiveShortcutCombo('recent_session_previous', {})).toBe('ctrl+shift+tab');
+      expect(eventMatchesShortcut(keydown('Tab', { ctrl: true }), getEffectiveShortcutCombo('recent_session_next', {}))).toBe(true);
+    });
+
+    withElectron(false, () => {
+      expect(getEffectiveShortcutCombo('recent_session_next', {})).toBe('');
+      expect(getEffectiveShortcutCombo('recent_session_previous', {})).toBe('');
+      expect(eventMatchesShortcut(keydown('Tab', { ctrl: true }), getEffectiveShortcutCombo('recent_session_next', {}))).toBe(false);
+      // Web users can still bind a browser-safe override.
+      expect(getEffectiveShortcutCombo('recent_session_next', { recent_session_next: 'alt+]' })).toBe('alt+]');
+    });
+  });
+
+  test('getShortcutHoldModifiers excludes shift so Shift+Tab reversal does not commit early', () => {
+    expect([...getShortcutHoldModifiers('ctrl+tab')]).toEqual(['control']);
+    expect([...getShortcutHoldModifiers('ctrl+shift+tab')]).toEqual(['control']);
+    expect([...getShortcutHoldModifiers('alt+shift+]')]).toEqual(['alt']);
+    expect([...getShortcutHoldModifiers(UNASSIGNED_SHORTCUT)]).toEqual([]);
   });
 });
