@@ -85,6 +85,7 @@ const { useSessionUIStore } = await import('@/sync/session-ui-store');
 const { attachContext, contextFile, useInputStore } = await import('@/sync/input-store');
 const { piClient } = await import('@/lib/pi/client');
 const { usePluginsStore } = await import('@/plugins/store');
+const { resetCommandCatalogForRuntimeSwitch } = await import('@/stores/useCommandCatalogStore');
 const { useConfigStore } = await import('@/stores/useConfigStore');
 const { useDirectoryStore } = await import('@/stores/useDirectoryStore');
 const { useMessageQueueStore } = await import('@/stores/messageQueueStore');
@@ -92,9 +93,11 @@ const { useSnippetsStore } = await import('@/stores/useSnippetsStore');
 const { useUIStore } = await import('@/stores/useUIStore');
 const { useWorktreeCreationStore } = await import('@/stores/useWorktreeCreationStore');
 
-/** Pi's answer when it is asked for the folder's snippets. */
+/** Pi's answer when it is asked for the folder's snippets or commands. */
 let listSnippets: () => Promise<{ snippets: object[] }>;
+let listCommands: () => Promise<{ commands: object[] }>;
 piClient.listSnippets = (() => listSnippets()) as never;
+piClient.listCommands = (() => listCommands()) as never;
 
 holdWaitsFrom(250);
 
@@ -153,6 +156,7 @@ beforeEach(async () => {
   git = null;
   toasts = [];
   menuKeys = [];
+  menuTakesKeys = true;
   dictation.state = 'idle';
   text = '';
   selection = { start: 0, end: 0 };
@@ -166,6 +170,8 @@ beforeEach(async () => {
   useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {}, followUpBehavior: 'queue' });
   useSnippetsStore.getState().resetForRuntimeSwitch();
   listSnippets = async () => ({ snippets: [] });
+  resetCommandCatalogForRuntimeSwitch();
+  listCommands = async () => ({ commands: [] });
   useWorktreeCreationStore.getState().resetForRuntimeSwitch();
   useConfigStore.setState({ currentProviderId: 'acme', currentModelId: 'large', currentVariant: undefined, modelsMetadata: new Map() });
   pi.add('s1', { messages: [{ id: 'u1', role: 'user', text: 'first', createdAt: 1 }, { id: 'a1', role: 'assistant', text: 'ok', createdAt: 2 }, { id: 'u2', role: 'user', text: 'second', createdAt: 3 }] });
@@ -535,6 +541,68 @@ test('a shell command runs without a model, even during a turn, but not with fil
   expect(sent()).toEqual(['runbash ls']);
   expect(pi.inputs.get('runBash')![0]![0]).toMatchObject({ sessionId: 's1', excludeFromContext: true });
   expect(text).toBe('');
+});
+
+test.each<[typed: string, where: 'open' | 'draft', allowed: boolean]>([
+  ['/capture src', 'open', true],
+  ['/capture', 'draft', true],
+  ['/review main', 'open', false],
+  ['/skill:deploy', 'open', false],
+  ['/unknown', 'open', false],
+  ['hello', 'open', false],
+  [' /capture', 'open', false],
+  ['/CAPTURE', 'open', false],
+  ['/capture\nmore', 'open', false],
+])('%s without a model (%s): allowed=%s', async (typed, where, allowed) => {
+  listCommands = async () => ({
+    commands: [
+      { name: 'capture', source: 'extension', description: 'Run capture extension' },
+      { name: 'review', source: 'prompt', description: 'Prompt template' },
+      { name: 'deploy', source: 'skill', description: 'Deploy skill' },
+    ],
+  });
+  menuTakesKeys = false;
+  useConfigStore.setState({ currentProviderId: '', currentModelId: '', currentVariant: 'medium' });
+  await open(where === 'draft' ? null : 's1');
+  await write(typed);
+  const submit = page.select('button[type=submit]')[0]!;
+  expect(submit.disabled).toBe(!allowed);
+  await press('Enter');
+  if (allowed) {
+    expect([sent(), text, toasts]).toEqual([[`prompt ${typed}`], '', []]);
+    expect(pi.requests.filter((r) => r.startsWith('setModel') || r.startsWith('setThinking'))).toEqual([]);
+  } else {
+    expect([sent(), text, toasts]).toEqual([[], typed, ['Select a provider and model before sending a message.']]);
+  }
+});
+
+test('a registered extension command without a model refuses attachments and queues cleanly while busy', async () => {
+  listCommands = async () => ({
+    commands: [{ name: 'capture', source: 'extension' }],
+  });
+  menuTakesKeys = false;
+  useConfigStore.setState({ currentProviderId: '', currentModelId: '', currentVariant: undefined });
+  await open();
+  await write('/capture');
+  await settle(() => input().addAttachedFile(textFile('a.txt')));
+  expect(page.select('button[type=submit]')[0]!.disabled).toBe(true);
+  await press('Enter');
+  expect([sent(), toasts]).toEqual([[], ['Select a provider and model before sending a message.']]);
+
+  toasts = [];
+  await page.click('Remove a.txt');
+  await busy({ command: '/other' });
+  await write('hello');
+  await press('Enter');
+  expect([queued(), toasts]).toEqual([[], ['Select a provider and model before sending a message.']]);
+
+  toasts = [];
+  await write('/capture now');
+  await press('Enter');
+  expect([queued().map(({ content }) => content), toasts]).toEqual([['/capture now'], []]);
+  await busy();
+  await page.click('Steer');
+  expect([sent(), queued(), toasts]).toEqual([['steer /capture now'], [], []]);
 });
 
 test.each<[typed: string, where: 'idle' | 'busy' | 'new', reached: string[], left: string, says: string[]]>([

@@ -221,7 +221,7 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
     }
 
     if (sessionId) {
-      if (!created) useSelectionStore.getState().saveSessionModelSelection(sessionId, model.providerID, model.modelID)
+      if (!created && model.providerID && model.modelID) useSelectionStore.getState().saveSessionModelSelection(sessionId, model.providerID, model.modelID)
       markPendingUserSendAnimation(sessionId)
     }
     await routeMessage({

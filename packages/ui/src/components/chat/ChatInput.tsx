@@ -13,6 +13,7 @@ import { useHasComposerToggles } from '@/plugins/composerToggles';
 import type { ComposerTarget } from '@/plugins/sessionStore';
 import { useDraftComposerControls, useDraftRuntime } from '@/plugins/useDraftRuntime';
 import { areAttachmentsReadyToSend, hasPendingAttachmentUploads } from '@/stores/types/sessionTypes';
+import { useCommandCatalog } from '@/stores/useCommandCatalogStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { invalidateSkillsLoadCache, useSkillsStore } from '@/stores/useSkillsStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -43,6 +44,7 @@ import { useExtensionEditor } from './composer/state/useExtensionEditor';
 import { useMessageHistory } from './composer/state/useMessageHistory';
 import { useMobileComposerShell } from './composer/state/useMobileComposerShell';
 import { useMobileViewportPin } from './composer/state/useMobileViewportPin';
+import { isRegisteredExtensionCommand } from './composer/submit/slashCommands';
 import { OFFLINE, UPLOADING, UPLOAD_FAILED, useComposerSubmit, type ComposerMode } from './composer/submit/useComposerSubmit';
 import { ComposerActionButtons } from './composer/ui/ComposerActionButtons';
 import { ComposerAttachmentControls } from './composer/ui/ComposerAttachmentControls';
@@ -133,12 +135,14 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
   const hasPlace = Boolean(sessionId || draft.open);
   const canWrite = hasPlace && !isLocked;
   const hasModel = useConfigStore((state) => Boolean(state.currentProviderId && state.currentModelId));
+  const { commands } = useCommandCatalog(directory);
+  const isExtensionCommand = !isShell && files.length === 0 && isRegisteredExtensionCommand(text, commands);
   const hasContent = Boolean(text.trim()) || files.length > 0;
   const isOffline = useMobileConnectionUncertain();
   const heldBackBy = isOffline ? OFFLINE
     : areAttachmentsReadyToSend(files) ? null
       : hasPendingAttachmentUploads(files) ? UPLOADING : UPLOAD_FAILED;
-  const canSend = canWrite && hasContent && !heldBackBy && (hasModel || (isShell && Boolean(sessionId)));
+  const canSend = canWrite && hasContent && !heldBackBy && (hasModel || isExtensionCommand || (isShell && Boolean(sessionId)));
   const { primaryAction, queueFollowUp, sendFollowUp, checkout } = useComposerSubmit(box, {
     mode,
     identity,

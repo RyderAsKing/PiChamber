@@ -25,8 +25,9 @@ export async function routeMessage({ sessionId, directory, text, model, knownEmp
   // Pi resets thinking to the model default during setModel. The reducer may
   // still report the old level when the model request resolves, so a model
   // change always invalidates the cached thinking value for this send.
+  const hasSelectedModel = Boolean(model.providerID && model.modelID);
   let modelChanged = false;
-  if (sessionId && model.providerID && model.modelID) {
+  if (sessionId && hasSelectedModel) {
     const current = residentSession(sessionId)?.model;
     if (current?.providerId !== model.providerID || current.modelId !== model.modelID) {
       await sessionStore.setModel(sessionId, model.providerID, model.modelID);
@@ -34,7 +35,7 @@ export async function routeMessage({ sessionId, directory, text, model, knownEmp
       modelChanged = true;
     }
   }
-  if (sessionId && isPiThinkingLevel(model.variant)
+  if (sessionId && hasSelectedModel && isPiThinkingLevel(model.variant)
     && (modelChanged || residentSession(sessionId)?.thinking !== model.variant)) {
     await sessionStore.setThinking(sessionId, model.variant);
     assertRuntime();

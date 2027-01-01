@@ -49,6 +49,14 @@ export const resetCommandCatalogForRuntimeSwitch = (): void => {
   useCommandCatalogStore.setState((state) => ({ lists: {}, revision: state.revision + 1 }));
 };
 
+/** Commands currently cached for `directory` on the active runtime. */
+export const getCachedCommandCatalog = (directory?: string | null): readonly CatalogCommand[] => {
+  const folder = directory?.trim();
+  if (!folder) return SYSTEM_COMMANDS;
+  const list = useCommandCatalogStore.getState().lists[directoryListKey(getRuntimeKey(), folder)];
+  return list ? [...SYSTEM_COMMANDS, ...list] : SYSTEM_COMMANDS;
+};
+
 /** The slash commands of a folder: PiChamber's own, then what Pi lists. A failed read keeps the last list. */
 export function useCommandCatalog(directory?: string): { commands: CatalogCommand[]; isLoading: boolean } {
   const runtimeKey = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey);

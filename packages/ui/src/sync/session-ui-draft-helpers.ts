@@ -131,7 +131,9 @@ export async function materializeOpenDraftSession(
   if (!created?.id) throw new Error('Failed to create session');
 
   const createdDirectory = normalizePath(created.directory ?? directory);
-  useSelectionStore.getState().saveSessionModelSelection(created.id, selection.providerID, selection.modelID);
+  if (selection.providerID && selection.modelID) {
+    useSelectionStore.getState().saveSessionModelSelection(created.id, selection.providerID, selection.modelID);
+  }
 
   const current = sessionUIStoreApi.getState();
   if (current.newSessionDraft === draft && current.currentSessionId === null) {

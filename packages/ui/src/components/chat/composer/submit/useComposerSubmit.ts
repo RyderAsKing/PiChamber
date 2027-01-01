@@ -6,6 +6,7 @@ import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { getChatDraftIdentityKey, type ChatDraftIdentity } from '@/lib/chatDraftPersistence';
 import { createMessageQueueTarget, useMessageQueueStore } from '@/stores/messageQueueStore';
 import { areAttachmentsReadyToSend, hasPendingAttachmentUploads, type AttachedFile } from '@/stores/types/sessionTypes';
+import { getCachedCommandCatalog } from '@/stores/useCommandCatalogStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { serializeAttachmentsForQueue, useInputStore } from '@/sync/input-store';
@@ -17,7 +18,7 @@ import { useDraftBranchCheckout } from '../state/useDraftBranchCheckout';
 import { attachmentsForSend } from './buildOutgoingMessage';
 import { reportSendFailure } from './sendFailure';
 import { sendFollowUpNow } from './sendFollowUpNow';
-import { localCommandName, runLocalCommand, slashCommandName } from './slashCommands';
+import { isRegisteredExtensionCommand, localCommandName, runLocalCommand, slashCommandName } from './slashCommands';
 import { sendFromNewWorktree } from './worktreeSend';
 
 /** What the box holds: a message, a shell command, or one whose output the model never sees. */
@@ -115,8 +116,10 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             }
 
             const { currentProviderId, currentModelId, currentVariant } = useConfigStore.getState();
-            // A shell command runs without the model, but a new session needs one.
-            if (!(currentProviderId && currentModelId) && !(isShell && sessionId)) {
+            const isExtensionCommand = !isShell && files.length === 0 && isRegisteredExtensionCommand(text, getCachedCommandCatalog(directory));
+            // Shell commands (in an open session) and registered extension commands run without a model;
+            // normal messages, prompt templates, and skills still require one.
+            if (!(currentProviderId && currentModelId) && !(isShell && sessionId) && !isExtensionCommand) {
                 toast.error('Select a provider and model before sending a message.');
                 return;
             }
@@ -206,11 +209,17 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             if (isHeldBack(files) || queueing || !target || (!written.trim() && files.length === 0)) return;
             if (goingOut.has(outgoingKey(identity, written, files))) return;
 
+            const { currentProviderId: providerID, currentModelId: modelID, currentVariant: variant } = useConfigStore.getState();
+            const isExtensionCommand = files.length === 0 && isRegisteredExtensionCommand(written, getCachedCommandCatalog(directory));
+            if (!(providerID && modelID) && command !== 'compact' && !isExtensionCommand) {
+                toast.error('Select a provider and model before sending a message.');
+                return;
+            }
+
             queueing = true;
             try {
                 const content = mentionsAsPaths(written.replace(/^\n+|\n+$/g, ''), box.mentions);
                 const attachments = await serializeAttachmentsForQueue(attachmentsForSend(files));
-                const { currentProviderId: providerID, currentModelId: modelID, currentVariant: variant } = useConfigStore.getState();
                 const added = useMessageQueueStore.getState().addToQueue(target, {
                     content,
                     attachments: attachments.length > 0 ? attachments : undefined,

@@ -8,6 +8,7 @@ import type { PiSessionEvent } from '@/lib/pi/protocol';
 import { observePiStreamEpoch } from '@/lib/pi/transport';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getMessageQueueKey, useMessageQueueStore, type MessageQueueTarget, type QueuedMessage } from '@/stores/messageQueueStore';
+import { resetCommandCatalogForRuntimeSwitch, useCommandCatalog } from '@/stores/useCommandCatalogStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { connectStore, insideStore } from '@/sync/__tests__/store-inside';
 import { withoutSession } from '@/sync/pi-session/core';
@@ -80,6 +81,7 @@ beforeEach(() => {
   connectStore(store, '/repo');
   useMessageQueueStore.setState({ queuedMessages: {}, sendingIds: {} });
   useDirectoryStore.setState({ currentDirectory: '/repo' });
+  resetCommandCatalogForRuntimeSwitch();
 });
 
 test('an idle session is sent its queue in order, one at a time, as it was written', async () => {
@@ -287,4 +289,20 @@ test('a session that is switching sandboxes takes the message later, with longer
   expect(pendingWaits()).toBe(1);
   await page.unmount();
   expect(pendingWaits()).toBe(0);
+});
+
+test('a queued registered extension command drains without a model while normal messages still wait', async () => {
+  await live('s1');
+  model = { currentProviderId: '', currentModelId: '' };
+  piClient.listCommands = (async () => ({ commands: [{ name: 'capture', source: 'extension' }] })) as never;
+  const loader = await mountHook(useCommandCatalog, '/repo');
+  await settle();
+  await loader.unmount();
+
+  await start();
+  await settle(() => {
+    queue('/capture now');
+    queue('hello');
+  });
+  expect([texts(), waiting()]).toEqual([['/capture now'], ['hello']]);
 });
