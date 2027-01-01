@@ -100,6 +100,7 @@ const setup = async ({ probe, main: mainAnswers, box: boxAnswers, startError, on
     idleStopMs,
     getServerPort: () => 3000,
     readRoots: ['/opt/node'],
+    tmpParent: dataDir,
     now: () => clock,
     setInterval: (run) => timers.push(run),
     clearInterval: () => {},

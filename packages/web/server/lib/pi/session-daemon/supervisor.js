@@ -457,7 +457,7 @@ export const createPiSessionDaemonSupervisor = ({
     // A log that cannot be opened only costs the daemon its log.
     let log = null;
     try { log = openSync(paths.logFile, 'a'); } catch {}
-    const daemon = { hasFailed: false };
+    const daemon = { hasFailed: false, hasExited: false };
     try {
       const child = spawn(target.command, target.args, {
         cwd,
@@ -467,6 +467,7 @@ export const createPiSessionDaemonSupervisor = ({
         env: target.env,
       });
       child.once?.('error', () => { daemon.hasFailed = true; });
+      child.once?.('exit', () => { daemon.hasExited = true; });
       child.unref();
       daemon.pid = child.pid;
     } catch {
@@ -484,11 +485,16 @@ export const createPiSessionDaemonSupervisor = ({
   const waitUntilReady = async (daemon, credential) => {
     const deadline = Date.now() + daemonReadyTimeoutMs;
     while (Date.now() < deadline) {
+      // Taken before the probe: a daemon records why it failed just before it
+      // ends, so only a probe begun after that is sure to read the reason.
+      const hadExited = daemon.hasExited;
       try {
         return await probe(credential);
       } catch (error) {
         if (daemon.hasFailed) throw new PiSessionDaemonUnavailableError('DAEMON_SPAWN_FAILED');
         if (PERMANENT_FAILURES.has(error.code)) throw error;
+        // A launcher stays as long as its daemon, so no answer will come now.
+        if (launch && hadExited) throw new PiSessionDaemonUnavailableError('SANDBOX_LAUNCH_FAILED');
         await wait(RETRY_DELAY_MS);
       }
     }
