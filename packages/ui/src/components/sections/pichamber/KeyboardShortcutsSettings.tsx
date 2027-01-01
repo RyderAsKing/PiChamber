@@ -6,9 +6,11 @@ import {
   SettingsFieldRow,
 } from '@/components/sections/shared/SettingsSection';
 import { useUIStore } from '@/stores/useUIStore';
+import { isDesktopShell } from '@/lib/desktop';
 import { cn } from '@/lib/utils';
 import {
   comboFromKeyEvent,
+  combosConflict,
   formatShortcutForDisplay,
   getCustomizableShortcutActions,
   getEffectiveShortcutCombo,
@@ -43,6 +45,8 @@ export const KeyboardShortcutsSettings: React.FC = () => {
   const [taken, setTaken] = React.useState<{ id: string; combo: ShortcutCombo; by: string } | null>(null);
   const [isRisky, setIsRisky] = React.useState(false);
 
+  const isBrowserRisky = (combo: ShortcutCombo): boolean => !isDesktopShell() && isRiskyBrowserShortcut(combo);
+
   const settle = (next: Record<string, ShortcutCombo>, id: string, risky = false) => {
     setOverrides(next);
     setDrafts((all) => without(all, id));
@@ -50,9 +54,9 @@ export const KeyboardShortcutsSettings: React.FC = () => {
     setIsRisky(risky);
   };
   const save = (id: string, combo: ShortcutCombo) => {
-    const by = ACTIONS.find((action) => action.id !== id && normalizeCombo(effectiveCombo(action.id, overrides)) === combo)?.id;
+    const by = ACTIONS.find((action) => action.id !== id && combosConflict(effectiveCombo(action.id, overrides), combo))?.id;
     if (by) setTaken({ id, combo, by });
-    else settle({ ...overrides, [id]: combo }, id, isRiskyBrowserShortcut(combo));
+    else settle({ ...overrides, [id]: combo }, id, isBrowserRisky(combo));
   };
 
   return (
@@ -86,7 +90,7 @@ export const KeyboardShortcutsSettings: React.FC = () => {
               type="button"
               size="xs"
               className="!font-normal"
-              onClick={() => settle({ ...overrides, [taken.by]: UNASSIGNED_SHORTCUT, [taken.id]: taken.combo }, taken.id, isRiskyBrowserShortcut(taken.combo))}
+              onClick={() => settle({ ...overrides, [taken.by]: UNASSIGNED_SHORTCUT, [taken.id]: taken.combo }, taken.id, isBrowserRisky(taken.combo))}
             >
               {"Overwrite"}
             </Button>
@@ -106,7 +110,7 @@ export const KeyboardShortcutsSettings: React.FC = () => {
           const isUnassigned = shown === '' || normalizeCombo(shown) === UNASSIGNED_SHORTCUT;
           return (
             <div key={id} className={cn("py-1.5", index > 0 && "border-t border-border/40")}>
-              <SettingsFieldRow label={labelOf(id)} alignEnd={false}>
+              <SettingsFieldRow label={labelOf(id)} alignEnd={false} controlClassName="flex-wrap">
                 <Input
                   readOnly
                   aria-label={`Shortcut: ${labelOf(id)}`}
@@ -134,9 +138,19 @@ export const KeyboardShortcutsSettings: React.FC = () => {
                   size="xs"
                   className="!font-normal"
                   onClick={() => save(id, draft)}
-                  disabled={draft === undefined || draft === normalizeCombo(effectiveCombo(id, overrides))}
+                  disabled={draft === undefined || combosConflict(draft, effectiveCombo(id, overrides))}
                 >
                   {"Save changes"}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  className="!font-normal"
+                  variant="ghost"
+                  onClick={() => settle({ ...overrides, [id]: UNASSIGNED_SHORTCUT }, id)}
+                  disabled={isUnassigned && draft === undefined}
+                >
+                  {"Clear"}
                 </Button>
                 <Button
                   type="button"

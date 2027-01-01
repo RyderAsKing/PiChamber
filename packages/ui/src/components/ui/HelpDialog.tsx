@@ -10,9 +10,11 @@ import { Icon } from "@/components/icon/Icon";
 import { useUIStore } from "@/stores/useUIStore";
 import {
   getEffectiveShortcutCombo,
+  getEffectiveShortcutPrefix,
   getShortcutAction,
   getModifierLabel,
   formatShortcutForDisplay,
+  UNASSIGNED_SHORTCUT,
 } from "@/lib/shortcuts";
 import type { IconName } from "@/components/icon/icons";
 
@@ -31,6 +33,12 @@ type ShortcutSection = {
 const renderShortcut = (id: string, fallbackCombo: string, overrides: Record<string, string>) => {
   const action = getShortcutAction(id);
   return action ? formatShortcutForDisplay(getEffectiveShortcutCombo(id, overrides)) : fallbackCombo;
+};
+
+const renderPrefixShortcut = (id: string, overrides: Record<string, string>) => {
+  const prefix = getEffectiveShortcutPrefix(id, overrides);
+  if (!prefix || prefix === UNASSIGNED_SHORTCUT) return 'Unassigned';
+  return `${formatShortcutForDisplay(prefix)} + 1…0`;
 };
 
 export const HelpDialog: React.FC = () => {
@@ -90,6 +98,18 @@ export const HelpDialog: React.FC = () => {
           keys: '',
         },
         {
+          id: 'cycle_favorite_model_forward',
+          descriptionKey: "Cycle favorite model forward",
+          icon: "ai-generate-2",
+          keys: '',
+        },
+        {
+          id: 'cycle_favorite_model_backward',
+          descriptionKey: "Cycle favorite model backward",
+          icon: "ai-generate-2",
+          keys: '',
+        },
+        {
           keys: [`Shift + Alt + ${mod} + N`],
           descriptionKey: "New Window (desktop only)",
           icon: "window",
@@ -143,12 +163,12 @@ export const HelpDialog: React.FC = () => {
         },
         {
           id: 'toggle_terminal',
-          descriptionKey: 'helpDialog.item.toggleTerminalDock',
+          descriptionKey: "Toggle terminal dock",
           icon: "window",
           keys: '',
         },
         {
-          keys: [`${mod} + 1...0`],
+          keys: [renderPrefixShortcut('switch_context_surface', shortcutOverrides)],
           descriptionKey: "Switch Context Panel Surface (number key)",
           icon: "layout-right",
         },
@@ -165,7 +185,7 @@ export const HelpDialog: React.FC = () => {
         },
         {
           id: 'toggle_services_menu',
-          descriptionKey: 'helpDialog.item.toggleServicesMenu',
+          descriptionKey: "Toggle services menu",
           icon: "stack",
           keys: '',
         },

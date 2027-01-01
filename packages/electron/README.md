@@ -19,7 +19,7 @@ Launch speed: the `pichamber-ui://` scheme allows V8 code caching (`codeCache` o
 - `deep-link-url.mjs` parses `pichamber://` links; `deep-links.mjs` runs them, holding those that arrive before the main window is ready (`ready-queue.mjs`).
 - `ipc.mjs`: every desktop command, the sender checks and `COMMANDS_SAFE_FOR_REMOTE`.
 - `desktop-preferences.mjs`, `settings-store.mjs`: desktop switches and the state file.
-- `app-menu.mjs`, `tray.mjs`, `quit.mjs`, `desktop-notifications.mjs`, `desktop-updates.mjs`: the native surfaces they name.
+- `app-menu.mjs` (`app-menu-template.mjs`), `tray.mjs`, `quit.mjs`, `desktop-notifications.mjs`, `desktop-updates.mjs`: the native surfaces they name.
 - `open-in-app.mjs`: "Open in…", with `mac-apps.mjs`, `windows-apps.mjs` and `linux-app-discovery.mjs` per platform and `process-launch.mjs` for spawning.
 
 Most modules without an `electron` import have a `node --test` file or smoke script; keep those free of it so they stay testable.

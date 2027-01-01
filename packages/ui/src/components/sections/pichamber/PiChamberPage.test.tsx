@@ -515,6 +515,49 @@ describe('Shortcuts', () => {
     expect([overrides(), wholePage.text().includes('can conflict')]).toEqual([{}, false]);
   });
 
+  test('Clear unassigns a shortcut directly and Reset restores it', async () => {
+    await open('shortcuts');
+    const usual = field('Focus input').value;
+    await inRow('Focus input', 'Clear');
+    expect([overrides(), field('Focus input').value]).toEqual([{ focus_input: '__unassigned__' }, 'Unassigned']);
+    await inRow('Focus input', 'Reset');
+    expect([overrides(), field('Focus input').value]).toEqual([{}, usual]);
+
+    const usualPrefix = field('Switch context panel surface').value;
+    await inRow('Switch context panel surface', 'Clear');
+    expect([overrides(), field('Switch context panel surface').value]).toEqual([
+      { switch_context_surface: '__unassigned__' },
+      'Unassigned',
+    ]);
+    await inRow('Switch context panel surface', 'Reset');
+    expect([overrides(), field('Switch context panel surface').value]).toEqual([{}, usualPrefix]);
+  });
+
+  test('browser-conflict warning warns on Ctrl+Tab in web and stays hidden in Desktop Electron', async () => {
+    await open('shortcuts');
+    await record('Cycle thinking', 'Tab', { ctrlKey: true });
+    await inRow('Cycle thinking', 'Save changes');
+    expect(wholePage.text()).toContain('This shortcut can conflict with browser defaults.');
+
+    const win = window as unknown as { __PICHAMBER_ELECTRON__?: { runtime: string } };
+    win.__PICHAMBER_ELECTRON__ = { runtime: 'electron' };
+    try {
+      await record('Cycle thinking', 'Tab', { ctrlKey: true, shiftKey: true });
+      await inRow('Cycle thinking', 'Save changes');
+      expect(wholePage.text()).not.toContain('This shortcut can conflict with browser defaults.');
+    } finally {
+      delete win.__PICHAMBER_ELECTRON__;
+    }
+  });
+
+  test('Ctrl+[ detects conflict with Cycle favorite model backward on non-macOS', async () => {
+    await open('shortcuts');
+    await record('Focus input', '[', { ctrlKey: true });
+    await inRow('Focus input', 'Save changes');
+    const asks = wholePage.select('[role=alert]').map((alert) => alert.textContent);
+    expect(asks[0]).toContain('is already used by "Cycle favorite model backward"');
+  });
+
   test('a command trigger is saved once it can be used', async () => {
     await open('shortcuts');
     const saved = () => useUIStore.getState().commandTriggers.map(({ label, command, args, combo }) => [label, command, args ?? '', combo ?? '']);
