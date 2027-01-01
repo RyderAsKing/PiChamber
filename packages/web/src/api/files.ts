@@ -139,6 +139,7 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
       const response = await post('/api/fs/write', {
         path: target,
         content,
+        ...(options?.allowOutsideWorkspace ? { allowOutsideWorkspace: true, outsideFileGrant: options.outsideFileGrant } : {}),
         ...(options && 'expectedRevision' in options ? { expectedRevision: options.expectedRevision ?? null } : {}),
         ...(options?.overwrite === true ? { overwrite: true } : {}),
       }, options?.directory);

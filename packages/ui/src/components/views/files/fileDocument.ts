@@ -2,7 +2,7 @@ import { toast } from '@/components/ui';
 import type { ExtraFolderAccess, FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
 import { isBinaryFile, isImageFile, isPdfFile, isSvgFile, looksLikeBinaryText } from '@/lib/fileTypes';
-import { getOutsideFileGrant } from '@/lib/outsideFileGrants';
+import { ensureOutsideFileGrant, getOutsideFileGrant } from '@/lib/outsideFileGrants';
 import { isFilePathWithinDirectory } from '@/lib/path-utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { sessionEvents } from '@/lib/sessionEvents';
@@ -99,6 +99,9 @@ export class FileDocument {
   get dirty() { return this.state.draft !== this.state.content; }
   /** Requests go to the server in use, so a file of another one must not send any. */
   private get reachable() { return getRuntimeKey() === this.runtimeKey; }
+  private get outsideWorkspaceSession() {
+    return useFilesViewTabsStore.getState().outsideWorkspaceByRoot[this.root] === true;
+  }
   /** A file outside the project opens with the desktop app's grant; without one the server decides. */
   get readOptions() {
     const outsideFileGrant = isFilePathWithinDirectory(this.path, this.root) ? undefined : getOutsideFileGrant(this.path);
@@ -107,7 +110,7 @@ export class FileDocument {
 
   /** What may be done with the file, by the server's answer to a request made with `options`. */
   private accessFrom(options: object, extraFolder: ExtraFolderAccess | null = null) {
-    return { extraFolder, readOnly: extraFolder === 'read' || 'outsideFileGrant' in options };
+    return { extraFolder, readOnly: extraFolder === 'read' || (!this.outsideWorkspaceSession && 'outsideFileGrant' in options) };
   }
 
   /** An editor shows the file until the returned function is called. */
@@ -140,6 +143,9 @@ export class FileDocument {
     if (this.state.status === 'failed') this.set({ status: 'loading', error: null });
     try {
       if (!this.reachable) return;
+      if (this.outsideWorkspaceSession && !isFilePathWithinDirectory(this.path, this.root)) {
+        await ensureOutsideFileGrant(this.path);
+      }
       const options = this.readOptions;
       const { content: raw, revision, extraFolder } = await this.files.readFile(this.path, options);
       if (load !== this.load || this.dirty) return;
@@ -204,7 +210,7 @@ export class FileDocument {
     this.set({ saving: true });
     try {
       const result = await this.files.writeFile(this.path, serializeEditorContent(draft, this.lineEnding), {
-        directory: this.root,
+        ...this.readOptions,
         ...(this.revision === undefined ? {} : { expectedRevision: this.revision }),
         ...(overwrite ? { overwrite } : {}),
       });

@@ -462,6 +462,8 @@ export interface FileStatResult {
 }
 
 export interface FileWriteOptions {
+  allowOutsideWorkspace?: boolean;
+  outsideFileGrant?: string;
   /** The project the file is opened in; without it, the folder in use. */
   directory?: string;
   /**

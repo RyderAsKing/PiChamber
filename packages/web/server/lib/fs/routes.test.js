@@ -288,6 +288,13 @@ describe('staying inside the project', () => {
     expect(await open('read', other)).toMatchObject({ status: 400, body: { error: 'Outside workspace file grant does not match requested path' } });
     expect((await open('stat', secret())).status).toBe(400);
     expect((await open('read', secret(), 'made-up')).status).toBe(400);
+
+    const granted = await api.post('grant', { path: secret() });
+    expect(granted.status).toBe(200);
+    const sessionGrant = granted.body.outsideFileGrant;
+    expect(await api.post('write', { path: secret(), content: 'updated', allowOutsideWorkspace: true, outsideFileGrant: sessionGrant })).toMatchObject({ status: 200, body: { success: true } });
+    expect(await fsPromises.readFile(secret(), 'utf8')).toBe('updated');
+    expect((await api.post('write', { path: other, content: 'wrong', allowOutsideWorkspace: true, outsideFileGrant: sessionGrant })).status).toBe(400);
     await expect(mintOutsideFileGrant(outside)).rejects.toThrow('require a file path');
   });
 });

@@ -26,6 +26,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
     - `GET /api/fs/read`
     - `GET /api/fs/stat`
     - `GET /api/fs/raw`
+    - `POST /api/fs/grant`
     - `GET /api/fs/project-icon`
     - `GET /api/fs/serve/<project directory, base64url>/<path in it>`: a page for the Files preview. The project is part of the path so that the page's relative links keep it; without one the server would only know its own cwd. A `.<pass>` may follow the project (see `../ui-auth/DOCUMENTATION.md`). Only files inside the project are served here, not PiChamber's config or other worktrees, because the page's own scripts can ask too.
     - `POST /api/fs/write`
@@ -35,6 +36,7 @@ Own filesystem API behavior for the web server runtime, including workspace-boun
     - `GET /api/fs/list`
     - `GET /api/fs/find`
   - Enforces workspace boundary checks with active project + worktree fallback support. An explicit `directory` query is authoritative over a stale runtime directory header, which lets user-confirmed directory-browser operations and project-local optional configuration probes scope themselves to the selected directory. `optional=true` converts only a missing file to an empty success; it never bypasses workspace policy.
+  - Outside file grants. `POST /api/fs/grant` mints a read/write grant for one existing file. `write` accepts `allowOutsideWorkspace` with the matching `outsideFileGrant`; other operations keep workspace policy.
   - Extra folders. `extraFoldersFor(directory)` (from the sandbox manager, `../pi/sandbox/DOCUMENTATION.md`) names the folders outside a sandboxed project its sessions may use. `read`, `stat`, `raw` and `write` also accept a file whose real path is in one, reached through a link in the project or by its own path; `write` needs `readWrite`. `read` then returns `x-pichamber-extra-folder: read|readWrite` (exposed by the CORS policy) and `stat` the same as `extraFolder`, so clients know what they may edit. Real paths decide, so a link in an extra folder leads nowhere else. `serve`, `find`, `mkdir`, `delete` and `rename` stay inside the project: a served page's own scripts could read whatever `serve` allows.
 - `createFsSearchRuntime({ fsPromises, path, spawn, resolveGitBinaryForSpawn, gitCheckIgnoreTimeoutMs })` from `search.js`
   - Returns `{ searchFilesystemFiles(rootPath, options), gitIgnoredNames(directory, names) }`. The directory list uses the second and shows every file when the check fails.

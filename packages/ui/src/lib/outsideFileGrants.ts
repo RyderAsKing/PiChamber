@@ -1,6 +1,7 @@
 import { requestExistingFileAccess } from '@/lib/desktop';
 import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 
 const GRANT_TTL_MS = 10 * 60 * 1000;
 const grantsByPath = new Map<string, { outsideFileGrant: string; expiresAt: number }>();
@@ -16,12 +17,22 @@ export const getOutsideFileGrant = (path: string): string | undefined => {
  * needs no grant, and with one it could not be edited, so a grant from before is dropped.
  */
 export const readFileState = async (path: string, directory: string): Promise<'exists' | 'missing' | 'unavailable'> => {
+  const requestedPath = normalizeFilePath(path);
+  if (!requestedPath || !directory) return 'unavailable';
+  const outsideSession = useFilesViewTabsStore.getState().outsideWorkspaceByRoot[directory] === true;
+  const outsideFileGrant = outsideSession && !isFilePathWithinDirectory(requestedPath, directory)
+    ? await ensureOutsideFileGrant(requestedPath)
+    : undefined;
   try {
-    const params = new URLSearchParams({ path, optional: 'true', directory });
+    const params = new URLSearchParams({ path: requestedPath, optional: 'true', directory });
+    if (outsideFileGrant) {
+      params.set('allowOutsideWorkspace', 'true');
+      params.set('outsideFileGrant', outsideFileGrant);
+    }
     const response = await runtimeFetch(`/api/fs/stat?${params}`, { cache: 'no-store' });
     if (!response.ok) return 'unavailable';
     if ((await response.json() as { exists?: unknown }).exists === false) return 'missing';
-    grantsByPath.delete(normalizeFilePath(path));
+    if (!outsideFileGrant) grantsByPath.delete(requestedPath);
     return 'exists';
   } catch {
     return 'unavailable';
@@ -48,4 +59,29 @@ export const ensureOutsideFileGrantForDesktop = async (
   grantsByPath.set(normalizeFilePath(grantedPath), entry);
   grantsByPath.set(requestedPath, entry);
   return outsideFileGrant;
+};
+
+/** Mints a read-write grant for one outside file through the server. */
+export const ensureOutsideFileGrant = async (path: string): Promise<string | undefined> => {
+  const requestedPath = normalizeFilePath(path);
+  if (!requestedPath) return undefined;
+
+  const existing = getOutsideFileGrant(requestedPath);
+  if (existing) return existing;
+
+  const response = await runtimeFetch('/api/fs/grant', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: requestedPath }),
+  });
+  if (!response.ok) return undefined;
+
+  const answer = await response.json().catch(() => null) as { path?: unknown; outsideFileGrant?: unknown } | null;
+  if (typeof answer?.outsideFileGrant !== 'string' || !answer.outsideFileGrant) return undefined;
+
+  const grantedPath = typeof answer.path === 'string' ? answer.path : requestedPath;
+  const entry = { outsideFileGrant: answer.outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS };
+  grantsByPath.set(normalizeFilePath(grantedPath), entry);
+  grantsByPath.set(requestedPath, entry);
+  return entry.outsideFileGrant;
 };
