@@ -41,7 +41,8 @@ copy.
   picker — not an atomic delete. The `@` stays in the box: a message or
   follow-up that leaves it names picked and dropped files by their plain path
   (`mentionsAsPaths`), because Pi's file tools take a leading `@` as part of the
-  name. A typed `@name` is sent as written, since it can be a package.
+  name. A name that starts with `#` goes as `./#name`, which no snippet matches.
+  A typed `@name` is sent as written, since it can be a package.
 - `prefixTokens.ts` — `/` invocations and `#snippet`. Scanning is deliberately
   generous; **membership in the command catalog is the authority**, not the
   pattern. An unknown `/token` stays plain prose. `/` allows `:` for native

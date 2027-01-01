@@ -107,13 +107,20 @@ const AFTER_MENTION = /^(?:$|\.(?![\p{L}\p{N}_])|[^\p{L}\p{N}_./\\@-])/u;
  * `@src` folder. Only picked names: a typed `@scope/package` is not a file.
  */
 export function mentionsAsPaths(text: string, confirmedMentions: ReadonlySet<string>): string {
-    const paths = [...confirmedMentions].filter(Boolean);
-    if (paths.length === 0) return text;
-    return text.replace(/@/g, (at, index: number) => {
-        if (!isMentionBoundary(text, index)) return at;
-        const rest = text.slice(index + 1);
-        return paths.some((path) => rest.startsWith(path) && AFTER_MENTION.test(rest.slice(path.length))) ? '' : at;
-    });
+    // The longest first: `notes @a.md` is one file, also when `a.md` was picked too.
+    const paths = [...confirmedMentions].filter(Boolean).sort((a, b) => b.length - a.length);
+    let result = '';
+    let copied = 0;
+    for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', Math.max(at + 1, copied))) {
+        if (!isMentionBoundary(text, at)) continue;
+        const start = at + 1;
+        const path = paths.find((name) => text.startsWith(name, start) && AFTER_MENTION.test(text.slice(start + name.length)));
+        if (!path) continue;
+        // `#sig.md` on its own would be read as the snippet `#sig`.
+        result += text.slice(copied, at) + (path.startsWith('#') ? './' : '') + path;
+        copied = start + path.length;
+    }
+    return result + text.slice(copied);
 }
 
 /**

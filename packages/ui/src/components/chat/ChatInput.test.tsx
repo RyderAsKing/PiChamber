@@ -664,13 +664,15 @@ test('a snippet is written out in the message that is sent', async () => {
   const list = deferred<{ snippets: object[] }>();
   listSnippets = () => list.promise;
   await open();
-  await type('bye #sig ');
+  await type('bye #sig @');
+  // A picked file is not a snippet, whatever its name.
+  await settle(() => menu.onFileSelect({ name: '#sig.md', path: '/repo/#sig.md' } as never));
   // The message waits for the list, once however often Enter is pressed.
   await press('Enter');
   await press('Enter');
-  expect([sent(), text]).toEqual([[], 'bye #sig ']);
+  expect([sent(), text]).toEqual([[], 'bye #sig @#sig.md ']);
   await settle(() => list.resolve({ snippets: snippet }));
-  expect(sent()).toEqual(['prompt bye Best, R ']);
+  expect(sent()).toEqual(['prompt bye Best, R ./#sig.md ']);
   expect(text).toBe('');
 });
 
