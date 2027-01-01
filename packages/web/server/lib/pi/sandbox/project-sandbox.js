@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { lstat, mkdir, readlink, rm, stat, symlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { isPathInside } from '../../path-inside.js';
@@ -98,6 +98,43 @@ const ensureSymlink = async (linkPath, target) => {
   await symlink(target, linkPath);
 };
 
+const isOwnPrivateFolder = async (path) => {
+  const info = await lstat(path);
+  return info.isDirectory() && info.uid === process.getuid() && (info.mode & 0o077) === 0;
+};
+
+/**
+ * The project's private temp folder. nono binds Unix sockets below `TMPDIR`,
+ * and with command policies on Linux their names leave it 28 bytes, so it
+ * cannot sit in the data folder. Every user can write `/tmp`, so the name is
+ * random, and `recordFile` (out of the sandbox's reach) keeps it: the path is
+ * part of the launch identity, and a new one would replace a running daemon.
+ */
+const ensureTmpDir = async (recordFile, tmpParent) => {
+  const parent = realpathOr(tmpParent);
+  const recorded = await readFile(recordFile, 'utf8').catch((error) => {
+    if (error?.code === 'ENOENT') return '';
+    throw error;
+  });
+  if (dirname(recorded) === parent && /^pcs-[A-Za-z0-9]{6}$/.test(basename(recorded))) {
+    // The system may have cleaned it up. Never adopt what took its place.
+    await mkdir(recorded, { mode: 0o700 }).catch((error) => {
+      if (error?.code !== 'EEXIST') throw error;
+    });
+    if (await isOwnPrivateFolder(recorded)) return recorded;
+  }
+  const created = await mkdtemp(join(parent, 'pcs-'));
+  const temporary = `${recordFile}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, created, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, recordFile);
+  } catch (error) {
+    await Promise.all([temporary, created].map((path) => rm(path, { recursive: true, force: true })));
+    throw error;
+  }
+  return created;
+};
+
 /**
  * Build the launch request for one sandboxed project: grants, network,
  * the shadow Pi agent folder and the private temp folder. Creates the
@@ -111,6 +148,7 @@ export const prepareProjectSandbox = async ({
   worktreeDirs = [],
   serverPort,
   readRoots = resolveDaemonReadRoots(),
+  tmpParent = '/tmp',
   extraFolders = [],
   allowHosts = [],
   allowLocalPorts = [],
@@ -157,7 +195,6 @@ export const prepareProjectSandbox = async ({
   // folder, for one). The shadow's own `sessions` entry is a link to here,
   // and the sandbox may only read here.
   const sessionLinksDir = join(sandboxRoot, 'sessions');
-  const tmpDir = join(sandboxRoot, 'tmp');
   // A cache of its own: the user's cache folders hold code that tools
   // outside the sandbox run later (browser builds, package managers), so
   // the sandbox is never given them.
@@ -165,7 +202,8 @@ export const prepareProjectSandbox = async ({
   // The project's own lease folder. The shared one holds every other
   // project's live sessions and is not granted.
   const leaseDir = scopedLeaseDir(agentDir, projectKey);
-  await Promise.all([shadowDir, sessionLinksDir, tmpDir, cacheDir, leaseDir].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
+  await Promise.all([shadowDir, sessionLinksDir, cacheDir, leaseDir].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
+  const tmpDir = await ensureTmpDir(join(sandboxRoot, 'tmp-path'), tmpParent);
 
   const grants = [
     { kind: 'readWrite', path: projectRoot },

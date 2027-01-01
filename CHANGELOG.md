@@ -6,6 +6,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 
 ## [Unreleased]
 
+- **Sandboxes start with command policies in the nono profile (#384).** On Linux, a custom profile with `command_policies` failed with "path must be shorter than SUN_LEN", because the project's temp folder had too long a path. Each sandboxed project now gets a short private temp folder in `/tmp`. When nono refuses to start, PiChamber says so at once instead of waiting 45 seconds.
 - **A first launch shows where to start.** The empty sidebar repeated New session and said nothing else. It now asks for your first folder, with an Add folder button at its foot, and says so plainly when a folder has no sessions yet or only archived ones.
 - **New sessions on Windows keep what you set before sending.** The first message could start a fresh session instead of using the one you had prepared, which lost anything extensions had set there, such as a mode. This happened when the browser and Pi wrote the same folder path differently.
 - **Enhanced packages are described correctly.** A marketplace page said PiChamber does not load the extra features of packages made for it. It does, and the page now says so.
