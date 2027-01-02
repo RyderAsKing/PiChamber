@@ -1,4 +1,5 @@
 import { toast } from '@/components/ui';
+import { getCachedCommandCatalog } from '@/stores/useCommandCatalogStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useMessageQueueStore, type MessageQueueTarget } from '@/stores/messageQueueStore';
 import { isQueuedSendUnconfirmedError } from '@/stores/queuedSendReceipt';
@@ -6,7 +7,7 @@ import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { attachmentsForSend } from './buildOutgoingMessage';
 import { reportSendFailure } from './sendFailure';
-import { localCommandName, runLocalCommand } from './slashCommands';
+import { isRegisteredExtensionCommand, localCommandName, runLocalCommand } from './slashCommands';
 
 const UNCONFIRMED = 'Follow-up status uncertain. Check status before retrying.';
 
@@ -32,7 +33,9 @@ export async function sendFollowUpNow(target: MessageQueueTarget, messageId: str
         const { currentProviderId, currentModelId } = useConfigStore.getState();
         const providerID = entry.sendConfig?.providerID ?? currentProviderId;
         const modelID = entry.sendConfig?.modelID ?? currentModelId;
-        if (!providerID || !modelID) {
+        const isExtensionCommand = (entry.attachments?.length ?? 0) === 0
+            && isRegisteredExtensionCommand(entry.content, getCachedCommandCatalog(target.directory));
+        if ((!providerID || !modelID) && !isExtensionCommand) {
             toast.error('Select a provider and model before sending a message.');
             return;
         }

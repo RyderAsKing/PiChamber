@@ -12,7 +12,8 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { normalizePath } from '@/lib/pathNormalization';
 import { toast } from '@/components/ui';
 import { useSnippetsStore } from '@/stores/useSnippetsStore';
-import { localCommandName, runLocalCommand } from '@/components/chat/composer/submit/slashCommands';
+import { isRegisteredExtensionCommand, localCommandName, runLocalCommand } from '@/components/chat/composer/submit/slashCommands';
+import { getCachedCommandCatalog } from '@/stores/useCommandCatalogStore';
 
 /** Hydration-demand backoff lives in the per-target failure map under this
  *  sentinel message id, reusing the bounded backoff and retry scheduler.
@@ -308,7 +309,9 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
       const { providerID, modelID } = captured?.providerID && captured.modelID
         ? captured
         : resolveSessionSendModel(sessionId);
-      if (!providerID || !modelID) {
+      const isExtensionCommand = (claimed.attachments?.length ?? 0) === 0
+        && isRegisteredExtensionCommand(claimed.content, getCachedCommandCatalog(target.directory));
+      if ((!providerID || !modelID) && !isExtensionCommand) {
         // Legacy queues may predate captured send configuration. Config
         // hydration is asynchronous, so retry instead of stranding the item
         // until an unrelated status or directory update happens. This retry
@@ -338,7 +341,7 @@ export function useQueuedMessageAutoSend(enabledOrOptions?: boolean | { enabled?
         // stable queue id travels as operationId so a receipt check can
         // reconcile an uncertain delivery, never as an automatic retry.
         const text = await useSnippetsStore.getState().expandText(claimed.content, target.directory);
-        await useSessionUIStore.getState().sendMessage(text, { providerID, modelID, variant: captured?.variant }, {
+        await useSessionUIStore.getState().sendMessage(text, { providerID: providerID ?? '', modelID: modelID ?? '', variant: captured?.variant }, {
           attachments: claimed.attachments ?? [],
           target,
           delivery: 'followUp',
