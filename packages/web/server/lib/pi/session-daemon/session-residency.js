@@ -8,6 +8,7 @@ import { isPathInside } from '../../path-inside.js';
 import { redactAttachmentPaths } from './attachments.js';
 import { invalidArgument, isId } from './ipc-protocol.js';
 import { createSessionRuntimeRegistry } from './runtime-registry.js';
+import { trackSessionCompaction } from './session-activity.js';
 import { createSessionIdle } from './session-idle.js';
 import { validatePiSessionJsonlFile } from './session-jsonl.js';
 import { getSessionLivenessRegistry } from './session-liveness.js';
@@ -59,6 +60,9 @@ export const createSessionResidency = ({
       await leases.acquire(next);
       await leases.release(previous);
     },
+    // Every runtime session, daemon-compacted or extension-compacted, marks its
+    // request through the same instance method before Pi can settle the run.
+    onSessionFollowed: ({ sessionId, session }) => trackSessionCompaction(session, sessionId, activity),
   });
   // The runtime of the session in use, and the last such session, which a
   // request that names no session means once its runtime is gone.

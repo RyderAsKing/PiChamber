@@ -7,9 +7,59 @@ import { createStreamedText } from './attachments.js';
 // still show how long it took. Bounded for the whole daemon.
 const MAX_COMPLETED_TOOL_TIMINGS = 2048;
 
+// Sessions whose `compact()` is already marked, so rebinding never wraps twice.
+const trackedCompactions = new WeakSet();
+
+/**
+ * Mark a session's `compact()` as a manual compaction request while its promise
+ * runs. Pi 1.9.0 awaits `abort()` before emitting `compaction_start`, so the
+ * interrupted run can settle first; `settle` retains user-turn ownership while
+ * that request is pending, and the marker clears on success, rejection,
+ * cancellation, a synchronous throw, or a non-promise result. Once settled,
+ * `endCompactionRequest` releases the retained ownership if compaction ended
+ * without a continuation run.
+ */
+export const trackSessionCompaction = (session, sessionId, activity) => {
+  const compact = session?.compact;
+  if (!session || typeof compact !== 'function' || trackedCompactions.has(session)) return;
+  trackedCompactions.add(session);
+  session.compact = function (...args) {
+    const request = activity.beginCompactionRequest(sessionId);
+    const end = () => activity.endCompactionRequest(sessionId, request, session);
+    let result;
+    try {
+      result = compact.apply(this, args);
+    } catch (error) {
+      end();
+      throw error;
+    }
+    if (typeof result?.then !== 'function') {
+      end();
+      return result;
+    }
+    return result.then(
+      (value) => {
+        end();
+        return value;
+      },
+      (error) => {
+        end();
+        throw error;
+      },
+    );
+  };
+};
+
 const newState = () => ({
   retry: undefined,
   compaction: undefined,
+  /**
+   * Manual compaction requests in flight before `compaction_start`, each
+   * `{ owner }` with the user-message id it started under.
+   */
+  compactionRequests: new Set(),
+  /** Bumped on unload so release tasks scheduled before it do nothing. */
+  compactionReleaseEpoch: 0,
   runStartedAt: undefined,
   /** The extension command running for a sent input, as `{ name }`. */
   command: undefined,
@@ -37,6 +87,8 @@ const newState = () => ({
   /** The folder moves to another daemon: dispose at the next idle edge. */
   releaseRequested: false,
 });
+
+const activeCompactionPhase = (phase) => ['running', 'retrying'].includes(phase);
 
 export const createSessionActivity = ({ publish }) => {
   const states = new Map();
@@ -99,7 +151,38 @@ export const createSessionActivity = ({ publish }) => {
       state.runStartedAt ??= Date.now();
       publishLifecycle(sessionId, directory, { state: 'busy', ...fields, runStartedAt: state.runStartedAt });
     },
-    isCompacting: (sessionId) => ['running', 'retrying'].includes(of(sessionId).compaction?.phase),
+    isCompacting: (sessionId) => activeCompactionPhase(of(sessionId).compaction?.phase),
+    /** Mark a manual compaction request before Pi emits `compaction_start`. */
+    beginCompactionRequest(sessionId) {
+      const state = of(sessionId);
+      const request = { owner: state.userMessageId };
+      state.compactionRequests.add(request);
+      return request;
+    },
+    /**
+     * Clear a manual compaction request and, once the caller's settlement
+     * reaction had a chance to start a genuine continuation, release any user
+     * ownership retained for it. Two microtask hops let a continuation started
+     * synchronously from `await session.compact()` or its `.then()`/`.catch()`
+     * set `session.isStreaming` before ownership is released; nothing here waits
+     * on a timer, so a later independent run cannot inherit the owner.
+     */
+    endCompactionRequest(sessionId, request, session) {
+      const state = states.get(sessionId);
+      if (!state || !state.compactionRequests.delete(request)) return;
+      const epoch = state.compactionReleaseEpoch;
+      const current = () => states.get(sessionId) === state && state.compactionReleaseEpoch === epoch;
+      queueMicrotask(() => {
+        if (!current()) return;
+        queueMicrotask(() => {
+          if (!current() || request.owner === undefined || state.userMessageId !== request.owner) return;
+          if (state.compactionRequests.size > 0 || activeCompactionPhase(state.compaction?.phase)) return;
+          if (session?.isStreaming || session?.isCompacting) return;
+          state.userMessageId = undefined;
+        });
+      });
+    },
+    isCompactionRequested: (sessionId) => of(sessionId).compactionRequests.size > 0,
     publishCompaction(sessionId, directory, compaction) {
       of(sessionId).compaction = compaction;
       publish('session.compaction', compaction, sessionId, directory);
@@ -150,7 +233,10 @@ export const createSessionActivity = ({ publish }) => {
 
     /** The runtime is gone but the session is not: it can be opened again. */
     unload(sessionId) {
-      Object.assign(of(sessionId), {
+      const state = of(sessionId);
+      state.compactionRequests.clear();
+      state.compactionReleaseEpoch += 1;
+      Object.assign(state, {
         compaction: undefined,
         clientModelChanges: 0,
         extensionModelSequence: undefined,
