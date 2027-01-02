@@ -112,16 +112,21 @@ describe('sessionMru', () => {
     recordSessionVisit('a');
     expect(listRecentCandidateSessions(undefined, NOW).map((s) => s.id)).toEqual(['a', 'c', 'b']);
 
-    // From a draft (currentSessionId === null), Ctrl+Tab jumps to top recent ('a') and closes ArchiveView.
+    // From a draft (currentSessionId === null), both Next and Previous jump to top recent ('a') and close ArchiveView.
     useUIStore.setState({ isArchivePageOpen: true });
     useSessionUIStore.setState({ currentSessionId: null, currentSessionDirectory: null });
     expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
     expect(current()).toBe('a');
     expect(useUIStore.getState().isArchivePageOpen).toBe(false);
     releaseKey('Control');
+
+    useSessionUIStore.setState({ currentSessionId: null, currentSessionDirectory: null });
+    expect(stepRecentSession(-1, 'ctrl+shift+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('a');
+    releaseKey('Control');
   });
 
-  test('isolates stacks per runtime and supports custom hold modifiers (e.g. Alt+]) as well as external-navigation cancellation', async () => {
+  test('isolates stacks per runtime, commits landed session on external navigation mid-walk, and commits on draft navigation', async () => {
     await seed();
     recordSessionVisit('a', 'runtime-a');
     recordSessionVisit('b', 'runtime-b');
@@ -129,26 +134,68 @@ describe('sessionMru', () => {
     expect(listRecentCandidateSessions('runtime-b', NOW)[0]?.id).toBe('b');
 
     recordSessionVisit('a');
+    recordSessionVisit('b');
     recordSessionVisit('c');
     useSessionUIStore.setState({ currentSessionId: 'c', currentSessionDirectory: '/work/beta' });
 
-    // Custom Alt+] commits on Alt release.
+    // Custom Alt+] commits on Alt release; wrong modifier does not commit.
+    // External navigation to 'a' mid-walk commits landed 'b' first -> [a, b, c], so next Ctrl+Tab bounces to 'b'.
     expect(stepRecentSession(1, 'alt+]', { now: NOW })).toBe(true);
-    expect(current()).toBe('a');
+    expect(current()).toBe('b');
     releaseKey('Control'); // Wrong modifier does not commit.
-    // An unrelated external visit cancels the walk and promotes 'b' to the top.
-    recordSessionVisit('b');
-    expect(listRecentCandidateSessions(undefined, NOW)[0]?.id).toBe('b');
+    recordSessionVisit('a');
+    expect(listRecentCandidateSessions(undefined, NOW).map((s) => s.id)).toEqual(['a', 'b', 'c']);
+
+    useSessionUIStore.setState({ currentSessionId: 'a', currentSessionDirectory: '/work/alpha' });
+    expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('b');
+    releaseKey('Control');
 
     // Navigating to a draft (null) mid-walk commits the landed session and clears the walk.
     useSessionUIStore.setState({ currentSessionId: 'b', currentSessionDirectory: '/work/alpha' });
     expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
-    expect(current()).toBe('c');
+    expect(current()).toBe('a');
     recordSessionVisit(null);
     useSessionUIStore.setState({ currentSessionId: null, currentSessionDirectory: null });
     expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
-    expect(current()).toBe('c');
+    expect(current()).toBe('a');
     commitRecentSessionWalk();
+  });
+
+  test('archiving the landed session mid-walk steps to the adjacent live candidate in either direction with wrap-around', async () => {
+    pi.add('a', { title: 'A', directory: '/work/alpha', createdAt: NOW - 40_000, updatedAt: NOW - 40_000 });
+    pi.add('b', { title: 'B', directory: '/work/alpha', createdAt: NOW - 30_000, updatedAt: NOW - 30_000 });
+    pi.add('c', { title: 'C', directory: '/work/alpha', createdAt: NOW - 20_000, updatedAt: NOW - 20_000 });
+    pi.add('d', { title: 'D', directory: '/work/alpha', createdAt: NOW - 10_000, updatedAt: NOW - 10_000 });
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha']);
+
+    // Order is [a, b, c, d]. Walk from a -> b, archive b mid-walk -> forward must land on c (not skip to d).
+    for (const id of ['d', 'c', 'b', 'a']) recordSessionVisit(id);
+    useSessionUIStore.setState({ currentSessionId: 'a', currentSessionDirectory: '/work/alpha' });
+    expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('b');
+
+    pi.sessions.get('b')!.archived = true;
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha']);
+    expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('c');
+    releaseKey('Control');
+
+    // Backward when middle candidate 'c' is archived while landed on it (order [c, a, d] -> archive c at cursor 0 -> backward wraps to d).
+    expect(listRecentCandidateSessions(undefined, NOW).map((s) => s.id)).toEqual(['c', 'a', 'd']);
+    useSessionUIStore.setState({ currentSessionId: 'a', currentSessionDirectory: '/work/alpha' });
+    expect(stepRecentSession(-1, 'ctrl+shift+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('c');
+    pi.sessions.get('c')!.archived = true;
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha']);
+    expect(stepRecentSession(-1, 'ctrl+shift+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('d');
+    // Archiving the last candidate ('d') mid-walk wraps a forward step cleanly to the first live candidate ('a').
+    pi.sessions.get('d')!.archived = true;
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha']);
+    expect(stepRecentSession(1, 'ctrl+tab', { now: NOW })).toBe(true);
+    expect(current()).toBe('a');
+    releaseKey('Control');
   });
 
   test('shouldYieldRecentSessionKey yields to terminal, dialogs, overlays, and defaultPrevented, but works in composer', () => {

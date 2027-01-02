@@ -58,7 +58,7 @@ export function recordSessionVisit(
       return;
     }
     // An unrelated navigation (click, notification, folder switch) ended the walk.
-    activeWalk = null;
+    commitRecentSessionWalk();
   }
   promoteInStack(runtimeKey, sessionId);
 }
@@ -164,9 +164,11 @@ export function stepRecentSession(
     const startIndex = currentId ? candidates.findIndex((session) => session.id === currentId) : -1;
     if (candidates.length === 1 && startIndex === 0) return false;
 
-    const nextIndex = startIndex < 0
-      ? (direction === 1 ? 0 : candidates.length - 1)
-      : (startIndex + direction + candidates.length) % candidates.length;
+    const nextIndex = currentId === null
+      ? 0
+      : startIndex < 0
+        ? (direction === 1 ? 0 : candidates.length - 1)
+        : (startIndex + direction + candidates.length) % candidates.length;
     const next = candidates[nextIndex];
     if (!next) return false;
 
@@ -179,10 +181,15 @@ export function stepRecentSession(
     };
   } else {
     const currentId = activeWalk.expectedSessionId;
-    const liveCandidates = activeWalk.candidates.filter((session) => {
+    const liveCandidates: Session[] = [];
+    let precedingLiveCount = 0;
+    for (let index = 0; index < activeWalk.candidates.length; index += 1) {
+      const session = activeWalk.candidates[index];
       const record = catalog.byId.get(session.id);
-      return Boolean(record && !record.archived);
-    });
+      if (!record || record.archived) continue;
+      if (index < activeWalk.cursor) precedingLiveCount += 1;
+      liveCandidates.push(session);
+    }
     if (liveCandidates.length === 0) {
       activeWalk = null;
       return false;
@@ -190,8 +197,11 @@ export function stepRecentSession(
     const currentIndex = liveCandidates.findIndex((session) => session.id === currentId);
     if (liveCandidates.length === 1 && currentIndex === 0) return false;
 
-    const baseIndex = currentIndex >= 0 ? currentIndex : Math.min(activeWalk.cursor, liveCandidates.length - 1);
-    const nextIndex = (baseIndex + direction + liveCandidates.length) % liveCandidates.length;
+    const nextIndex = currentIndex >= 0
+      ? (currentIndex + direction + liveCandidates.length) % liveCandidates.length
+      : direction === 1
+        ? precedingLiveCount % liveCandidates.length
+        : (precedingLiveCount - 1 + liveCandidates.length) % liveCandidates.length;
     const next = liveCandidates[nextIndex];
     if (!next) return false;
 
