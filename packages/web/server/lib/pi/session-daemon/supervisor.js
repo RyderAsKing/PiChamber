@@ -35,12 +35,19 @@ class PiSessionDaemonUnavailableError extends Error {
   }
 }
 
-const endpointTooLongError = (code, platform, { endpointOverrideTooLong = false, runtimeDirTooLong = false } = {}) => {
+const endpointTooLongError = (
+  code,
+  platform,
+  { endpointOverrideTooLong = false, runtimeDirTooLong = false, hasRuntimeDirOverride = false } = {},
+) => {
+  const runtimeAdvice = hasRuntimeDirOverride
+    ? 'set a shorter XDG_RUNTIME_DIR (or unset it if PICHAMBER_DATA_DIR fits)'
+    : 'set a shorter PICHAMBER_DATA_DIR or XDG_RUNTIME_DIR';
   const advice = endpointOverrideTooLong && runtimeDirTooLong
-    ? 'Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT and set a shorter XDG_RUNTIME_DIR or PICHAMBER_DATA_DIR.'
+    ? `Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT and ${runtimeAdvice}.`
     : endpointOverrideTooLong
       ? 'Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT.'
-      : 'Set a shorter XDG_RUNTIME_DIR or PICHAMBER_DATA_DIR.';
+      : `${runtimeAdvice[0].toUpperCase()}${runtimeAdvice.slice(1)}.`;
   return new PiSessionDaemonUnavailableError(
     code,
     `The Pi session daemon socket path exceeds the ${maxUnixSocketPathBytes(platform)}-byte Unix socket limit. ${advice}`,
@@ -157,12 +164,13 @@ export const createPiSessionDaemonSupervisor = ({
   const openUrlTooLong = exceedsUnixSocketPathLimit(paths.openUrlSocket, platform);
   if (endpointTooLong || openUrlTooLong) {
     const hasEndpointOverride = Boolean(env?.PICHAMBER_PI_SESSION_DAEMON_ENDPOINT?.trim());
+    const hasRuntimeDirOverride = Boolean(env?.XDG_RUNTIME_DIR?.trim());
     const endpointOverrideTooLong = hasEndpointOverride && endpointTooLong;
     const runtimeDirTooLong = openUrlTooLong || (endpointTooLong && !hasEndpointOverride);
     throw endpointTooLongError(
       launch ? 'SANDBOX_ENDPOINT_TOO_LONG' : 'DAEMON_ENDPOINT_TOO_LONG',
       platform,
-      { endpointOverrideTooLong, runtimeDirTooLong },
+      { endpointOverrideTooLong, runtimeDirTooLong, hasRuntimeDirOverride },
     );
   }
   const offlineMode = offline === true || isEnvFlagEnabled(env?.PICHAMBER_OFFLINE);
