@@ -112,6 +112,37 @@ describe('files on this computer', () => {
     expect([await readFileState('/shared/a.txt', '/repo'), getOutsideFileGrant('/shared/a.txt')]).toEqual(['exists', undefined]);
   });
 
+  test('session grants clear without removing desktop grants', async () => {
+    const { ensureOutsideFileGrant, ensureOutsideFileGrantForDesktop, clearSessionOutsideFileGrants, getOutsideFileGrant } = await import('./outsideFileGrants');
+    const { useFilesViewTabsStore } = await import('@/stores/useFilesViewTabsStore');
+    useFilesViewTabsStore.getState().setOutsideWorkspace('/repo', true);
+    setGlobal('fetch', async (input: RequestInfo | URL) => Response.json(
+      String(input).includes('/api/fs/grant')
+        ? { path: '/shared/a.txt', outsideFileGrant: 'grant-session' }
+        : { exists: true },
+    ));
+    await ensureOutsideFileGrant('/shared/a.txt');
+    expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-session');
+    answer = () => ({ path: '/shared/a.txt', outsideFileGrant: 'grant-desktop' });
+    await ensureOutsideFileGrantForDesktop('/shared/a.txt', '/repo');
+    expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-session');
+    clearSessionOutsideFileGrants();
+    expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-desktop');
+    useFilesViewTabsStore.getState().clearOutsideWorkspace();
+  });
+
+  test('a grant response that arrives after clearing is ignored', async () => {
+    const { ensureOutsideFileGrant, clearSessionOutsideFileGrants, getOutsideFileGrant } = await import('./outsideFileGrants');
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    setGlobal('fetch', () => pending);
+    const request = ensureOutsideFileGrant('/shared/late.txt');
+    clearSessionOutsideFileGrants();
+    release(Response.json({ path: '/shared/late.txt', outsideFileGrant: 'grant-late' }));
+    expect(await request).toBeUndefined();
+    expect(getOutsideFileGrant('/shared/late.txt')).toBeUndefined();
+  });
+
   test('open in their folder, or by themselves when that fails', async () => {
     answer = (command) => { if (command === 'desktop_reveal_path') throw new Error('no file manager'); };
     expect(await desktop.revealDesktopPath(' /a ')).toBe(true);

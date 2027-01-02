@@ -18,6 +18,7 @@ type FilesViewTabsState = {
   byRoot: RootTabs;
   activeRuntimeKey: string;
   runtimeSnapshots: Record<string, { byRoot: RootTabs; updatedAt: number }>;
+  outsideWorkspaceByRoot: Record<string, boolean>;
 };
 
 type FilesViewTabsActions = {
@@ -29,6 +30,8 @@ type FilesViewTabsActions = {
   toggleExpandedPath: (root: string, path: string) => void;
   collapseAllExpandedPaths: (root: string) => void;
   expandPaths: (root: string, paths: string[]) => void;
+  setOutsideWorkspace: (root: string, enabled: boolean) => void;
+  clearOutsideWorkspace: () => void;
   resetForRuntimeSwitch: (runtimeKey: string) => void;
 };
 
@@ -115,6 +118,7 @@ export const useFilesViewTabsStore = create<FilesViewTabsStore>()(
           byRoot: {},
           activeRuntimeKey: getRuntimeKey(),
           runtimeSnapshots: {},
+          outsideWorkspaceByRoot: {},
 
           resetForRuntimeSwitch: (runtimeKey) => set((state) => {
             const runtimeSnapshots = {
@@ -125,8 +129,22 @@ export const useFilesViewTabsStore = create<FilesViewTabsStore>()(
               activeRuntimeKey: runtimeKey,
               runtimeSnapshots,
               byRoot: sanitizeByRoot(runtimeSnapshots[runtimeKey]?.byRoot),
+              outsideWorkspaceByRoot: {},
             };
           }),
+
+          setOutsideWorkspace: (rawRoot, enabled) => {
+            const root = normalizeFilePath(rawRoot);
+            if (!root) return;
+            set((state) => {
+              const next = { ...state.outsideWorkspaceByRoot };
+              if (enabled) next[root] = true;
+              else delete next[root];
+              return { outsideWorkspaceByRoot: next };
+            });
+          },
+
+          clearOutsideWorkspace: () => set({ outsideWorkspaceByRoot: {} }),
 
           addOpenPath: (rawRoot, rawPath, options) => updateRoot(rawRoot, (tabs, root) => {
             const path = normalizeFilePath(rawPath);

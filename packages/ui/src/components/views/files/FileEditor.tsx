@@ -15,13 +15,15 @@ import { copyWithToast } from '@/lib/copyWithToast';
 import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
 import { getClientPlatform } from '@/lib/platform';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
+import { clearSessionOutsideFileGrants } from '@/lib/outsideFileGrants';
 import { cn, getModifierLabel, hasModifier } from '@/lib/utils';
+import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useGitStatus } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { GoToLineDialog } from '../GoToLineDialog';
 import { FileActionsMenu, FileActionsToolbar, type FileAction } from './FileActions';
-import { FileDocument } from './fileDocument';
+import { FileDocument, refreshDocuments } from './fileDocument';
 import { FilePathBar } from './FilePathBar';
 import { BinaryNotice, FileMessage, FormatPreview, ImagePreview, PdfPreview, SourceView, SvgPreview } from './FilePreview';
 import { FileSaveConflictDialog } from './FileSaveConflictDialog';
@@ -64,6 +66,7 @@ const useRootLabel = (root: string) => {
 export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, wrapLines, onWrapLinesChange, onBack }) => {
   const { files } = useRuntimeAPIs();
   const document = React.useMemo(() => FileDocument.of(files, root, path), [files, root, path]);
+  const outsideWorkspace = useFilesViewTabsStore((state) => state.outsideWorkspaceByRoot[normalizeFilePath(root)] ?? false);
   const file = React.useSyncExternalStore(document.subscribe, document.getState);
   const { format, mode, show, choose } = useViewMode(path);
   const autoSave = useUIStore((state) => state.autoSaveEnabled);
@@ -123,7 +126,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const extensions = useEditorExtensions(path, wrapLines);
 
   const download = (intent?: 'share') => {
-    files.downloadFile(path, { directory: root, ...(intent ? { intent } : {}) }).catch(() => {
+    document.download(intent).catch(() => {
       toast.error(intent ? 'Could not share the file' : 'Operation failed');
     });
   };
@@ -154,6 +157,17 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
       ] : []),
     ] : [],
     [
+      {
+        label: 'Allow outside workspace',
+        icon: 'lock-unlock',
+        hint: 'This session',
+        on: outsideWorkspace,
+        run: () => {
+          if (outsideWorkspace) clearSessionOutsideFileGrants();
+          useFilesViewTabsStore.getState().setOutsideWorkspace(root, !outsideWorkspace);
+          refreshDocuments(root);
+        },
+      },
       ...((kind === 'text' || kind === 'svg') && file.draft
         ? [{ label: 'Copy contents', icon: 'clipboard' as const, run: () => void copyWithToast(file.draft, 'contents') }]
         : []),

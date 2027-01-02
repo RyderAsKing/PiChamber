@@ -3,7 +3,7 @@ import { useFilesViewTabsStore } from './useFilesViewTabsStore';
 
 describe('useFilesViewTabsStore', () => {
   beforeEach(() => {
-    useFilesViewTabsStore.setState({ byRoot: {}, activeRuntimeKey: 'runtime-a', runtimeSnapshots: {} });
+    useFilesViewTabsStore.setState({ byRoot: {}, activeRuntimeKey: 'runtime-a', runtimeSnapshots: {}, outsideWorkspaceByRoot: {} });
   });
 
   test('ignores runtime paths outside the requested root', () => {
@@ -60,6 +60,15 @@ describe('useFilesViewTabsStore', () => {
     const state = useFilesViewTabsStore.getState().byRoot[root];
     expect(state?.openPaths).toEqual(['/repo/src/index.ts']);
     expect(state?.expandedPaths).toEqual(['/repo/src', '/repo/other']);
+  });
+
+  test('clears outside-workspace access when the runtime changes', () => {
+    const root = '/repo';
+    useFilesViewTabsStore.getState().setOutsideWorkspace(root, true);
+    expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot[root]).toBe(true);
+
+    useFilesViewTabsStore.getState().resetForRuntimeSwitch('runtime-b');
+    expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({});
   });
 
   test('restores independent active projections across runtime switches', () => {

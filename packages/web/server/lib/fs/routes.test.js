@@ -288,7 +288,36 @@ describe('staying inside the project', () => {
     expect(await open('read', other)).toMatchObject({ status: 400, body: { error: 'Outside workspace file grant does not match requested path' } });
     expect((await open('stat', secret())).status).toBe(400);
     expect((await open('read', secret(), 'made-up')).status).toBe(400);
+
+    const granted = await api.post('grant', { path: secret() });
+    expect(granted.status).toBe(200);
+    const sessionGrant = granted.body.outsideFileGrant;
+    expect(await api.post('write', { path: secret(), content: 'updated', allowOutsideWorkspace: true, outsideFileGrant: sessionGrant })).toMatchObject({ status: 200, body: { success: true } });
+    expect(await fsPromises.readFile(secret(), 'utf8')).toBe('updated');
+    expect((await api.post('write', { path: other, content: 'wrong', allowOutsideWorkspace: true, outsideFileGrant: sessionGrant })).status).toBe(400);
     await expect(mintOutsideFileGrant(outside)).rejects.toThrow('require a file path');
+  });
+
+  it('rechecks the resolved target when a granted write is locked', async () => {
+    const other = path.join(outside, 'other.txt');
+    await fsPromises.writeFile(other, 'other');
+    const { outsideFileGrant } = await mintOutsideFileGrant(secret(), { scopes: ['write'] });
+    let calls = 0;
+    const api = await start({
+      fsPromises: {
+        ...fsPromises,
+        realpath: async () => {
+          calls += 1;
+          return calls === 1 ? secret() : other;
+        },
+      },
+    });
+    const response = await api.post('write', {
+      path: secret(), content: 'wrong', allowOutsideWorkspace: true, outsideFileGrant,
+    });
+    expect(response.status).toBe(400);
+    expect(await fsPromises.readFile(other, 'utf8')).toBe('other');
+    expect(await fsPromises.readFile(secret(), 'utf8')).toBe('secret');
   });
 });
 

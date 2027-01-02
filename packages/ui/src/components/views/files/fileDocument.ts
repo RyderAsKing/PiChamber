@@ -2,8 +2,8 @@ import { toast } from '@/components/ui';
 import type { ExtraFolderAccess, FilesAPI } from '@/lib/api/types';
 import { isFileRevisionConflict } from '@/lib/api/files-errors';
 import { isBinaryFile, isImageFile, isPdfFile, isSvgFile, looksLikeBinaryText } from '@/lib/fileTypes';
-import { getOutsideFileGrant } from '@/lib/outsideFileGrants';
-import { isFilePathWithinDirectory } from '@/lib/path-utils';
+import { ensureOutsideFileGrant, getOutsideFileGrant } from '@/lib/outsideFileGrants';
+import { isFilePathWithinDirectory, normalizeFilePath } from '@/lib/path-utils';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
@@ -99,15 +99,34 @@ export class FileDocument {
   get dirty() { return this.state.draft !== this.state.content; }
   /** Requests go to the server in use, so a file of another one must not send any. */
   private get reachable() { return getRuntimeKey() === this.runtimeKey; }
+  private get outsideWorkspaceSession() {
+    return useFilesViewTabsStore.getState().outsideWorkspaceByRoot[normalizeFilePath(this.root)] === true;
+  }
   /** A file outside the project opens with the desktop app's grant; without one the server decides. */
   get readOptions() {
     const outsideFileGrant = isFilePathWithinDirectory(this.path, this.root) ? undefined : getOutsideFileGrant(this.path);
     return { directory: this.root, ...(outsideFileGrant ? { allowOutsideWorkspace: true, outsideFileGrant } : {}) };
   }
 
+  /** Fresh options for an operation, with the session scope checked again after a grant request. */
+  private async operationOptions() {
+    const session = this.outsideWorkspaceSession;
+    if (session && !isFilePathWithinDirectory(this.path, this.root)) {
+      await ensureOutsideFileGrant(this.path);
+    }
+    if (!this.reachable || this.outsideWorkspaceSession !== session) return undefined;
+    return this.readOptions;
+  }
+
   /** What may be done with the file, by the server's answer to a request made with `options`. */
-  private accessFrom(options: object, extraFolder: ExtraFolderAccess | null = null) {
-    return { extraFolder, readOnly: extraFolder === 'read' || 'outsideFileGrant' in options };
+  private accessFrom(extraFolder: ExtraFolderAccess | null = null) {
+    const outside = !isFilePathWithinDirectory(this.path, this.root);
+    const readOnly = extraFolder === 'read' || (outside && extraFolder !== 'readWrite' && !this.outsideWorkspaceSession);
+    return { extraFolder, readOnly };
+  }
+
+  refreshAccess() {
+    this.set(this.accessFrom(this.state.extraFolder));
   }
 
   /** An editor shows the file until the returned function is called. */
@@ -136,18 +155,23 @@ export class FileDocument {
   async reload() {
     const load = ++this.load;
     const kind = kindFromName(this.path);
-    if (kind !== 'text' && kind !== 'svg') return this.set({ status: 'ready', version: load });
     if (this.state.status === 'failed') this.set({ status: 'loading', error: null });
     try {
       if (!this.reachable) return;
-      const options = this.readOptions;
+      const options = await this.operationOptions();
+      if (!options) return;
+      if (kind !== 'text' && kind !== 'svg') return this.set({ status: 'ready', version: load });
       const { content: raw, revision, extraFolder } = await this.files.readFile(this.path, options);
-      if (load !== this.load || this.dirty) return;
+      if (load !== this.load) return;
+      if (this.dirty) {
+        this.set({ status: 'ready', version: load, refused: false, ...this.accessFrom(extraFolder) });
+        return;
+      }
       if (looksLikeBinaryText(raw)) return this.set({ status: 'ready', kind: 'binary', content: '', draft: '' });
       const content = normalizeEditorLineEndings(raw);
       this.revision = revision;
       this.lineEnding = detectFileLineEnding(raw);
-      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, ...this.accessFrom(options, extraFolder) });
+      this.set({ status: 'ready', kind, version: load, content, draft: content, refused: false, ...this.accessFrom(extraFolder) });
     } catch (error) {
       if (load !== this.load || !this.reachable) return;
       if (isNoFileError(error)) {
@@ -164,11 +188,12 @@ export class FileDocument {
     const isAsset = kind === 'image' || kind === 'pdf';
     if (status !== 'ready' || (this.revision === undefined && !isAsset) || this.dirty || this.running || !this.reachable) return;
     const known = this.revision;
-    const options = this.readOptions;
+    const options = await this.operationOptions();
+    if (!options) return;
     const now = await this.files.statFile(this.path, { ...options, knownRevision: known }).catch(() => null);
     if (!now?.revision || this.revision !== known || this.dirty) return;
     // A changed sandbox setting does not touch the file.
-    const access = this.accessFrom(options, now.extraFolder);
+    const access = this.accessFrom(now.extraFolder);
     if (access.extraFolder !== this.state.extraFolder || access.readOnly !== this.state.readOnly) this.set(access);
     if (now.revision === known) return;
     if (isAsset) this.revision = now.revision;
@@ -199,12 +224,23 @@ export class FileDocument {
     if (!this.dirty) this.release();
   }
 
+  async download(intent?: 'share') {
+    const options = await this.operationOptions();
+    if (!options) throw new Error('File access changed');
+    await this.files.downloadFile(this.path, { ...options, ...(intent ? { intent } : {}) });
+  }
+
   private async write(overwrite: boolean) {
     const draft = this.state.draft;
     this.set({ saving: true });
     try {
+      const options = await this.operationOptions();
+      if (!options) {
+        this.set({ saving: false });
+        return;
+      }
       const result = await this.files.writeFile(this.path, serializeEditorContent(draft, this.lineEnding), {
-        directory: this.root,
+        ...options,
         ...(this.revision === undefined ? {} : { expectedRevision: this.revision }),
         ...(overwrite ? { overwrite } : {}),
       });
@@ -224,6 +260,14 @@ export class FileDocument {
     }
   }
 }
+
+export const refreshDocuments = (root?: string): void => {
+  for (const document of documents.values()) {
+    if (root && normalizeFilePath(document.root) !== normalizeFilePath(root)) continue;
+    document.refreshAccess();
+    void document.reload();
+  }
+};
 
 const documentsIn = (root: string, path: string) => [...documents.values()].filter((document) => (
   document.root === root && document.dirty && isFilePathWithinDirectory(document.path, path)

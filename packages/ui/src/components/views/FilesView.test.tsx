@@ -57,11 +57,12 @@ type Props = React.ComponentProps<typeof FilesView>;
 const view = (props: Props = {}) => (
   <RuntimeAPIContext value={{ files, runtime: { platform: 'web', isDesktop: false } } as never}><FilesView {...props} /></RuntimeAPIContext>
 );
-const select = (path: string) => settle(() => useFilesViewTabsStore.getState().setSelectedPath('/repo', `/repo/${path}`));
+const select = (path: string) => settle(() => useFilesViewTabsStore.getState().setSelectedPath('/repo', path.startsWith('/') ? path : `/repo/${path}`, { allowOutsideRoot: path.startsWith('/') }));
 /** The editor for `/repo`, with these files open in tabs, the last one in front. */
 const open = async (paths: string[] = [], props: Props = {}) => {
-  for (const path of paths) useUIStore.getState().openContextFile('/repo', `/repo/${path}`);
-  for (const path of paths) useFilesViewTabsStore.getState().setSelectedPath('/repo', `/repo/${path}`);
+  const target = (path: string) => path.startsWith('/') ? path : `/repo/${path}`;
+  for (const path of paths) useUIStore.getState().openContextFile('/repo', target(path));
+  for (const path of paths) useFilesViewTabsStore.getState().setSelectedPath('/repo', target(path), { allowOutsideRoot: path.startsWith('/') });
   page = await mount(view(props));
   await settle(20);
 };
@@ -331,6 +332,16 @@ describe('an open file', () => {
     await settle(20);
     await choose('Show page preview');
     expect(page.has('This page is outside the project, so only its source can be shown.')).toBe(true);
+  });
+
+  test('a writable extra folder outside the project keeps editing access', async () => {
+    files.put('/shared/a.txt', 'one');
+    files.extraFolders = { '/shared': 'readWrite' };
+    await open(['/shared/a.txt']);
+    expect(page.has('Read only')).toBe(false);
+    await edit('two');
+    await save();
+    expect(files.content('/shared/a.txt')).toBe('two');
   });
 
   test('a web page, a note, and data can be looked at as such, and stay that way', async () => {

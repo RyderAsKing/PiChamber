@@ -135,6 +135,28 @@ describe('createWebFilesAPI', () => {
     });
   });
 
+  it('forwards outside workspace grants for downloads', async () => {
+    const { createWebFilesAPI } = await import('./files');
+    const api = createWebFilesAPI(() => '/workspace');
+
+    runtimeFetchMock.mockResolvedValueOnce(new Response('outside'));
+    await api.downloadFile?.('/tmp/outside.txt', {
+      directory: '/workspace',
+      allowOutsideWorkspace: true,
+      outsideFileGrant: 'grant-1',
+    });
+
+    expect(runtimeFetchMock).toHaveBeenLastCalledWith('/api/fs/raw', {
+      query: {
+        path: '/tmp/outside.txt',
+        download: true,
+        allowOutsideWorkspace: 'true',
+        outsideFileGrant: 'grant-1',
+      },
+      headers: { 'x-pichamber-directory': '/workspace' },
+    });
+  });
+
   it('retains the opaque read revision exact', async () => {
     const { createWebFilesAPI } = await import('./files');
     const api = createWebFilesAPI(() => '/workspace');

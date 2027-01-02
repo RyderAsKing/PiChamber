@@ -23,6 +23,9 @@ export const DEFAULT_DRAFT: NewSessionDraftState = {
   worktreeIntent: null,
 };
 
+let materializingDraftSession = false;
+export const isMaterializingDraftSession = (): boolean => materializingDraftSession;
+
 export const isNewSessionDraftSendPending = (
   draft: NewSessionDraftState,
   currentSessionId: string | null,
@@ -139,7 +142,12 @@ export async function materializeOpenDraftSession(
     void useConfigStore.getState().activateDirectory(createdDirectory).catch((error) => {
       console.warn('Failed to activate directory after creating session:', error);
     });
-    current.setCurrentSession(created.id, createdDirectory);
+    materializingDraftSession = true;
+    try {
+      current.setCurrentSession(created.id, createdDirectory);
+    } finally {
+      materializingDraftSession = false;
+    }
   }
 
   // Composer plugin switches flipped in the draft belong to this session.

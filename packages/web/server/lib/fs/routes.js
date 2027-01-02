@@ -315,6 +315,10 @@ export const registerFsRoutes = (app, {
     return { success: true, path: resolved };
   });
 
+  route('post', '/api/fs/grant', { failure: 'Failed to grant file access' }, async (req) => {
+    return mintOutsideFileGrant(requirePath(req.body?.path), { scopes: ['stat', 'read', 'raw', 'write'] });
+  });
+
   const statIfPresent = (target) => fsPromises.stat(target).catch((error) => {
     if (error?.code === 'ENOENT') return null;
     throw error;
@@ -514,8 +518,16 @@ export const registerFsRoutes = (app, {
     // Writers take turns per canonical path, so two saves with the same base
     // revision cannot interleave check+replace, also when they arrive through
     // different symlink spellings of the same file.
-    const place = await resolveInWorkspace(req, target, { extraFolders: true });
+    const outsideGrant = req.body.allowOutsideWorkspace
+      ? grantedPath(req.body.outsideFileGrant, 'write')
+      : null;
+    const place = outsideGrant
+      ? { resolved: await fsPromises.realpath(path.resolve(normalizeDirectoryPath(target))), outsideGrant: true }
+      : await resolveInWorkspace(req, target, { extraFolders: true });
     const { resolved } = place;
+    if (outsideGrant && resolved !== outsideGrant) {
+      throw refusal(400, 'Outside workspace file grant does not match requested path');
+    }
     let lockKey = await canonicalPath(resolved);
     for (let attempt = 1; ; attempt += 1) {
       const outcome = await withFileWriteLock(lockKey, async () => {
@@ -526,8 +538,14 @@ export const registerFsRoutes = (app, {
         // The target may have been created or re-pointed before this turn
         // came. Take the lock other writers of that file use instead.
         if (writePath !== lockKey && attempt < 3) return { movedTo: writePath };
-        if (await requireAccess(place, writePath, 'Access denied') === 'read') {
-          throw refusal(403, 'This file is in a read-only extra folder');
+        const grantedWrite = place.outsideGrant && writePath === outsideGrant;
+        if (!grantedWrite) {
+          const accessPlace = place.outsideGrant
+            ? await resolveInWorkspace(req, writePath, { extraFolders: true })
+            : place;
+          if (await requireAccess(accessPlace, writePath, 'Access denied') === 'read') {
+            throw refusal(403, 'This file is in a read-only extra folder');
+          }
         }
         return saveLocked(writePath, resolved, { content, expectedRevision, overwrite: overwrite === true });
       });

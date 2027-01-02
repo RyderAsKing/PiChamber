@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { getPiSessionStore } from '@/apps/pi-session-store';
+import { ensureOutsideFileGrant, getOutsideFileGrant } from '@/lib/outsideFileGrants';
 import { PiSendUnconfirmedError } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 
 import { FakePi, settle } from './__tests__/fake-pi';
@@ -281,6 +283,25 @@ describe('sending a draft', () => {
     expect(draft().open).toBe(false);
   });
 
+  test('keeps outside-workspace file access when the draft becomes a session', async () => {
+    useFilesViewTabsStore.getState().setOutsideWorkspace('/repo', true);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ path: '/tmp/a.txt', outsideFileGrant: 'grant' });
+    try {
+      await ensureOutsideFileGrant('/tmp/a.txt');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(getOutsideFileGrant('/tmp/a.txt')).toBe('grant');
+    open();
+    await send('go');
+    expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({ '/repo': true });
+    expect(getOutsideFileGrant('/tmp/a.txt')).toBe('grant');
+    ui().setCurrentSession('other', '/repo');
+    expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({});
+    expect(getOutsideFileGrant('/tmp/a.txt')).toBeUndefined();
+  });
+
   test('names no session after an extension command', async () => {
     open();
     await send('/balance', { options: { initialInputKind: 'extension-command' } });
@@ -452,6 +473,12 @@ test('showing a session selects it, or reads it again when it is selected but no
   pi.fail('getSession:s1', new Error('offline'));
   await getPiSessionStore().start({ directory: '/repo', sessionId: 's1' });
   expect(await shown('s1')).toEqual({ selected: 's1', reads: ['getSession:s1'] });
+});
+
+test('switching sessions clears outside-workspace file access', () => {
+  useFilesViewTabsStore.getState().setOutsideWorkspace('/repo', true);
+  ui().setCurrentSession('other', '/repo');
+  expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({});
 });
 
 test('the folder of a session comes from the list when it is not the open one', async () => {

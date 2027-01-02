@@ -139,6 +139,7 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
       const response = await post('/api/fs/write', {
         path: target,
         content,
+        ...(options?.allowOutsideWorkspace ? { allowOutsideWorkspace: true, outsideFileGrant: options.outsideFileGrant } : {}),
         ...(options && 'expectedRevision' in options ? { expectedRevision: options.expectedRevision ?? null } : {}),
         ...(options?.overwrite === true ? { overwrite: true } : {}),
       }, options?.directory);
@@ -179,7 +180,12 @@ export const createWebFilesAPI = (getDirectory: () => string | undefined): Files
     async downloadFile(path, options) {
       const target = normalizePath(path);
       const response = await runtimeFetch('/api/fs/raw', {
-        query: { path: target, download: true },
+        query: {
+          path: target,
+          download: true,
+          allowOutsideWorkspace: options?.allowOutsideWorkspace ? 'true' : undefined,
+          outsideFileGrant: options?.outsideFileGrant || undefined,
+        },
         headers: directoryHeaders(options?.directory),
       });
       if (!response.ok) throw new Error(`Download failed (${response.status})`);
