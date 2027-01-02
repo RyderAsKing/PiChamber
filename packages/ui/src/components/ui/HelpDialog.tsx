@@ -107,6 +107,18 @@ export const HelpDialog: React.FC = () => {
         },
         { id: 'focus_input', descriptionKey: "Focus chat input", icon: "text", keys: '' },
         {
+          id: 'previous_session',
+          descriptionKey: "Previous session",
+          icon: "arrow-up-s",
+          keys: '',
+        },
+        {
+          id: 'next_session',
+          descriptionKey: "Next session",
+          icon: "arrow-down-s",
+          keys: '',
+        },
+        {
           id: 'cycle_session_folder',
           descriptionKey: "Cycle session folder",
           icon: "folder-open",

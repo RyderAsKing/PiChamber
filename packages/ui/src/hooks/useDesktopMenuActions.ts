@@ -7,30 +7,16 @@ import { getEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { openDraftMiniChat } from '@/components/session/openMiniChat';
 import { addSelectionToChat } from '@/lib/addSelectionToChat';
 import { cycleSessionFolder } from '@/lib/folderCycle';
+import { cycleSidebarSession } from '@/lib/sessionCycle';
 import { isPerfHudEnabled, setPerfHudEnabled } from '@/lib/perf/perfFlags';
 import { useUIStore } from '@/stores/useUIStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
-import { getSyncSessions } from '@/sync/sync-refs';
 import { useSessionUIStore } from '@/sync/session-ui-store';
-import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 
 const openSettings = (page?: 'about' | 'general') => {
   const ui = useUIStore.getState();
   if (page) ui.setSettingsPage(page);
   ui.setSettingsDialogOpen(true);
-};
-
-const cycleSession = (direction: 1 | -1) => {
-  const sessions = getSyncSessions();
-  if (sessions.length < 2) return;
-
-  const sessionUI = useSessionUIStore.getState();
-  const currentIndex = sessions.findIndex((session) => session.id === sessionUI.currentSessionId);
-  const startIndex = currentIndex < 0 ? (direction === 1 ? -1 : 0) : currentIndex;
-  const next = sessions[(startIndex + direction + sessions.length) % sessions.length];
-  if (!next) return;
-
-  sessionUI.setCurrentSession(next.id, resolveGlobalSessionDirectory(next));
 };
 
 export function useDesktopMenuActions(): void {
@@ -90,10 +76,10 @@ export function useDesktopMenuActions(): void {
         window.history.forward();
         return;
       case 'previous-session':
-        cycleSession(-1);
+        cycleSidebarSession(-1);
         return;
       case 'next-session':
-        cycleSession(1);
+        cycleSidebarSession(1);
         return;
       case 'previous-project':
         cycleSessionFolder(-1);

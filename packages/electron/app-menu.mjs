@@ -13,7 +13,11 @@ const SEPARATOR = { type: 'separator' };
 
 const dispatch = (name) => emitToWindow(menuTargetWindow(), 'pichamber:menu-action', name);
 
-const action = (label, name, accelerator) => ({ label, accelerator, click: () => dispatch(name) });
+const action = (label, name, accelerator) => (
+  accelerator
+    ? { label, accelerator, click: () => dispatch(name) }
+    : { label, click: () => dispatch(name) }
+);
 
 // Show the shortcut hint but let the renderer own the (customizable) key
 // binding, which would otherwise run twice.
@@ -112,8 +116,10 @@ const goMenu = {
     action('Back', 'go-back', 'Ctrl+['),
     action('Forward', 'go-forward', 'Ctrl+]'),
     SEPARATOR,
-    action('Previous Session', 'previous-session', 'Alt+Up'),
-    action('Next Session', 'next-session', 'Alt+Down'),
+    // Electron's `registerAccelerator: false` is Linux/Windows only; omit the
+    // accelerator on macOS so Cocoa cannot bypass renderer yield rules or overrides.
+    isMac ? action('Previous Session', 'previous-session') : hintOnly(action('Previous Session', 'previous-session', 'Alt+Up')),
+    isMac ? action('Next Session', 'next-session') : hintOnly(action('Next Session', 'next-session', 'Alt+Down')),
     SEPARATOR,
     action('Previous Project', 'previous-project', 'Ctrl+Alt+Up'),
     action('Next Project', 'next-project', 'Ctrl+Alt+Down'),

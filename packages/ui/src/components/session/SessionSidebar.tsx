@@ -9,6 +9,7 @@ import { BackgroundTasksMenu } from '@/components/worktree/BackgroundTasksMenu';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDeviceInfo } from '@/lib/device';
 import { normalizePath } from '@/lib/pathNormalization';
+import { setActiveSidebarSearchQuery } from '@/lib/sessionCycle';
 import { DEFAULT_SIDEBAR_VIEW_MODE, isSidebarViewMode, oneFolderViewMode } from '@/lib/sidebarViewMode';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -33,6 +34,7 @@ import { SidebarNav } from './sidebar/SidebarNav';
 import { countSessions, firstOpenSession, scopeDirectories, scopeSections, searchSections } from './sidebar/sidebarSections';
 import { SidebarSessionList } from './sidebar/SidebarSessionList';
 import { SidebarSpacesBar } from './sidebar/SidebarSpacesBar';
+import { clearMountedFolderFilter, setMountedFolderFilter } from './sidebar/sidebarStorage';
 import { HOME_PROJECT_ID, type SidebarProject } from './sidebar/types';
 import { WorktreeCloseDialog, type WorktreeCloseRequest } from './sidebar/WorktreeCloseDialog';
 
@@ -61,6 +63,13 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const [closeRequest, setCloseRequest] = React.useState<WorktreeCloseRequest | null>(null);
   const [editingFolderId, setEditingFolderId] = React.useState<string | null>(null);
   const [folderFilter, setFolderFilter] = React.useState(readFolderFilter);
+  const folderFilterTokenRef = React.useRef<symbol | null>(null);
+  if (folderFilterTokenRef.current === null) folderFilterTokenRef.current = Symbol('sidebar-folder-filter');
+  React.useEffect(() => {
+    const token = folderFilterTokenRef.current!;
+    setMountedFolderFilter(token, folderFilter);
+    return () => clearMountedFolderFilter(token);
+  }, [folderFilter]);
 
   const { isTablet } = useDeviceInfo();
   const mobileAppActions = useMobileAppActions();
@@ -72,6 +81,10 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const debouncedText = useDebouncedValue(searchText, 120);
   // Opening a session or closing the field ends the search at once.
   const query = searchText === null ? '' : (debouncedText ?? '').trim().toLowerCase();
+  React.useEffect(() => {
+    setActiveSidebarSearchQuery(query);
+    return () => setActiveSidebarSearchQuery('');
+  }, [query]);
 
   const { worktreesByProject, sections, archivedSections, openSessions } = useSidebarSessions(isVisible, query !== '' || viewMode === 'timeline');
   const editingFolder = useProjectsStore((state) => state.projects.find((project) => project.id === editingFolderId) ?? null);
