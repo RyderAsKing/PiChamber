@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError } from '@/lib/pi/client';
 import type { PiExtensionDialogPayload } from '@/lib/pi/protocol';
+import { getRuntimeKey } from '@/lib/runtime-switch';
+import { resetDraftRuntimeForTests } from '@/plugins/draftRuntime';
+import { useDraftRuntimeStore } from '@/plugins/draftRuntimeState';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { ExtensionPromptDock } from './ExtensionPromptDock';
 
@@ -23,6 +26,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await page.unmount();
+  resetDraftRuntimeForTests();
   pi.dispose();
 });
 
@@ -191,4 +195,48 @@ test('other sessions that need input are listed under each other, three at most,
   expect(page.text()).toContain('+1 more');
   await page.click('Open Gamma');
   expect(useSessionUIStore.getState().currentSessionId).toBe('o2');
+});
+
+test('renders and answers a blocking form dialog from an active new-session draft with its folder', async () => {
+  await page.unmount();
+  useSessionUIStore.setState({
+    currentSessionId: null,
+    newSessionDraft: { ...initial.newSessionDraft, open: true, id: 'draft-1', directoryOverride: '/repo/sandboxed' },
+  });
+  useDraftRuntimeStore.setState({
+    entry: {
+      draftId: 'draft-1',
+      runtimeKey: getRuntimeKey(),
+      directory: '/repo/sandboxed',
+      status: 'ready',
+      sessionId: 'pi-draft-1',
+      controls: [],
+      dialogs: [{
+        requestId: 'r-draft',
+        method: 'form',
+        title: 'Live Reviewer Settings',
+        fields: [
+          { id: 'enabled', label: 'Enable live review', type: 'checkbox', initial: 'true' },
+          { id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true, initial: 'provider-b/reviewer' },
+        ],
+      }],
+      model: null,
+      thinking: null,
+    },
+    picks: null,
+  });
+
+  page = await mount(<ExtensionPromptDock sessionId={null} />);
+  expect(dialog()?.getAttribute('aria-label')).toBe('Live Reviewer Settings');
+  await page.click('Submit');
+  await settle();
+  const sent = (pi.inputs.get('respondToExtensionDialog') ?? []).map(([input]) => input);
+  expect(sent).toEqual([{
+    requestId: 'r-draft',
+    sessionId: 'pi-draft-1',
+    directory: '/repo/sandboxed',
+    values: { enabled: 'true', reviewerModel: 'provider-b/reviewer' },
+  }]);
+  expect(useDraftRuntimeStore.getState().entry?.dialogs).toEqual([]);
+  expect(dialog()).toBeUndefined();
 });

@@ -9,6 +9,7 @@ import { stripAnsi } from '@/lib/pi/ansi';
 import type { PiExtensionDialogPayload } from '@/lib/pi/protocol';
 import { cn } from '@/lib/utils';
 import { useQuestionDrawn } from '@/plugins/questions';
+import { useDraftExtensionDialogs } from '@/plugins/useDraftRuntime';
 import { usePiSessionSnapshot } from '@/sync/pi-session-context';
 import { useSessionsNeedingInput } from '@/sync/sync-context';
 import { ConfirmBody, FormBody, NoteInput, OptionList, TextBody, type DialogOption } from './extension/ExtensionDialogBody';
@@ -218,24 +219,27 @@ const DialogCard: React.FC<{ sessionId: string; request: PiExtensionDialogPayloa
   );
 };
 
-/** What waits on the user, docked above the composer: other sessions, then this session's first open dialog. */
+/** What waits on the user, docked above the composer: other sessions, then this session's (or active draft's) first open dialog. */
 export const ExtensionPromptDock: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
-  const dialogs = usePiSessionSnapshot(
+  const sessionDialogs = usePiSessionSnapshot(
     (state) => (sessionId ? state.reducer.bySession.get(sessionId)?.extensionDialogs : undefined),
     Object.is,
     'dialogs',
     sessionId ?? '',
   );
-  const others = useSessionsNeedingInput().filter((entry) => entry.sessionId !== sessionId);
+  const draftDialogs = useDraftExtensionDialogs(sessionId === null);
+  const activeSessionId = sessionId ?? draftDialogs.sessionId;
+  const dialogs = sessionId ? sessionDialogs : draftDialogs.dialogs;
+  const others = useSessionsNeedingInput().filter((entry) => entry.sessionId !== activeSessionId);
   const request = dialogs?.[0];
   if (!request && others.length === 0) return null;
   return (
     <div data-extension-prompt-dock className="chat-input-column relative mb-2 flex flex-col gap-2">
       {others.length > 0 ? <OtherSessionsNeedInput sessions={others} /> : null}
-      {sessionId && request ? (
+      {activeSessionId && request ? (
         // Keyed by the request, so each starts afresh while a change in the
         // queue behind it changes nothing.
-        <DialogCard key={`${sessionId}\u0000${request.requestId}`} sessionId={sessionId} request={request} queueLength={dialogs.length} />
+        <DialogCard key={`${activeSessionId}\u0000${request.requestId}`} sessionId={activeSessionId} request={request} queueLength={dialogs.length} />
       ) : null}
     </div>
   );

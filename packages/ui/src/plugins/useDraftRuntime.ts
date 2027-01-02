@@ -1,6 +1,6 @@
 import React from 'react';
 
-import type { PiComposerControl } from '@/lib/pi/protocol';
+import type { PiComposerControl, PiExtensionDialogPayload } from '@/lib/pi/protocol';
 import { onWindowReturn } from '@/lib/onWindowReturn';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
@@ -82,7 +82,36 @@ export function useDraftRuntime(): void {
 }
 
 const NO_CONTROLS: PiComposerControl[] = [];
+const NO_DIALOGS: PiExtensionDialogPayload[] = [];
 const NO_PICKS: DraftPicks = {};
+
+/** Pending blocking extension dialogs opened on the active new-session draft. */
+export function useDraftExtensionDialogs(enabled = true): {
+  sessionId: string | null;
+  dialogs: readonly PiExtensionDialogPayload[];
+} {
+  const draft = useSessionUIStore((state) => (enabled ? state.newSessionDraft : null));
+  const defaultDirectory = usePiSessionSnapshot(
+    (state) => (enabled ? resolveDraftDefaultDirectory(state.directory) : null),
+    undefined,
+    'chrome',
+  );
+  const entry = useDraftRuntimeStore((state) => (enabled ? state.entry : null));
+  if (!enabled || !draft?.open || !draft.id) return { sessionId: null, dialogs: NO_DIALOGS };
+  const directory = draftDirectoryOf(draft, defaultDirectory);
+  const own = entry
+    && entry.status === 'ready'
+    && entry.sessionId
+    && entry.draftId === draft.id
+    && entry.directory === directory
+    && entry.runtimeKey === getRuntimeKey()
+    ? entry
+    : null;
+  return {
+    sessionId: own?.sessionId ?? null,
+    dialogs: own?.dialogs.length ? own.dialogs : NO_DIALOGS,
+  };
+}
 
 /**
  * What the draft's composer draws: its runtime's controls once reported

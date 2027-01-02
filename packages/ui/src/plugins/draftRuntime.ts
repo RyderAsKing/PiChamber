@@ -8,7 +8,19 @@ import { useConfigStore } from '@/stores/useConfigStore';
 import { resolveDraftDefaultDirectory } from '@/sync/draft-default-directory';
 import type { NewSessionDraftState } from '@/sync/session-ui-types';
 import { adoptRuntimeModel, adoptRuntimeThinking, composerSelection, forgetEchoes, pushComposerSelection } from './draftModel';
-import { dropSentPicks, followControls, forgetPicks, picksOf, putPick, sendPicks, unsendPicks, valueIn } from './draftPicks';
+import {
+  dropSentPicks,
+  followControls,
+  forgetPicks,
+  noteDraftCommandStarted,
+  picksOf,
+  putPick,
+  rearmPendingPickTimeouts,
+  sendPicks,
+  settleIdlePicks,
+  unsendPicks,
+  valueIn,
+} from './draftPicks';
 import { getEntry, patchEntry, setEntry } from './draftRuntimeState';
 import { controlHasValue, type ControlValue } from './extensionControls';
 import { rememberControls } from './rememberedControls';
@@ -87,7 +99,7 @@ const cancelWork = () => {
 const expireEntry = () => {
   const entry = getEntry();
   if (!entry) return;
-  patchEntry({ status: 'expired', sessionId: null });
+  patchEntry({ status: 'expired', sessionId: null, dialogs: [] });
   unsendPicks(entry.draftId);
 };
 
@@ -134,9 +146,29 @@ const applyDraftEvent = (event: PiSessionEvent) => {
       } else setControls([...controls, control]);
       return;
     }
-    case 'session.snapshot':
-      if (event.payload.snapshot.extensionControls) setControls(event.payload.snapshot.extensionControls);
+    case 'extension.dialog':
+      if (entry.dialogs.some((dialog) => dialog.requestId === event.payload.requestId)) return;
+      patchEntry({ dialogs: [...entry.dialogs, event.payload] });
       return;
+    case 'extension.dialog.dismiss':
+      dismissDraftDialog(entry.sessionId, event.payload.requestId);
+      return;
+    case 'session.snapshot': {
+      if (event.payload.snapshot.extensionDialogs) {
+        const hadDialogs = entry.dialogs.length > 0;
+        const nextDialogs = [...event.payload.snapshot.extensionDialogs];
+        patchEntry({ dialogs: nextDialogs });
+        if (hadDialogs && nextDialogs.length === 0) rearmPendingPickTimeouts(entry.draftId);
+      }
+      if (event.payload.snapshot.lifecycle === 'busy' && event.payload.snapshot.command) {
+        noteDraftCommandStarted(entry.draftId, event.payload.snapshot.command);
+      }
+      if (event.payload.snapshot.extensionControls) setControls(event.payload.snapshot.extensionControls);
+      if (event.payload.snapshot.lifecycle === 'idle') {
+        settleIdlePicks(entry.draftId);
+      }
+      return;
+    }
     case 'session.model':
       adoptRuntimeModel(event.payload.model);
       return;
@@ -144,13 +176,21 @@ const applyDraftEvent = (event: PiSessionEvent) => {
       adoptRuntimeThinking(event.payload.thinking);
       return;
     case 'session.lifecycle':
+      if (event.payload.state === 'idle') {
+        settleIdlePicks(entry.draftId);
+        return;
+      }
+      if (event.payload.state === 'busy' && event.payload.command) {
+        noteDraftCommandStarted(entry.draftId, event.payload.command);
+        return;
+      }
       // Busy without a command is a model turn (a control's command sent a
       // message, or an extension did on its own). The daemon made the session
       // an ordinary one at that moment, listed and running, so the draft lets
       // go of it without discarding it.
-      if (event.payload.state !== 'busy' || event.payload.command) return;
+      if (event.payload.state !== 'busy') return;
       dropSentPicks(entry.draftId);
-      patchEntry({ status: 'failed', sessionId: null, failedAt: undefined, turnStarted: true });
+      patchEntry({ status: 'failed', sessionId: null, dialogs: [], failedAt: undefined, turnStarted: true });
       return;
     case 'session.deleted':
       // Idled out (the draft sat unused) or disposed by the daemon.
@@ -220,6 +260,7 @@ export const ensureDraftRuntime = async ({ draftId, directory }: DraftRuntimeTar
     status: 'starting',
     sessionId: null,
     controls: sameDraft ? current.controls : null,
+    dialogs: [],
     model: null,
     thinking: null,
   });
@@ -232,7 +273,7 @@ export const ensureDraftRuntime = async ({ draftId, directory }: DraftRuntimeTar
       patchEntry({ status: 'failed', failedAt: Date.now(), unsupported: health.state === 'ready' });
       return;
     }
-    const { session, extensionControls = [], lastSequence } = await piClient.createSession(
+    const { session, extensionControls = [], extensionDialogs = [], lastSequence } = await piClient.createSession(
       { cwd: directory, draft: true, ...composerSelection() },
       { directory, runtimeKey },
     );
@@ -240,7 +281,14 @@ export const ensureDraftRuntime = async ({ draftId, directory }: DraftRuntimeTar
       discard(session.id, directory, runtimeKey);
       return;
     }
-    patchEntry({ status: 'ready', sessionId: session.id, controls: [], model: session.model ?? null, thinking: session.thinking ?? null });
+    patchEntry({
+      status: 'ready',
+      sessionId: session.id,
+      controls: [],
+      dialogs: [...extensionDialogs],
+      model: session.model ?? null,
+      thinking: session.thinking ?? null,
+    });
     const buffered = startingBuffer.filter((event) => event.sessionId === session.id && event.sequence > lastSequence);
     startingBuffer = [];
     setControls(extensionControls);
@@ -270,6 +318,16 @@ export const pickDraftControl = (draftId: string, control: PiComposerControl, va
   putPick(draftId, control.id, { value, ...(once ? { once } : {}), ...(settled ? { settled } : {}) });
   if (entry?.status === 'expired' || entry?.status === 'failed') void ensureDraftRuntime(entry);
   else void sendPicks(restartGoneDraft);
+};
+
+/** Remove an answered or dismissed extension dialog from the active draft session. */
+export const dismissDraftDialog = (sessionId: string, requestId: string): void => {
+  const entry = getEntry();
+  if (!entry || entry.sessionId !== sessionId) return;
+  const dialogs = entry.dialogs.filter((dialog) => dialog.requestId !== requestId);
+  if (dialogs.length === entry.dialogs.length) return;
+  patchEntry({ dialogs });
+  if (dialogs.length === 0) rearmPendingPickTimeouts(entry.draftId);
 };
 
 /** Stop the draft's session: its draft closed, changed, or moved to another folder. */
@@ -303,6 +361,15 @@ export const consumeDraftRuntime = (draftId: string, directory: string | null | 
   const entry = getEntry();
   if (entry?.draftId !== draftId) return null;
   if (entry.status !== 'ready' || !entry.sessionId || entry.directory !== directory || entry.runtimeKey !== getRuntimeKey()) {
+    releaseDraftRuntime();
+    return null;
+  }
+  // A draft still blocked on an unanswered extension dialog would reject the
+  // adopting send's first prompt with SESSION_BUSY. Discard it (which cancels
+  // the dialog on the daemon), drop its unanswered in-flight click so it does
+  // not re-open on the new session, and keep earlier settled picks.
+  if (entry.dialogs.length > 0) {
+    dropSentPicks(draftId);
     releaseDraftRuntime();
     return null;
   }
