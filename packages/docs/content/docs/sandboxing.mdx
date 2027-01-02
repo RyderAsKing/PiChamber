@@ -103,7 +103,9 @@ extensions can:
 
 - read and write the project folder and its worktrees;
 - read and write the extra folders you added;
-- use a private temporary folder;
+- use a private temporary folder, `/tmp/pcs-` and six random characters. Do not
+  give another sandboxed project `/tmp` as an extra folder, or it can reach
+  this one;
 - read common language runtimes, Git configuration, and package caches;
 - load your Pi settings, models, and credentials, without changing them;
 - reach your model providers, your allowed hosts, and your allowed local ports.

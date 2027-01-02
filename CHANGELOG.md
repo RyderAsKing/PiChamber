@@ -7,6 +7,8 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 ## [Unreleased]
 
 - **Files can open outside the project for a session.** The Files panel now has an Allow outside workspace action that grants read-write access to an outside file for the current session. Save, check, and download renew the grant, and writable extra folders remain editable.
+- **Pi 1.12.** PiChamber now runs on Pi 1.12.0, up from 1.9.0. It adds newer models such as Claude Opus 5.6 and Sonnet 5.6, and fixes MCP servers that hung or kept running after Pi closed. Pi's file tools now read the `@` in `@src/a.ts` as part of the name, so files you pick with `@` or drop from the file tree go to Pi as plain paths. The message box still shows them with `@`.
+- **Sandboxes start with command policies in the nono profile (#384).** On Linux, a custom profile with `command_policies` failed with "path must be shorter than SUN_LEN", because the project's temp folder had too long a path. Each sandboxed project now gets a short private temp folder in `/tmp`. When nono refuses to start, PiChamber says so at once instead of waiting 45 seconds.
 - **A first launch shows where to start.** The empty sidebar repeated New session and said nothing else. It now asks for your first folder, with an Add folder button at its foot, and says so plainly when a folder has no sessions yet or only archived ones.
 - **New sessions on Windows keep what you set before sending.** The first message could start a fresh session instead of using the one you had prepared, which lost anything extensions had set there, such as a mode. This happened when the browser and Pi wrote the same folder path differently.
 - **Enhanced packages are described correctly.** A marketplace page said PiChamber does not load the extra features of packages made for it. It does, and the page now says so.
@@ -154,6 +156,7 @@ Release notes from before 0.1.0 are in [docs/legacy-changelog.md](docs/legacy-ch
 - **Detached worktrees have names.** Every worktree without a branch was listed as "Detached HEAD", so several of them looked the same. They now show their folder name or, in a repository shared with Jujutsu, their jj workspace name.
 - **PiChamber in VS Code (#324).** A new extension puts the PiChamber chat and session list in the side bar, with your sessions from the desktop and web apps for the open folder. Files, diffs, and links from the chat open in VS Code, and a menu entry adds selected code to your message. It is not in the Marketplace yet: build it from `packages/vscode`.
 - **Panels in narrow windows.** An open side panel squeezed the chat to a strip too thin to read. It now covers the chat until you close it, and composer buttons that do not fit fold into one.
+- **WebSocket security fixes.** The library behind PiChamber's live connections (`ws`) is updated to 8.23.4, which fixes four ways a crafted message could stall the server, crash it, or use up its memory.
 
 ## [1.1.4] - 2026-12-25
 

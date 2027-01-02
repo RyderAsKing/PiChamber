@@ -23,7 +23,7 @@ const REASON_TEXT: Record<string, string> = {
   SANDBOX_GRANT_REFUSED: 'This project cannot be sandboxed: its folder or one of its extra folders overlaps PiChamber\'s own data or Pi\'s settings folder.',
   SANDBOX_PROFILE_UNREADABLE: 'nono could not read PiChamber\'s sandbox profile.',
   SANDBOX_PROFILE_INVALID: 'The custom sandbox profile on this server is not valid, so sandboxes do not start. Fix it or reset it in Settings, Projects, Sandboxing.',
-  SANDBOX_LAUNCH_FAILED: 'The sandbox failed to start.',
+  SANDBOX_LAUNCH_FAILED: 'The sandbox failed to start. PiChamber\'s logs folder on the server machine may show why.',
   SANDBOX_SETTING_CHANGED: 'The sandbox setting changed while the sandbox was starting. Try again.',
   SANDBOX_WORKTREE_OUTSIDE_FOLDER: 'This worktree was made before its project was sandboxed, in a folder shared with another copy of the repository, so it cannot run in the sandbox. Remove it and create it again.',
   SANDBOX_SESSION_FOLDER_SHARED: 'Another project\'s path maps to the same Pi session folder as this one, so a sandbox cannot be kept to this project. Turn the sandbox off, or remove the other project.',

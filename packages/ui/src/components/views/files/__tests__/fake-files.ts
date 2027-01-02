@@ -70,6 +70,7 @@ export class FakeFiles implements FilesAPI {
     return [...this.entries.keys()].filter((path) => path.includes(query)).map((path) => ({ path }));
   };
   statFile = async (path: string, _options?: Parameters<FilesAPI['statFile']>[1]) => {
+    void _options;
     await this.answer('statFile', path);
     const { content, version } = this.read(path);
     return { path, isFile: true, size: content.length, mtimeMs: version, revision: `${path}@${version}`, extraFolder: this.extraFolder(path) };
@@ -111,5 +112,8 @@ export class FakeFiles implements FilesAPI {
     await this.answer('revealPath', path);
     return { success: true };
   };
-  downloadFile = async (path: string, _options?: Parameters<FilesAPI['downloadFile']>[1]) => { await this.answer('downloadFile', path); };
+  downloadFile = async (path: string, _options?: Parameters<FilesAPI['downloadFile']>[1]) => {
+    void _options;
+    await this.answer('downloadFile', path);
+  };
 }

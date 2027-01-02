@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createOpenUrlIntake } from '../../open-url/intake.js';
-import { createNonoLauncher } from '../sandbox/nono-launcher.js';
+import { createNonoLauncher, NONO_PROFILE_FILE } from '../sandbox/nono-launcher.js';
 import { prepareProjectSandbox } from '../sandbox/project-sandbox.js';
 import { getPiSessionDirectory } from './session-jsonl.js';
 import { resolveSessionLeaseFile } from './session-lease.js';
@@ -174,6 +174,7 @@ describe.skipIf(!probe.available)('sandboxed daemon under real nono', () => {
     const sandbox = await prepareProjectSandbox({
       dataDir, agentDir, projectRoot: project, serverPort: 3000, allowLocalPorts: [grantedPort],
     });
+    roots.push(sandbox.tmpDir);
     supervisor = await createSandboxedPiSessionDaemonSupervisor({ env, port: 3000, launcher: createNonoLauncher(), sandbox });
     await supervisor.start();
 
@@ -271,6 +272,7 @@ describe.skipIf(!probe.available)('sandboxed daemon under real nono', () => {
       XDG_RUNTIME_DIR: await mkdtemp('/tmp/pcx-'),
     };
     const sandbox = await prepareProjectSandbox({ dataDir, agentDir, projectRoot: project, serverPort: 3000 });
+    roots.push(sandbox.tmpDir);
     supervisor = await createSandboxedPiSessionDaemonSupervisor({ env, port: 3000, launcher: createNonoLauncher(), sandbox });
     const published = [];
     intake = createOpenUrlIntake({
@@ -298,5 +300,33 @@ describe.skipIf(!probe.available)('sandboxed daemon under real nono', () => {
     expect(await readLease(sandbox.leaseScope)).toMatchObject({ profileKey: supervisor.paths.profileKey });
     await expect(readLease(undefined)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(published).toContainEqual(expect.objectContaining({ url: 'https://example.test/from-sandbox' }));
+  }, 120_000);
+
+  // Linux nono then binds a socket with a long name in the temp folder, and
+  // does not start if its path does not fit (#384).
+  it.runIf(process.platform === 'linux')('starts with command policies in a custom profile', async () => {
+    const root = await makeRoot();
+    const home = join(root, 'home');
+    const agentDir = join(home, '.pi', 'agent');
+    const dataDir = join(root, 'data');
+    const project = join(root, 'code', 'projA');
+    await Promise.all([agentDir, dataDir, project].map((folder) => mkdir(folder, { recursive: true })));
+    const customProfileFile = join(root, 'nono-profile.json');
+    await writeFile(customProfileFile, JSON.stringify({
+      ...JSON.parse(await readFile(NONO_PROFILE_FILE, 'utf8')),
+      command_policies: { commands: { git: { sandbox: { fs_read: ['/usr'] } } } },
+    }));
+    const env = {
+      ...process.env,
+      HOME: home,
+      PI_OFFLINE: '1',
+      PICHAMBER_DATA_DIR: dataDir,
+      PICHAMBER_PI_AGENT_DIR: agentDir,
+      XDG_RUNTIME_DIR: await mkdtemp('/tmp/pcx-'),
+    };
+    const sandbox = await prepareProjectSandbox({ dataDir, agentDir, projectRoot: project, serverPort: 3000 });
+    roots.push(sandbox.tmpDir);
+    supervisor = await createSandboxedPiSessionDaemonSupervisor({ env, port: 3000, launcher: createNonoLauncher({ customProfileFile }), sandbox });
+    expect(await supervisor.start()).toMatchObject({ state: 'ready' });
   }, 120_000);
 });

@@ -38,7 +38,11 @@ copy.
   itself and is what gets highlighted; in `see @a/b.ts,` the comma is sentence
   punctuation, not part of the file being referenced. Mentions are plain
   editable text: deleting a character edits the token and reopens the mention
-  picker — not an atomic delete.
+  picker — not an atomic delete. The `@` stays in the box: a message or
+  follow-up that leaves it names picked and dropped files by their plain path
+  (`mentionsAsPaths`), because Pi's file tools take a leading `@` as part of the
+  name. A name that starts with `#` goes as `./#name`, which no snippet matches.
+  A typed `@name` is sent as written, since it can be a package.
 - `prefixTokens.ts` — `/` invocations and `#snippet`. Scanning is deliberately
   generous; **membership in the command catalog is the authority**, not the
   pattern. An unknown `/token` stays plain prose. `/` allows `:` for native
@@ -65,8 +69,8 @@ copy.
 ## The editor
 
 `editor/` wraps CodeMirror. The document is a plain string: `getValue()` is
-exactly what gets sent, so nothing downstream serializes a rich document model
-back into a prompt.
+what gets sent, after snippets are written out and picked files lose their `@`,
+so nothing downstream serializes a rich document model back into a prompt.
 
 The composer previously painted a transparent `<textarea>` over a mirror
 `<div>`. That restricted highlighting to styles which do not change glyph
