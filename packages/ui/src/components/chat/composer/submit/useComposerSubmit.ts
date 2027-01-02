@@ -209,17 +209,12 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             if (isHeldBack(files) || queueing || !target || (!written.trim() && files.length === 0)) return;
             if (goingOut.has(outgoingKey(identity, written, files))) return;
 
-            const { currentProviderId: providerID, currentModelId: modelID, currentVariant: variant } = useConfigStore.getState();
-            const isExtensionCommand = files.length === 0 && isRegisteredExtensionCommand(written, getCachedCommandCatalog(directory));
-            if (!(providerID && modelID) && command !== 'compact' && !isExtensionCommand) {
-                toast.error('Select a provider and model before sending a message.');
-                return;
-            }
-
             queueing = true;
             try {
                 const content = mentionsAsPaths(written.replace(/^\n+|\n+$/g, ''), box.mentions);
                 const attachments = await serializeAttachmentsForQueue(attachmentsForSend(files));
+                // No model is no reason to refuse: it may still be loading, and the queue waits for it.
+                const { currentProviderId: providerID, currentModelId: modelID, currentVariant: variant } = useConfigStore.getState();
                 const added = useMessageQueueStore.getState().addToQueue(target, {
                     content,
                     attachments: attachments.length > 0 ? attachments : undefined,

@@ -576,7 +576,7 @@ test.each<[typed: string, where: 'open' | 'draft', allowed: boolean]>([
   }
 });
 
-test('a registered extension command without a model refuses attachments and queues cleanly while busy', async () => {
+test('a registered extension command without a model refuses attachments, and follow-ups queue while busy', async () => {
   listCommands = async () => ({
     commands: [{ name: 'capture', source: 'extension' }],
   });
@@ -592,17 +592,17 @@ test('a registered extension command without a model refuses attachments and que
   toasts = [];
   await page.click('Remove a.txt');
   await busy({ command: '/other' });
-  await write('hello');
-  await press('Enter');
-  expect([queued(), toasts]).toEqual([[], ['Select a provider and model before sending a message.']]);
-
-  toasts = [];
   await write('/capture now');
   await press('Enter');
   expect([queued().map(({ content }) => content), toasts]).toEqual([['/capture now'], []]);
   await busy();
   await page.click('Steer');
   expect([sent(), queued(), toasts]).toEqual([['steer /capture now'], [], []]);
+
+  // The model may still be loading, so a normal follow-up waits for it in the queue.
+  await write('hello');
+  await press('Enter');
+  expect([queued().map(({ content }) => content), text, toasts]).toEqual([['hello'], '', []]);
 });
 
 test.each<[typed: string, where: 'idle' | 'busy' | 'new', reached: string[], left: string, says: string[]]>([
