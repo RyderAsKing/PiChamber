@@ -1,11 +1,29 @@
 import { useState, useCallback, useEffect, useSyncExternalStore } from 'react';
 import { ensureOfflineModeResolved, getKnownOfflineMode, subscribeOfflineMode } from '@/lib/system-info';
+import { useConfigStore } from '@/stores/useConfigStore';
+import type { ModelMetadata } from '@/types';
 
 interface UseProviderLogoReturn {
     src: string | null;
     onError: () => void;
     hasLogo: boolean;
 }
+
+const KNOWN_CATALOG_PROVIDERS_CACHE = new WeakMap<Map<string, ModelMetadata>, Set<string>>();
+
+const getKnownCatalogProviders = (metadata: Map<string, ModelMetadata>): Set<string> => {
+    const cached = KNOWN_CATALOG_PROVIDERS_CACHE.get(metadata);
+    if (cached) return cached;
+    const providers = new Set<string>();
+    for (const [key, entry] of metadata.entries()) {
+        const fromEntry = entry?.providerId?.trim().toLowerCase();
+        if (fromEntry) providers.add(fromEntry);
+        const slash = key.indexOf('/');
+        if (slash > 0) providers.add(key.slice(0, slash).toLowerCase());
+    }
+    KNOWN_CATALOG_PROVIDERS_CACHE.set(metadata, providers);
+    return providers;
+};
 
 const loadLocalLogoModules = (): Record<string, string> => {
     try {
@@ -87,26 +105,34 @@ export const setLocalProviderLogoForTests = (providerId: string, src: string | n
 export function useProviderLogo(providerId: string | null | undefined): UseProviderLogoReturn {
     const candidates = buildLogoCandidates(providerId);
     const localResolvedId = candidates.find((candidate) => LOCAL_PROVIDER_LOGO_MAP.has(candidate)) ?? null;
-    const remoteResolvedId = candidates[0] ?? null;
     const localLogoSrc = localResolvedId ? LOCAL_PROVIDER_LOGO_MAP.get(localResolvedId) ?? null : null;
 
     const [localFailed, setLocalFailed] = useState(false);
     const [remoteFailed, setRemoteFailed] = useState(false);
 
+    const modelsMetadata = useConfigStore((state) => state.modelsMetadata);
+    const knownCatalogProviders = modelsMetadata.size > 0 ? getKnownCatalogProviders(modelsMetadata) : null;
+    const catalogResolvedId = knownCatalogProviders
+        ? (candidates.find((candidate) => knownCatalogProviders.has(candidate)) ?? null)
+        : null;
+
     useEffect(() => {
         setLocalFailed(false);
         setRemoteFailed(false);
-    }, [localResolvedId, remoteResolvedId]);
+    }, [localResolvedId, catalogResolvedId]);
 
     const offlineMode = useSyncExternalStore(subscribeOfflineMode, getKnownOfflineMode, () => null);
     const useLocal = Boolean(localLogoSrc) && !localFailed;
-    const wantsRemote = !useLocal && Boolean(remoteResolvedId) && !remoteFailed;
+    const wantsRemote = !useLocal && candidates.length > 0 && !remoteFailed;
 
     useEffect(() => {
-        if (wantsRemote && offlineMode === null) {
+        if (!wantsRemote) return;
+        if (offlineMode === null) {
             ensureOfflineModeResolved();
+        } else if (offlineMode === false && modelsMetadata.size === 0) {
+            useConfigStore.getState().ensureModelMetadata();
         }
-    }, [wantsRemote, offlineMode]);
+    }, [wantsRemote, offlineMode, modelsMetadata.size]);
 
     const handleError = useCallback(() => {
         if (useLocal) {
@@ -124,11 +150,12 @@ export function useProviderLogo(providerId: string | null | undefined): UseProvi
         };
     }
 
-    // Fail closed until `/api/system/info` affirmatively reports online mode so
-    // offline runtimes never issue `models.dev/logos/*` requests on first paint.
-    if (wantsRemote && offlineMode === false && remoteResolvedId) {
+    // Fail closed until `/api/system/info` affirmatively reports online mode AND
+    // the provider matches a known models.dev catalog entry, so custom/local
+    // provider names are never leaked in outbound `models.dev/logos/*` requests.
+    if (wantsRemote && offlineMode === false && catalogResolvedId) {
         return {
-            src: `https://models.dev/logos/${remoteResolvedId}.svg`,
+            src: `https://models.dev/logos/${encodeURIComponent(catalogResolvedId)}.svg`,
             onError: handleError,
             hasLogo: true,
         };
