@@ -209,11 +209,21 @@ test('on phones one button opens a sheet with a row for each', async () => {
   for (const says of ['AgentsTurns Agents onOn by default', 'DraftsTurns Drafts on', 'Reads the diff', 'LintFinds mistakes']) expect(text).toContain(says);
   await click('Premium');
   await click('Plan');
-  await click('Run Review');
-  await click('Run Lint');
-  await click('Run Ship');
   await click('Agents');
-  expect(asked).toEqual([['mode', 'premium'], ['plan', false], ['review', undefined], ['tools', 'lint'], ['Agents', 's1', null]]);
+  await click('Run Ship');
+  // Switches, option chips, and disabled commands leave the sheet open.
+  expect(wholePage.text()).toContain('Composer controls');
+  // Running an action or menu item closes the sheet so any dialog or output is visible.
+  await click('Run Review');
+  expect(wholePage.text()).not.toContain('Composer controls');
+  await page.click(button);
+  await settle();
+  await click('Run Lint');
+  expect(wholePage.text()).not.toContain('Composer controls');
+  expect(asked).toEqual([['mode', 'premium'], ['plan', false], ['Agents', 's1', null], ['review', undefined], ['tools', 'lint']]);
+  await page.click(button);
+  await settle();
   await click('Plugin settings');
   expect([useUIStore.getState().settingsPage, useUIStore.getState().isSettingsDialogOpen]).toEqual(['plugins', true]);
+  expect(wholePage.text()).not.toContain('Composer controls');
 });
