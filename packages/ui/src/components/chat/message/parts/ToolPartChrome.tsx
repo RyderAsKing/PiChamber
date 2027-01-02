@@ -4,6 +4,7 @@ import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { Text } from '@/components/ui/text';
 import { useDurationTickerNow } from '@/hooks/useDurationTicker';
+import { useMotionPaused } from '@/hooks/useMotionPaused';
 import type { ToolPart } from '@/lib/chat/types';
 import { cn } from '@/lib/utils';
 
@@ -76,7 +77,8 @@ export const ToolPath: React.FC<{ path: string; animate?: boolean; className?: s
 export const ToolDuration: React.FC<{ part: ToolPart }> = ({ part }) => {
     const { start, end } = part.state?.time ?? {};
     const isRunning = part.state?.status === 'running';
-    const now = useDurationTickerNow(isRunning && start !== undefined, 250);
+    const paused = useMotionPaused();
+    const now = useDurationTickerNow(isRunning && start !== undefined, paused ? 1000 : 250);
     if (start === undefined || (end === undefined && !isRunning)) return null;
 
     const seconds = Math.max(0, (end ?? now) - start) / 1000;

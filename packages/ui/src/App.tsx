@@ -20,6 +20,7 @@ import { startSettingsSync } from '@/lib/settingsSync';
 import { preloadDesktopViews } from '@/lib/lazyViews';
 import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { WindowTitleEffect } from '@/hooks/useWindowTitle';
+import { MotionPauseEffect } from '@/hooks/useMotionPaused';
 import { NeedsInputAlerts, NeedsInputBadge, NotificationOpenSessionBridge } from '@/components/chat/NeedsInputAlerts';
 import { OpenRequestAlerts } from '@/components/chat/OpenRequestAlerts';
 
@@ -30,6 +31,7 @@ const AppInner: React.FC = () => {
     <FireworksProvider>
       <SyncAppEffects embeddedBackgroundWorkEnabled />
       <WindowTitleEffect />
+      <MotionPauseEffect />
       <NeedsInputAlerts />
       <OpenRequestAlerts />
       <NeedsInputBadge />

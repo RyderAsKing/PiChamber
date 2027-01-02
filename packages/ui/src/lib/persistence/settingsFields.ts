@@ -103,6 +103,7 @@ const STORE_FIELDS = {
   draftWallpaperInSessions: flag,
   // null is a saved "no picture", so it is kept rather than dropped.
   draftWallpaperImageVersion: orNull(only(isWallpaperImageVersion)),
+  pauseAnimationsWhenUnfocused: flag,
   fontSize: number,
   terminalFontSize: number,
   terminalShell: only(isTerminalShell),

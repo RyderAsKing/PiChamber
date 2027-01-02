@@ -14,6 +14,7 @@ import { WorktreeCreationToasts } from '@/components/worktree/WorktreeCreationTo
 import { useRouter } from '@/hooks/useRouter';
 import { DeferredUpdatePolling } from '@/hooks/useUpdatePolling';
 import { WindowTitleEffect } from '@/hooks/useWindowTitle';
+import { MotionPauseEffect } from '@/hooks/useMotionPaused';
 import { NeedsInputAlerts, NeedsInputBadge, NotificationOpenSessionBridge } from '@/components/chat/NeedsInputAlerts';
 import { OpenRequestAlerts } from '@/components/chat/OpenRequestAlerts';
 import type { RuntimeAPIs } from '@/lib/api/types';
@@ -178,6 +179,7 @@ export function MobileApp({ apis }: MobileAppProps) {
       <PiSessionProvider key={epoch}>
         <RuntimeAPIProvider apis={apis}>
           <WindowTitleEffect />
+          <MotionPauseEffect />
           <NeedsInputAlerts />
           <OpenRequestAlerts />
           <NeedsInputBadge />

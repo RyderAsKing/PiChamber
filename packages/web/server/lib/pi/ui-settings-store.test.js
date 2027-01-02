@@ -99,6 +99,14 @@ it.each([
   expect(await store.read()).toEqual(NEW_INSTALL);
 });
 
+it('keeps pausing animations while unfocused with the settings that travel between machines', async () => {
+  const { store, portable, local } = await createStore();
+  expect(await store.write({ pauseAnimationsWhenUnfocused: true })).toMatchObject({ pauseAnimationsWhenUnfocused: true });
+  expect(await store.read()).toMatchObject({ pauseAnimationsWhenUnfocused: true });
+  expect(await portable()).toMatchObject({ pauseAnimationsWhenUnfocused: true });
+  expect(await local()).not.toHaveProperty('pauseAnimationsWhenUnfocused');
+});
+
 it('keeps the default projects folder with this host, also one that does not exist yet', async () => {
   const { store, local, portable } = await createStore();
   for (const folder of ['/not/there/yet', '~', '~/code', 'C:\\source', 'D:/', '\\\\server\\share', null]) {

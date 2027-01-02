@@ -9,6 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { registerRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
 import { useMiniChatKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
+import { MotionPauseEffect } from '@/hooks/useMotionPaused';
 import { WindowTitleEffect } from '@/hooks/useWindowTitle';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -98,6 +99,7 @@ export function ConversationApp({ apis, target, children }: React.PropsWithChild
       <PiSessionProvider directory={directory}>
         <RuntimeAPIProvider apis={apis}>
           <WindowTitleEffect />
+          <MotionPauseEffect />
           <ConfigStoreBootstrap />
           <SyncRuntimeEffects embeddedBackgroundWorkEnabled />
           <NotificationOpenSessionBridge />

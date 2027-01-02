@@ -133,6 +133,7 @@ describe('each setting', () => {
     ['draftWallpaperMotion', false, 'no'],
     ['draftWallpaperPicture', true, 'yes'],
     ['draftWallpaperInSessions', true, 'yes'],
+    ['pauseAnimationsWhenUnfocused', true, 'yes'],
     ['fontSize', 117, '117'],
     ['terminalFontSize', 17, '17'],
     ['terminalShell', 'fish', 'tcsh-from-the-attic'],

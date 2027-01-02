@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { Button } from '@/components/ui/button';
+import { usePausedThrottledValue } from '@/hooks/useDurationTicker';
 import { cn } from '@/lib/utils';
 import { normalizeToolName } from '@/lib/chat/tools';
 import type { ToolPart as ToolPartType } from '@/lib/chat/types';
@@ -46,7 +47,7 @@ const TurnToolRow = React.memo(({ activity, arrives }: {
     const { isExpanded, toggle } = useToolDisclosure(`${activity.messageId}:${activity.id}`);
     // Decided once, so a later render cannot take the entrance away halfway.
     const [animate] = React.useState(arrives);
-    const part = activity.part as ToolPartType;
+    const part = usePausedThrottledValue(activity.part as ToolPartType, 3000);
 
     return (
         <div className={animate ? 'oc-step-in' : undefined}>
@@ -60,6 +61,28 @@ const TurnToolRow = React.memo(({ activity, arrives }: {
 ));
 
 TurnToolRow.displayName = 'TurnToolRow';
+
+/** An assistant-text row in the rail, holding its streamed content to the paused cadence. */
+const RailAssistantTextRow = React.memo(({ part, messageId, isStreaming }: {
+    part: TurnActivityRecord['part'];
+    messageId: string;
+    isStreaming: boolean;
+}) => {
+    const held = usePausedThrottledValue(
+        React.useMemo(() => ({ part, isStreaming }), [part, isStreaming]),
+        3000,
+    );
+    return (
+        <AssistantTextPart
+            part={held.part}
+            messageId={messageId}
+            isStreaming={held.isStreaming}
+            withinActivityRail
+        />
+    );
+});
+
+RailAssistantTextRow.displayName = 'RailAssistantTextRow';
 
 /** A live notice shown among the rail's rows, at the time it arrived. */
 const TurnRailNoticeRow = React.memo(({ notice }: { notice: ChatMessageEntry }) => {
@@ -81,9 +104,10 @@ const RailRows: React.FC<{
 }> = ({ turn, notices, isExpanded, isWorking, streamingMessageId, hideText }) => {
     const contentChanged = useContentChange();
     const [visibleToolCount, setVisibleToolCount] = React.useState(INITIAL_VISIBLE_TOOL_COUNT);
+    const activityParts = usePausedThrottledValue(turn.activityParts, 1000);
     const { activities, hiddenToolCount } = React.useMemo(
-        () => getVisibleTurnActivity(turn.activityParts, visibleToolCount),
-        [turn.activityParts, visibleToolCount],
+        () => getVisibleTurnActivity(activityParts, visibleToolCount),
+        [activityParts, visibleToolCount],
     );
     // Rows drawn with the rail itself are already there; only later ones arrive.
     const arrivesRef = React.useRef(false);
@@ -106,7 +130,7 @@ const RailRows: React.FC<{
         if (kind === 'tool') return <TurnToolRow key={id} activity={activity} arrives={arrivesRef.current} />;
         const isStreaming = messageId === streamingMessageId;
         if (kind === 'reasoning') return <ReasoningPart key={id} part={part} isStreaming={isStreaming} />;
-        return hideText ? null : <AssistantTextPart key={id} part={part} messageId={messageId} isStreaming={isStreaming} withinActivityRail />;
+        return hideText ? null : <RailAssistantTextRow key={id} part={part} messageId={messageId} isStreaming={isStreaming} />;
     };
     const renderNotice = (notice: ChatMessageEntry) => <TurnRailNoticeRow key={notice.info.id} notice={notice} />;
 

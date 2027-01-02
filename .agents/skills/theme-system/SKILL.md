@@ -104,6 +104,28 @@ identical at any element count from 1 to 32:
 - Verify with `bun run profile:animation` rather than reasoning about it; add a
   variant to `scripts/perf/animation-fixture.html` for a technique not covered.
   See `scripts/perf/DOCUMENTATION.md`.
+- Pausing while unfocused: with the `pauseAnimationsWhenUnfocused` setting on,
+  `MotionPauseEffect` puts `data-motion-paused` on `<html>` whenever the window
+  is unfocused or the page is hidden. CSS animations and transitions pause
+  globally and the known indicators take the reduced-motion still look (see
+  the `html[data-motion-paused]` block in `packages/ui/src/index.css`).
+  JS-driven motion loops (rAF or interval that repaints) must stop via
+  `useMotionPaused()` or `isMotionPaused()`; ordinary timers and counters keep
+  ticking. The `WorkingMark` pixel ticker stops its 90 ms interval completely
+  while paused (no replacement timer) and CSS holds its cells still;
+  unpausing resumes the 90 ms stepping. CSS cannot
+  pause `motion/react` animations (WAAPI), so `Text` renders its
+  `generate-effect` variant as the static variant while paused; new
+  auto-running motion animations must consult `useMotionPaused()`/
+  `isMotionPaused()` the same way.
+- Paused cadence: while `data-motion-paused` / `useMotionPaused()` is active,
+  live streamed rows and panels throttle content through
+  `usePausedThrottledValue` on the shared 1000 ms duration ticker (1 s list
+  membership and main-chat answer text, 3 s item content and rail answer rows
+  — the rail skips the 1 s pass), and live durations use that same channel, so
+  counters and throttled updates land in one frame; focused or setting-off
+  stays live. The channel is the leaf `packages/ui/src/lib/ticker.ts`
+  (`subscribeToTicker`), used by the duration and throttled-content hooks.
 
 ## Verification
 
