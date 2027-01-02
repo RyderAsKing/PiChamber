@@ -126,7 +126,7 @@ export const FileEditor: React.FC<FileEditorProps> = ({ root, path, isVisible, w
   const extensions = useEditorExtensions(path, wrapLines);
 
   const download = (intent?: 'share') => {
-    files.downloadFile(path, { ...document.readOptions, ...(intent ? { intent } : {}) }).catch(() => {
+    document.download(intent).catch(() => {
       toast.error(intent ? 'Could not share the file' : 'Operation failed');
     });
   };

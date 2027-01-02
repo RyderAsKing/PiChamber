@@ -538,8 +538,14 @@ export const registerFsRoutes = (app, {
         // The target may have been created or re-pointed before this turn
         // came. Take the lock other writers of that file use instead.
         if (writePath !== lockKey && attempt < 3) return { movedTo: writePath };
-        if (!place.outsideGrant && await requireAccess(place, writePath, 'Access denied') === 'read') {
-          throw refusal(403, 'This file is in a read-only extra folder');
+        const grantedWrite = place.outsideGrant && writePath === outsideGrant;
+        if (!grantedWrite) {
+          const accessPlace = place.outsideGrant
+            ? await resolveInWorkspace(req, writePath, { extraFolders: true })
+            : place;
+          if (await requireAccess(accessPlace, writePath, 'Access denied') === 'read') {
+            throw refusal(403, 'This file is in a read-only extra folder');
+          }
         }
         return saveLocked(writePath, resolved, { content, expectedRevision, overwrite: overwrite === true });
       });

@@ -4,18 +4,24 @@ import { runtimeFetch } from '@/lib/runtime-fetch';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
 
 const GRANT_TTL_MS = 10 * 60 * 1000;
-type OutsideFileGrantEntry = { outsideFileGrant: string; expiresAt: number; session: boolean };
-const grantsByPath = new Map<string, OutsideFileGrantEntry>();
+type OutsideFileGrantEntry = { outsideFileGrant: string; expiresAt: number };
+const desktopGrantsByPath = new Map<string, OutsideFileGrantEntry>();
+const sessionGrantsByPath = new Map<string, OutsideFileGrantEntry>();
+let sessionGeneration = 0;
 
-export const getOutsideFileGrant = (path: string): string | undefined => {
-  const entry = grantsByPath.get(normalizeFilePath(path));
+const getGrant = (grants: Map<string, OutsideFileGrantEntry>, path: string): string | undefined => {
+  const entry = grants.get(path);
   return entry && entry.expiresAt > Date.now() ? entry.outsideFileGrant : undefined;
 };
 
+export const getOutsideFileGrant = (path: string): string | undefined => {
+  const requestedPath = normalizeFilePath(path);
+  return getGrant(sessionGrantsByPath, requestedPath) ?? getGrant(desktopGrantsByPath, requestedPath);
+};
+
 export const clearSessionOutsideFileGrants = (): void => {
-  for (const [path, entry] of grantsByPath) {
-    if (entry.session) grantsByPath.delete(path);
-  }
+  sessionGeneration += 1;
+  sessionGrantsByPath.clear();
 };
 
 /**
@@ -39,7 +45,10 @@ export const readFileState = async (path: string, directory: string): Promise<'e
     const response = await runtimeFetch(`/api/fs/stat?${params}`, { cache: 'no-store' });
     if (!response.ok) return 'unavailable';
     if ((await response.json() as { exists?: unknown }).exists === false) return 'missing';
-    if (!outsideFileGrant) grantsByPath.delete(requestedPath);
+    if (!outsideFileGrant) {
+      desktopGrantsByPath.delete(requestedPath);
+      if (!outsideSession) sessionGrantsByPath.delete(requestedPath);
+    }
     return 'exists';
   } catch {
     return 'unavailable';
@@ -55,16 +64,16 @@ export const ensureOutsideFileGrantForDesktop = async (
     return undefined;
   }
 
-  const existing = getOutsideFileGrant(requestedPath);
+  const existing = getGrant(desktopGrantsByPath, requestedPath);
   if (existing) return existing;
 
   const { success, path: grantedPath, outsideFileGrant } = await requestExistingFileAccess(requestedPath);
   if (!success || !grantedPath || !outsideFileGrant) return undefined;
 
   // The app may answer with the file's real path, so both spellings find the grant.
-  const entry = { outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS, session: false };
-  grantsByPath.set(normalizeFilePath(grantedPath), entry);
-  grantsByPath.set(requestedPath, entry);
+  const entry = { outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS };
+  desktopGrantsByPath.set(normalizeFilePath(grantedPath), entry);
+  desktopGrantsByPath.set(requestedPath, entry);
   return outsideFileGrant;
 };
 
@@ -73,22 +82,23 @@ export const ensureOutsideFileGrant = async (path: string): Promise<string | und
   const requestedPath = normalizeFilePath(path);
   if (!requestedPath) return undefined;
 
-  const existing = grantsByPath.get(requestedPath);
-  if (existing?.session && existing.expiresAt > Date.now()) return existing.outsideFileGrant;
+  const existing = getGrant(sessionGrantsByPath, requestedPath);
+  if (existing) return existing;
 
+  const generation = sessionGeneration;
   const response = await runtimeFetch('/api/fs/grant', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: requestedPath }),
   });
-  if (!response.ok) return undefined;
+  if (!response.ok || generation !== sessionGeneration) return undefined;
 
   const answer = await response.json().catch(() => null) as { path?: unknown; outsideFileGrant?: unknown } | null;
-  if (typeof answer?.outsideFileGrant !== 'string' || !answer.outsideFileGrant) return undefined;
+  if (generation !== sessionGeneration || typeof answer?.outsideFileGrant !== 'string' || !answer.outsideFileGrant) return undefined;
 
   const grantedPath = typeof answer.path === 'string' ? answer.path : requestedPath;
-  const entry = { outsideFileGrant: answer.outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS, session: true };
-  grantsByPath.set(normalizeFilePath(grantedPath), entry);
-  grantsByPath.set(requestedPath, entry);
+  const entry = { outsideFileGrant: answer.outsideFileGrant, expiresAt: Date.now() + GRANT_TTL_MS };
+  sessionGrantsByPath.set(normalizeFilePath(grantedPath), entry);
+  sessionGrantsByPath.set(requestedPath, entry);
   return entry.outsideFileGrant;
 };

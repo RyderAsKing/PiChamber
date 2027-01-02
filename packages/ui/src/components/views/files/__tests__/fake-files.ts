@@ -69,7 +69,7 @@ export class FakeFiles implements FilesAPI {
     await this.answer('search', query);
     return [...this.entries.keys()].filter((path) => path.includes(query)).map((path) => ({ path }));
   };
-  statFile = async (path: string) => {
+  statFile = async (path: string, _options?: Parameters<FilesAPI['statFile']>[1]) => {
     await this.answer('statFile', path);
     const { content, version } = this.read(path);
     return { path, isFile: true, size: content.length, mtimeMs: version, revision: `${path}@${version}`, extraFolder: this.extraFolder(path) };
@@ -80,7 +80,7 @@ export class FakeFiles implements FilesAPI {
     const { content, version } = this.read(path);
     return { path, content, revision: `${path}@${version}`, exists: true, extraFolder: this.extraFolder(path) };
   };
-  writeFile = async (path: string, content: string, options: { expectedRevision?: string | null; overwrite?: boolean } = {}) => {
+  writeFile = async (path: string, content: string, options: Parameters<FilesAPI['writeFile']>[2] = {}) => {
     await this.answer('writeFile', path);
     const entry = this.entries.get(path);
     const current = entry ? `${path}@${entry.version}` : null;
@@ -111,5 +111,5 @@ export class FakeFiles implements FilesAPI {
     await this.answer('revealPath', path);
     return { success: true };
   };
-  downloadFile = async (path: string) => { await this.answer('downloadFile', path); };
+  downloadFile = async (path: string, _options?: Parameters<FilesAPI['downloadFile']>[1]) => { await this.answer('downloadFile', path); };
 }

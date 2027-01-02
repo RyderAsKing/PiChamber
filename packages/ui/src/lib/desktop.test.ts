@@ -123,12 +123,24 @@ describe('files on this computer', () => {
     ));
     await ensureOutsideFileGrant('/shared/a.txt');
     expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-session');
-    answer = () => ({ path: '/shared/b.txt', outsideFileGrant: 'grant-desktop' });
-    await ensureOutsideFileGrantForDesktop('/shared/b.txt', '/repo');
+    answer = () => ({ path: '/shared/a.txt', outsideFileGrant: 'grant-desktop' });
+    await ensureOutsideFileGrantForDesktop('/shared/a.txt', '/repo');
+    expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-session');
     clearSessionOutsideFileGrants();
-    expect(getOutsideFileGrant('/shared/a.txt')).toBeUndefined();
-    expect(getOutsideFileGrant('/shared/b.txt')).toBe('grant-desktop');
+    expect(getOutsideFileGrant('/shared/a.txt')).toBe('grant-desktop');
     useFilesViewTabsStore.getState().clearOutsideWorkspace();
+  });
+
+  test('a grant response that arrives after clearing is ignored', async () => {
+    const { ensureOutsideFileGrant, clearSessionOutsideFileGrants, getOutsideFileGrant } = await import('./outsideFileGrants');
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    setGlobal('fetch', () => pending);
+    const request = ensureOutsideFileGrant('/shared/late.txt');
+    clearSessionOutsideFileGrants();
+    release(Response.json({ path: '/shared/late.txt', outsideFileGrant: 'grant-late' }));
+    expect(await request).toBeUndefined();
+    expect(getOutsideFileGrant('/shared/late.txt')).toBeUndefined();
   });
 
   test('open in their folder, or by themselves when that fails', async () => {

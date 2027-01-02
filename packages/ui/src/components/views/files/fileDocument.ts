@@ -108,10 +108,21 @@ export class FileDocument {
     return { directory: this.root, ...(outsideFileGrant ? { allowOutsideWorkspace: true, outsideFileGrant } : {}) };
   }
 
+  /** Fresh options for an operation, with the session scope checked again after a grant request. */
+  private async operationOptions() {
+    const session = this.outsideWorkspaceSession;
+    if (session && !isFilePathWithinDirectory(this.path, this.root)) {
+      await ensureOutsideFileGrant(this.path);
+    }
+    if (!this.reachable || this.outsideWorkspaceSession !== session) return undefined;
+    return this.readOptions;
+  }
+
   /** What may be done with the file, by the server's answer to a request made with `options`. */
   private accessFrom(extraFolder: ExtraFolderAccess | null = null) {
     const outside = !isFilePathWithinDirectory(this.path, this.root);
-    return { extraFolder, readOnly: extraFolder === 'read' || (outside && !this.outsideWorkspaceSession) };
+    const readOnly = extraFolder === 'read' || (outside && extraFolder !== 'readWrite' && !this.outsideWorkspaceSession);
+    return { extraFolder, readOnly };
   }
 
   refreshAccess() {
@@ -144,16 +155,18 @@ export class FileDocument {
   async reload() {
     const load = ++this.load;
     const kind = kindFromName(this.path);
-    if (kind !== 'text' && kind !== 'svg') return this.set({ status: 'ready', version: load });
     if (this.state.status === 'failed') this.set({ status: 'loading', error: null });
     try {
       if (!this.reachable) return;
-      if (this.outsideWorkspaceSession && !isFilePathWithinDirectory(this.path, this.root)) {
-        await ensureOutsideFileGrant(this.path);
-      }
-      const options = this.readOptions;
+      const options = await this.operationOptions();
+      if (!options) return;
+      if (kind !== 'text' && kind !== 'svg') return this.set({ status: 'ready', version: load });
       const { content: raw, revision, extraFolder } = await this.files.readFile(this.path, options);
-      if (load !== this.load || this.dirty) return;
+      if (load !== this.load) return;
+      if (this.dirty) {
+        this.set({ status: 'ready', version: load, refused: false, ...this.accessFrom(extraFolder) });
+        return;
+      }
       if (looksLikeBinaryText(raw)) return this.set({ status: 'ready', kind: 'binary', content: '', draft: '' });
       const content = normalizeEditorLineEndings(raw);
       this.revision = revision;
@@ -175,7 +188,8 @@ export class FileDocument {
     const isAsset = kind === 'image' || kind === 'pdf';
     if (status !== 'ready' || (this.revision === undefined && !isAsset) || this.dirty || this.running || !this.reachable) return;
     const known = this.revision;
-    const options = this.readOptions;
+    const options = await this.operationOptions();
+    if (!options) return;
     const now = await this.files.statFile(this.path, { ...options, knownRevision: known }).catch(() => null);
     if (!now?.revision || this.revision !== known || this.dirty) return;
     // A changed sandbox setting does not touch the file.
@@ -210,12 +224,23 @@ export class FileDocument {
     if (!this.dirty) this.release();
   }
 
+  async download(intent?: 'share') {
+    const options = await this.operationOptions();
+    if (!options) throw new Error('File access changed');
+    await this.files.downloadFile(this.path, { ...options, ...(intent ? { intent } : {}) });
+  }
+
   private async write(overwrite: boolean) {
     const draft = this.state.draft;
     this.set({ saving: true });
     try {
+      const options = await this.operationOptions();
+      if (!options) {
+        this.set({ saving: false });
+        return;
+      }
       const result = await this.files.writeFile(this.path, serializeEditorContent(draft, this.lineEnding), {
-        ...this.readOptions,
+        ...options,
         ...(this.revision === undefined ? {} : { expectedRevision: this.revision }),
         ...(overwrite ? { overwrite } : {}),
       });
