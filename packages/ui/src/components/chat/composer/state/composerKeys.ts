@@ -56,7 +56,7 @@ export function handleComposerKey(event: KeyboardEvent, { box, menu, history, mo
   if (mode !== 'normal' && (key === 'Escape' || (key === 'Backspace' && !text))) {
     // Backspace takes back one `!` at a time.
     setMode(key === 'Backspace' && mode === 'shell-private' ? 'shell' : 'normal');
-  } else if (menu.kind && !withAnyModifier && PICKER_KEYS.has(key) && menu.pickerRef.current?.handleKeyDown(key)) {
+  } else if (menu.kind && (!withAnyModifier || key === 'Enter') && PICKER_KEYS.has(key) && menu.pickerRef.current?.handleKeyDown(key)) {
     event.stopPropagation();
   } else if (!menu.kind && plainArrow && key === 'ArrowUp' && end === 0) {
     const recalled = history.older(box.marks + text);

@@ -10,6 +10,7 @@ const makeHarness = ({
 } = {}) => {
   const recalled: string[] = [];
   const pickerKeys: string[] = [];
+  const enterCalls: boolean[] = [];
   let prevented = false;
   let stopped = false;
 
@@ -63,12 +64,12 @@ const makeHarness = ({
       setMode: () => {},
       showMessage: (msg: string) => { recalled.push(msg); },
       isMobile: false,
-      onEnter: () => {},
+      onEnter: (now: boolean) => { enterCalls.push(now); },
     });
     return { consumed, prevented, stopped };
   };
 
-  return { run, recalled, pickerKeys };
+  return { run, recalled, pickerKeys, enterCalls };
 };
 
 describe('handleComposerKey', () => {
@@ -88,5 +89,14 @@ describe('handleComposerKey', () => {
     expect(picker.run('ArrowDown', { altKey: true })).toEqual({ consumed: false, prevented: false, stopped: false });
     expect(picker.run('ArrowDown')).toEqual({ consumed: true, prevented: true, stopped: true });
     expect(picker.pickerKeys).toEqual(['ArrowDown']);
+  });
+
+  test('keeps modified Enter going to an open picker instead of submitting half-typed text', () => {
+    const picker = makeHarness({ text: '/comp', selection: { start: 5, end: 5 }, menuKind: 'command' });
+    expect(picker.run('Enter', { ctrlKey: true })).toEqual({ consumed: true, prevented: true, stopped: true });
+    expect(picker.run('Enter', { metaKey: true })).toEqual({ consumed: true, prevented: true, stopped: true });
+    expect(picker.run('Enter', { altKey: true })).toEqual({ consumed: true, prevented: true, stopped: true });
+    expect(picker.pickerKeys).toEqual(['Enter', 'Enter', 'Enter']);
+    expect(picker.enterCalls).toEqual([]);
   });
 });
