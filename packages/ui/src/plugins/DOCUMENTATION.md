@@ -206,7 +206,13 @@ before anything is sent.
 - A server whose ready health check lacks the `sessions.discardDraft`
   capability is never asked again until the server or daemon changes, and its
   drafts work as before; a failed health check is only a failure.
-- `draftRuntimeState.ts` holds the store those modules share.
+- `draftRuntimeState.ts` holds the store those modules share, including any
+  blocking extension dialogs (`extension.dialog` / `extension.dialog.dismiss`)
+  opened by the draft session. `ExtensionPromptDock` renders those dialogs
+  above the draft composer (`DraftPane`) through `useDraftExtensionDialogs`,
+  and `respondToExtensionDialog` routes answers with the draft's folder (for
+  sandboxed projects) and dismisses them from the draft runtime store. Expiry,
+  resets, and turn promotion clear pending draft dialogs.
 - `useDraftRuntime.ts`: `useDraftRuntime()` (mounted by `ChatInput`) starts
   it while a draft is open and no session is; a module-level watcher on the
   session UI store discards it when the draft closes, changes, or moves to
@@ -225,18 +231,23 @@ before anything is sent.
 - `draftPicks.ts` keeps one record per control the user clicked in the draft:
   waiting, sent, then settled. Clicks made before the draft session is ready
   wait, then go one at a time (the daemon refuses a second command while one
-  runs). A sent click shows until the extension reports it or 8 seconds pass.
+  runs). A sent click shows until the extension reports it, the draft command
+  finishes `idle` without changing the control, or 8 seconds pass (paused while
+  the draft holds an open blocking dialog, then re-armed when the dialog closes).
   A toggle's or cycle's record then stays as the value chosen for this draft,
   so a draft session started again, or a control declared late, is sent what
   it lacks. A change the session makes on its own replaces the record; a
   failed click falls back to the session's value.
 - A send (`materializeOpenDraftSession`) waits up to 1.5 seconds for running
-  clicks (`settleDraftPicks`), hands over the ready draft session
+  clicks (`settleDraftPicks`, skipping the wait if an unanswered blocking
+  dialog is open), hands over the ready draft session
   (`consumeDraftRuntime`, passed as `draftSessionId`; the daemon adopts it or
-  creates as usual), then awaits `applyDraftControlPicks` before the first
-  prompt. In the adopted session only clicks that never reached it run; in
-  any other, every chosen value does. A click that does not take effect is
-  reported as not applied.
+  creates as usual — a draft still blocked on an unanswered dialog is
+  discarded instead so the first prompt never hits `SESSION_BUSY`, dropping
+  only its unanswered in-flight click while preserving earlier settled picks),
+  then awaits `applyDraftControlPicks` before the first prompt. In the adopted
+  session only clicks that never reached it run; in any other, every chosen
+  value does. A click that does not take effect is reported as not applied.
 - `draftModel.ts` keeps model and thinking in step both ways: the composer's
   change reaches the draft session after 300 ms, and a change the session
   reports on its own (an extension's command) moves the composer. The echo of

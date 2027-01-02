@@ -1,6 +1,8 @@
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { PiRequestError, piClient } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { dismissDraftDialog } from '@/plugins/draftRuntime';
+import { draftDialogDirectory } from '@/plugins/draftRuntimeState';
 
 /** What a client sends for a blocking extension dialog. */
 export type DialogAnswer = {
@@ -25,8 +27,14 @@ export const choiceAnswer = (choiceId: string, note = ''): DialogAnswer => {
 const sessionDirectory = (sessionId: string): string | undefined => {
   const state = getPiSessionStore().getState();
   const directory = state.catalog.byId.get(sessionId)?.directory
-    ?? state.reducer.bySession.get(sessionId)?.directory;
+    ?? state.reducer.bySession.get(sessionId)?.directory
+    ?? draftDialogDirectory(sessionId);
   return directory && directory !== 'global' ? directory : undefined;
+};
+
+const dismissDialog = (sessionId: string, requestId: string) => {
+  getPiSessionStore().dismissExtensionDialog(sessionId, requestId);
+  dismissDraftDialog(sessionId, requestId);
 };
 
 /**
@@ -50,10 +58,10 @@ export const respondToExtensionDialog = async (
       { requestId, sessionId, ...(directory ? { directory } : {}), ...answer },
       { runtimeKey: getRuntimeKey() },
     );
-    getPiSessionStore().dismissExtensionDialog(sessionId, requestId);
+    dismissDialog(sessionId, requestId);
   } catch (error) {
     if (error instanceof PiRequestError && error.code === 'EXTENSION_DIALOG_NOT_PENDING') {
-      getPiSessionStore().dismissExtensionDialog(sessionId, requestId);
+      dismissDialog(sessionId, requestId);
       return;
     }
     throw error;

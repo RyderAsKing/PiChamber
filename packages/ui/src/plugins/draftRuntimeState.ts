@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 
-import type { PiComposerControl } from '@/lib/pi/protocol';
+import type { PiComposerControl, PiExtensionDialogPayload } from '@/lib/pi/protocol';
 import type { PiModelRef, PiThinkingLevel } from '@/lib/pi/types';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import type { ControlValue } from './extensionControls';
 
 export type DraftRuntimeStatus = 'starting' | 'ready' | 'failed' | 'expired';
@@ -14,6 +15,8 @@ interface DraftRuntimeEntry {
   sessionId: string | null;
   /** The runtime's controls once it reported them; kept after it expires. */
   controls: PiComposerControl[] | null;
+  /** Blocking extension dialogs waiting for an answer on this draft session. */
+  dialogs: PiExtensionDialogPayload[];
   model: PiModelRef | null;
   thinking: PiThinkingLevel | null;
   /** When the start failed; a new attempt waits `DRAFT_FAILURE_BACKOFF_MS`. */
@@ -44,6 +47,8 @@ export interface DraftPick {
   value: ControlValue;
   /** Sent to the draft session, which has not reported the value yet. */
   sentAt?: number;
+  /** Normalized slash command name (`/<name>`) sent for this click. */
+  command?: string;
   settled?: true;
   /** Runs a command and has no value: nothing to keep once it ran. */
   once?: true;
@@ -64,6 +69,13 @@ export const setEntry = (entry: DraftRuntimeEntry | null) => useDraftRuntimeStor
 export const patchEntry = (patch: Partial<DraftRuntimeEntry>) => {
   const entry = getEntry();
   if (entry) setEntry({ ...entry, ...patch });
+};
+
+/** The draft session's folder when `sessionId` matches the active draft runtime. */
+export const draftDialogDirectory = (sessionId: string): string | undefined => {
+  const entry = getEntry();
+  if (!entry || entry.sessionId !== sessionId || entry.runtimeKey !== getRuntimeKey()) return undefined;
+  return entry.directory && entry.directory !== 'global' ? entry.directory : undefined;
 };
 
 /** Restarts a draft session the daemon no longer has. */

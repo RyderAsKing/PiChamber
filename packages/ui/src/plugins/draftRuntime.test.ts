@@ -125,6 +125,7 @@ const {
   pickDraftControl,
   releaseDraftRuntime,
   resetDraftRuntimeForTests,
+  settleDraftPicks,
 } = runtime;
 const { useDraftRuntimeStore } = await import('./draftRuntimeState');
 
@@ -640,5 +641,305 @@ describe('draft runtime', () => {
     // A runtime change to 'high' later is the runtime's own.
     emit(event('session.thinking', { thinking: 'high' }));
     expect(useFakeConfig.getState().currentVariant).toBe('high');
+  });
+
+  test('tracks draft blocking dialogs, pauses pending click timeout while open, and settles on idle or expiry', async () => {
+    const toggle: PiComposerControl = { id: 'live-review', kind: 'toggle', label: 'Live Review', value: false, command: 'live-review-toggle' };
+    createImpl = async () => detail('pi-draft', [toggle]);
+    await ensureDraftRuntime(target);
+
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let nextTimerId = 1;
+    const activeTimers = new Map<number, () => void>();
+    const scheduledIds: number[] = [];
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms === 8_000) {
+        const id = nextTimerId++;
+        activeTimers.set(id, fn);
+        scheduledIds.push(id);
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(fn, ms);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+      if (typeof id === 'number' && activeTimers.has(id)) {
+        activeTimers.delete(id);
+        return;
+      }
+      realClearTimeout(id);
+    }) as typeof clearTimeout;
+    const fireTimer = (id: number) => {
+      const fn = activeTimers.get(id);
+      if (!fn) return;
+      activeTimers.delete(id);
+      fn();
+    };
+    try {
+      pickDraftControl('draft-1', toggle, true);
+      await settle();
+      emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+      const formDialog = {
+        requestId: 'req-form-1',
+        method: 'form' as const,
+        title: 'Live Reviewer Settings',
+        fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text' as const, required: true }],
+      };
+      emit(event('extension.dialog', formDialog));
+      expect(entry()?.dialogs).toEqual([formDialog]);
+      // Duplicate dialog event is ignored; 8s timeout does not clear the pending click while the dialog stays open.
+      emit(event('extension.dialog', formDialog));
+      expect(entry()?.dialogs).toHaveLength(1);
+      fireTimer(scheduledIds[0]!);
+      expect(drawn()['live-review']?.sentAt).toBeDefined();
+
+      // Dismissing the dialog re-arms a fresh safety timer, and idle settles a cancelled click and cancels that timer.
+      emit(event('extension.dialog.dismiss', { requestId: 'req-form-1', reason: 'cancelled' }));
+      expect(entry()?.dialogs).toEqual([]);
+      expect(scheduledIds.length).toBe(2);
+      expect(activeTimers.has(scheduledIds[1]!)).toBe(true);
+      emit(event('session.lifecycle', { state: 'idle' }));
+      expect(drawn()).toEqual({});
+      expect(activeTimers.size).toBe(0);
+
+      // Closing a dialog before the original timer fires cancels the stale timer so it cannot time out the pick early.
+      pickDraftControl('draft-1', toggle, true);
+      await settle();
+      emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+      const beforeDismissTimerId = scheduledIds.at(-1)!;
+      emit(event('extension.dialog', formDialog));
+      emit(event('extension.dialog.dismiss', { requestId: 'req-form-1', reason: 'answered' }));
+      expect(activeTimers.has(beforeDismissTimerId)).toBe(false);
+      const afterDismissTimerId = scheduledIds.at(-1)!;
+      expect(afterDismissTimerId).not.toBe(beforeDismissTimerId);
+      expect(activeTimers.has(afterDismissTimerId)).toBe(true);
+      emit(event('session.lifecycle', { state: 'idle' }));
+      expect(activeTimers.size).toBe(0);
+
+      // Snapshot restoring and then clearing open dialogs also cancels the prior timer and re-arms, and delete clears dialogs.
+      pickDraftControl('draft-1', toggle, true);
+      await settle();
+      emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+      const beforeSnapshotTimerId = scheduledIds.at(-1)!;
+      emit(event('session.snapshot', { snapshot: { extensionDialogs: [formDialog] } }));
+      expect(entry()?.dialogs).toEqual([formDialog]);
+      emit(event('session.snapshot', { snapshot: { extensionDialogs: [] } }));
+      expect(entry()?.dialogs).toEqual([]);
+      expect(activeTimers.has(beforeSnapshotTimerId)).toBe(false);
+      const snapshotRearmedId = scheduledIds.at(-1)!;
+      expect(snapshotRearmedId).not.toBe(beforeSnapshotTimerId);
+      expect(activeTimers.has(snapshotRearmedId)).toBe(true);
+
+      emit(event('session.snapshot', { snapshot: { extensionDialogs: [formDialog] } }));
+      expect(entry()?.dialogs).toEqual([formDialog]);
+      emit(event('session.deleted', {}));
+      expect(entry()?.dialogs).toEqual([]);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    }
+  });
+
+  test('an earlier command idle event does not settle a newer pending pick', async () => {
+    const toggle: PiComposerControl = { id: 'live-review', kind: 'toggle', label: 'Live Review', value: false, command: 'live-review-toggle' };
+    createImpl = async () => detail('pi-draft', [mode('economy'), toggle]);
+    await ensureDraftRuntime(target);
+
+    // Command A starts and reports its updated control value before finishing.
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/balance' }));
+    emit(event('extension.control', { control: mode('balance') }));
+
+    // User sends pick B before command A's idle event arrives.
+    pickDraftControl('draft-1', toggle, true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'idle' }));
+    expect(drawn()['live-review']?.sentAt).toBeDefined();
+    expect(drawn()['live-review']?.value).toBe(true);
+
+    // Once command B starts and later ends idle without changing its control, only B settles.
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+    emit(event('session.lifecycle', { state: 'idle' }));
+    expect(drawn()['live-review']).toBeUndefined();
+  });
+
+  test('sending while a draft dialog is unanswered discards the blocked draft without re-running its in-flight click', async () => {
+    const toggle: PiComposerControl = { id: 'live-review', kind: 'toggle', label: 'Live Review', value: false, command: 'live-review-toggle' };
+    createImpl = async () => detail('pi-draft', [mode('economy'), toggle]);
+    await ensureDraftRuntime(target);
+
+    // Earlier settled pick should survive onto the freshly created session.
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    await settle();
+    emit(event('extension.control', { control: mode('balance') }));
+
+    // A second click opens a blocking dialog that the user leaves unanswered before sending.
+    pickDraftControl('draft-1', toggle, true);
+    await settle();
+    emit(event('extension.dialog', {
+      requestId: 'req-abandoned',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }));
+
+    const start = Date.now();
+    await settleDraftPicks('draft-1');
+    expect(Date.now() - start).toBeLessThan(500);
+
+    calls.length = 0;
+    expect(consumeDraftRuntime('draft-1', '/work')).toBeNull();
+    expect(calls).toEqual([['discard', 'pi-draft']]);
+
+    calls.length = 0;
+    await applyDraftControlPicks('draft-1', 'pi-fresh', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
+  });
+
+  test('discarding a blocked draft drops its running command pick even after an early control report, while keeping newer unsent picks', async () => {
+    const toggle = (value: boolean): PiComposerControl => ({
+      id: 'live-review',
+      kind: 'toggle',
+      label: 'Live Review',
+      value,
+      command: 'live-review-toggle',
+    });
+    createImpl = async () => detail('pi-draft', [mode('economy'), toggle(false)]);
+    await ensureDraftRuntime(target);
+
+    // Earlier completed command survives discard.
+    pickDraftControl('draft-1', mode('economy'), 'balance');
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/balance' }));
+    emit(event('extension.control', { control: mode('balance') }));
+    emit(event('session.lifecycle', { state: 'idle' }));
+
+    // Toggle command starts, reports its new control value immediately, then blocks on a dialog.
+    pickDraftControl('draft-1', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }));
+    emit(event('extension.control', { control: toggle(true) }));
+    emit(event('extension.dialog', {
+      requestId: 'req-early-report',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }));
+
+    calls.length = 0;
+    expect(consumeDraftRuntime('draft-1', '/work')).toBeNull();
+    expect(calls).toEqual([['discard', 'pi-draft']]);
+
+    calls.length = 0;
+    await applyDraftControlPicks('draft-1', 'pi-fresh', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
+
+    // A newer unsent click on the same control made while the blocked command is still running survives discard.
+    createImpl = async () => detail('pi-draft-2', [toggle(false)]);
+    const pendingRun = deferred<{ ran: boolean }>();
+    runImpl = () => pendingRun.promise;
+    await ensureDraftRuntime({ draftId: 'draft-2', directory: '/work' });
+    pickDraftControl('draft-2', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }, 'pi-draft-2'));
+    emit(event('extension.control', { control: toggle(true) }, 'pi-draft-2'));
+    emit(event('extension.dialog', {
+      requestId: 'req-early-report-2',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }, 'pi-draft-2'));
+    // User queues a newer click while sendPicks is still awaiting the blocked command.
+    pickDraftControl('draft-2', toggle(true), false);
+
+    expect(consumeDraftRuntime('draft-2', '/work')).toBeNull();
+    pendingRun.resolve({ ran: true });
+    await settle();
+
+    calls.length = 0;
+    runImpl = async () => ({ ran: true });
+    await applyDraftControlPicks('draft-2', 'pi-fresh-2', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh-2', id: 'live-review', value: false, clientId: 'tab-1' }]]);
+
+    // Toggling off and back to the reported value creates a newer settled pick that must also survive discard.
+    createImpl = async () => detail('pi-draft-3', [toggle(false)]);
+    const pendingRun3 = deferred<{ ran: boolean }>();
+    runImpl = () => pendingRun3.promise;
+    await ensureDraftRuntime({ draftId: 'draft-3', directory: '/work' });
+    pickDraftControl('draft-3', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }, 'pi-draft-3'));
+    emit(event('extension.control', { control: toggle(true) }, 'pi-draft-3'));
+    emit(event('extension.dialog', {
+      requestId: 'req-early-report-3',
+      method: 'form',
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text', required: true }],
+    }, 'pi-draft-3'));
+    pickDraftControl('draft-3', toggle(true), false);
+    pickDraftControl('draft-3', toggle(true), true);
+
+    expect(consumeDraftRuntime('draft-3', '/work')).toBeNull();
+    pendingRun3.resolve({ ran: true });
+    await settle();
+
+    calls.length = 0;
+    runImpl = async () => ({ ran: true });
+    await applyDraftControlPicks('draft-3', 'pi-fresh-3', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh-3', id: 'live-review', value: true, clientId: 'tab-1' }]]);
+
+    // A busy snapshot re-announcing the same running command after an early control report keeps the binding intact.
+    createImpl = async () => detail('pi-draft-4', [mode('economy'), toggle(false)]);
+    await ensureDraftRuntime({ draftId: 'draft-4', directory: '/work' });
+    pickDraftControl('draft-4', mode('economy'), 'balance');
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/balance' }, 'pi-draft-4'));
+    emit(event('extension.control', { control: mode('balance') }, 'pi-draft-4'));
+    emit(event('session.lifecycle', { state: 'idle' }, 'pi-draft-4'));
+
+    pickDraftControl('draft-4', toggle(false), true);
+    await settle();
+    emit(event('session.lifecycle', { state: 'busy', command: '/live-review-toggle' }, 'pi-draft-4'));
+    emit(event('extension.control', { control: toggle(true) }, 'pi-draft-4'));
+    const snapDialog = {
+      requestId: 'req-early-report-4',
+      method: 'form' as const,
+      title: 'Live Reviewer Settings',
+      fields: [{ id: 'reviewerModel', label: 'Reviewer model', type: 'text' as const, required: true }],
+    };
+    emit(event('extension.dialog', snapDialog, 'pi-draft-4'));
+    emit(event('session.snapshot', {
+      snapshot: {
+        lifecycle: 'busy',
+        command: '/live-review-toggle',
+        extensionControls: [mode('balance'), toggle(true)],
+        extensionDialogs: [snapDialog],
+      },
+    }, 'pi-draft-4'));
+
+    expect(consumeDraftRuntime('draft-4', '/work')).toBeNull();
+    calls.length = 0;
+    await applyDraftControlPicks('draft-4', 'pi-fresh-4', null);
+    expect(calls).toEqual([['run', { sessionId: 'pi-fresh-4', id: 'mode', value: 'balance', clientId: 'tab-1' }]]);
+
+    // Even when a live busy event was missed, a first busy snapshot carrying updated controls binds before settling.
+    createImpl = async () => detail('pi-draft-5', [toggle(false)]);
+    await ensureDraftRuntime({ draftId: 'draft-5', directory: '/work' });
+    pickDraftControl('draft-5', toggle(false), true);
+    await settle();
+    emit(event('session.snapshot', {
+      snapshot: {
+        lifecycle: 'busy',
+        command: '/live-review-toggle',
+        extensionControls: [toggle(true)],
+        extensionDialogs: [snapDialog],
+      },
+    }, 'pi-draft-5'));
+
+    expect(consumeDraftRuntime('draft-5', '/work')).toBeNull();
+    calls.length = 0;
+    await applyDraftControlPicks('draft-5', 'pi-fresh-5', null);
+    expect(calls).toEqual([]);
   });
 });

@@ -117,9 +117,9 @@ export function ThinkingLevelControl({ levels, value, onChange, keepLabel, onOpe
       className={cn(
         'model-controls__variant-trigger',
         composerLabelButtonClass(Boolean(onOpenSheet)),
-        // On phones the short level label stays whole; the model name beside
-        // it truncates (and scrolls) first when the footer is tight.
-        onOpenSheet && 'shrink-0',
+        // The short level label stays whole; the model name beside it
+        // truncates (and scrolls) first when the footer is tight.
+        'shrink-0',
         value ? 'text-foreground' : 'text-muted-foreground',
       )}
       aria-label={`Thinking: ${label}`}

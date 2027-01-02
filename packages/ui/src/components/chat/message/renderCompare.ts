@@ -19,6 +19,10 @@ export const arePartsEqual = (left: Part[], right: Part[]): boolean => (
 
 const RENDERED_INFO_FIELDS = [
   'id', 'role', 'sessionID', 'finish', 'providerID', 'modelID', 'variant', 'error',
+  // Extension rows (`pichamber.card` in-place updates and `extension.message`
+  // rows) replace `data`/`details`/`text`/`customType` under the anchor entry's
+  // `id` and `createdAt`; without these, in-place card updates never repaint.
+  'customType', 'data', 'details', 'text',
   // Extension message renders ride on `info` (not parts); without this a
   // late-arriving render for the same message id never re-renders the row.
   'render',

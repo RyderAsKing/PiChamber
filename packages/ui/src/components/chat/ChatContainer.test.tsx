@@ -151,6 +151,24 @@ describe('beside the replies', () => {
     expect(said()).toEqual(then!);
   });
 
+  test('a card saved again under its anchor id repaints in place', async () => {
+    await open([]);
+    await event('extension.entry', {
+      id: 'card-anchor-1',
+      customType: 'pichamber.card',
+      createdAt: 1_000,
+      data: { id: 'skill-adapt', title: 'Skill Adapt Preview', component: 'markdown', props: { body: 'Preview body' } },
+    });
+    expect(said()).toEqual(['Skill Adapt Preview', 'Preview body']);
+    await event('extension.entry', {
+      id: 'card-anchor-1',
+      customType: 'pichamber.card',
+      createdAt: 1_000,
+      data: { id: 'skill-adapt', title: 'Pi Skill Saved', component: 'markdown', props: { body: 'Saved cleanly' } },
+    });
+    expect(said()).toEqual(['Pi Skill Saved', 'Saved cleanly']);
+  });
+
   test('a shell command is followed until the reply it waits for has ended', async () => {
     await open([]);
     const bash = (fields: Fields) => event('session.bash', { bash: { id: 'b1', command: 'npm test', startedAt: 1_000, output: 'PASS 3', ...fields } });

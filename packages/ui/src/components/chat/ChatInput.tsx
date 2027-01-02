@@ -311,7 +311,7 @@ export const ChatInput = React.memo(function ChatInput({ scrollToBottom, showExt
                   <MemoModelControls
                     // Beside a plugin button on a phone the labels shrink to fit.
                     keepLabels={!(isMobile && hasToggles)}
-                    className={isMobile && hasToggles ? 'min-w-0' : 'w-max shrink-0'}
+                    className={isMobile && !hasToggles ? 'w-max shrink-0' : 'min-w-0'}
                     mobilePanel={isMobile ? mobilePanel : undefined}
                     onMobilePanelChange={isMobile ? setMobilePanel : undefined}
                   />
