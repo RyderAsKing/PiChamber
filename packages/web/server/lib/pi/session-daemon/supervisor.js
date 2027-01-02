@@ -35,10 +35,17 @@ class PiSessionDaemonUnavailableError extends Error {
   }
 }
 
-const endpointTooLongError = (code, platform) => new PiSessionDaemonUnavailableError(
-  code,
-  `The Pi session daemon socket path exceeds the ${maxUnixSocketPathBytes(platform)}-byte Unix socket limit. Set a shorter XDG_RUNTIME_DIR or PICHAMBER_DATA_DIR.`,
-);
+const endpointTooLongError = (code, platform, { endpointOverrideTooLong = false, runtimeDirTooLong = false } = {}) => {
+  const advice = endpointOverrideTooLong && runtimeDirTooLong
+    ? 'Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT and set a shorter XDG_RUNTIME_DIR or PICHAMBER_DATA_DIR.'
+    : endpointOverrideTooLong
+      ? 'Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT.'
+      : 'Set a shorter XDG_RUNTIME_DIR or PICHAMBER_DATA_DIR.';
+  return new PiSessionDaemonUnavailableError(
+    code,
+    `The Pi session daemon socket path exceeds the ${maxUnixSocketPathBytes(platform)}-byte Unix socket limit. ${advice}`,
+  );
+};
 
 const isUnreachable = (error) => error instanceof SessionDaemonClientError
   && (error.code === 'DAEMON_CONNECTION_REFUSED' || error.code === 'DAEMON_UNAVAILABLE');
@@ -146,8 +153,17 @@ export const createPiSessionDaemonSupervisor = ({
   // `daemon.sock` or the slightly longer `open-url.sock` past the OS Unix
   // socket address limit, where listen() fails with EINVAL/EADDRINUSE instead
   // of a clear error. Refuse it up front with a stable code.
-  if (exceedsUnixSocketPathLimit(paths.endpoint, platform) || exceedsUnixSocketPathLimit(paths.openUrlSocket, platform)) {
-    throw endpointTooLongError(launch ? 'SANDBOX_ENDPOINT_TOO_LONG' : 'DAEMON_ENDPOINT_TOO_LONG', platform);
+  const endpointTooLong = exceedsUnixSocketPathLimit(paths.endpoint, platform);
+  const openUrlTooLong = exceedsUnixSocketPathLimit(paths.openUrlSocket, platform);
+  if (endpointTooLong || openUrlTooLong) {
+    const hasEndpointOverride = Boolean(env?.PICHAMBER_PI_SESSION_DAEMON_ENDPOINT?.trim());
+    const endpointOverrideTooLong = hasEndpointOverride && endpointTooLong;
+    const runtimeDirTooLong = openUrlTooLong || (endpointTooLong && !hasEndpointOverride);
+    throw endpointTooLongError(
+      launch ? 'SANDBOX_ENDPOINT_TOO_LONG' : 'DAEMON_ENDPOINT_TOO_LONG',
+      platform,
+      { endpointOverrideTooLong, runtimeDirTooLong },
+    );
   }
   const offlineMode = offline === true || isEnvFlagEnabled(env?.PICHAMBER_OFFLINE);
   const daemonOffline = offlineMode || isPiOfflineEnv(env?.PI_OFFLINE);
