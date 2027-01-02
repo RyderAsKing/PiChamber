@@ -17,6 +17,13 @@ import { SidebarFolderTree } from './SidebarFolderTree';
 import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { PagedRows, SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
 import { listArchived, listSessions } from './sidebarSections';
+import {
+  SIDEBAR_LIST_FIRST_PAGE,
+  SIDEBAR_LIST_PAGE_STEP,
+  WORKSPACE_FOLDER_FIRST_PAGE,
+  WORKSPACE_FOLDER_PAGE_STEP,
+  workspaceFolderPageSlot,
+} from './sidebarStorage';
 import { SidebarThreadsList } from './SidebarThreadsList';
 import { getTimelineBoundaries, groupTimelineItems, resolveTimelineWeekStart, TIMELINE_BUCKET_LABELS } from './timelineBuckets';
 import type { ProjectSection, SessionListItem } from './types';
@@ -113,17 +120,32 @@ export const SidebarSessionList: React.FC<SidebarSessionListProps> = ({ viewMode
       ? <SidebarThreadsList shelves={shelves} archived={archived} whenEmpty={whenEmpty} />
       : <SidebarFolderTree sections={sections} shelves={shelves} archived={archived} onEditFolder={onEditFolder} />;
   } else if (viewMode === 'timeline') {
-    list = <PagedRows items={items} first={30} step={30}>{(visible) => <Timeline items={visible} isVisible={isVisible} />}</PagedRows>;
+    list = (
+      <PagedRows items={items} first={SIDEBAR_LIST_FIRST_PAGE} step={SIDEBAR_LIST_PAGE_STEP} pageSlot="timeline">
+        {(visible) => <Timeline items={visible} isVisible={isVisible} />}
+      </PagedRows>
+    );
   } else if (folder) {
     // A folder keeps the order of its last prompts, and its name would repeat on every row.
     const { project, sessions } = sections[0];
     list = (
-      <PagedRows key={folder.directory} items={sessions} first={5} step={7} all={query !== ''}>
+      <PagedRows
+        key={folder.directory}
+        items={sessions}
+        first={WORKSPACE_FOLDER_FIRST_PAGE}
+        step={WORKSPACE_FOLDER_PAGE_STEP}
+        all={query !== ''}
+        pageSlot={workspaceFolderPageSlot(folder.directory)}
+      >
         {(visible) => <SessionCards items={visible.map((node) => ({ node, project, isPinned: false, timestamp: 0 }))} showFolder={false} />}
       </PagedRows>
     );
   } else {
-    list = <PagedRows items={items} first={30} step={30}>{(visible) => <SessionCards items={visible} />}</PagedRows>;
+    list = (
+      <PagedRows items={items} first={SIDEBAR_LIST_FIRST_PAGE} step={SIDEBAR_LIST_PAGE_STEP} pageSlot="workspace-all">
+        {(visible) => <SessionCards items={visible} />}
+      </PagedRows>
+    );
   }
 
   const order = React.useMemo(() => [

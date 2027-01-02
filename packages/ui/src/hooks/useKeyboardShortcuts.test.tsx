@@ -2,6 +2,7 @@ import { mount, mountHook, settle, wholePage } from '@/test-kit/page';
 import { FakeFiles } from '@/components/views/files/__tests__/fake-files';
 import { FakePi } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import React from 'react';
 
 import { getPiSessionStore } from '@/apps/pi-session-store';
 import { useConfigStore } from '@/stores/useConfigStore';
@@ -175,5 +176,93 @@ describe('keyboard shortcuts', () => {
     expect(useSessionUIStore.getState().currentSessionId).toBe('s2');
     await press('Ctrl+Shift+j');
     expect(useSessionUIStore.getState().currentSessionId).toBe('s3');
+  });
+
+  test('Alt+Up and Alt+Down yield during IME composition, handled keys, modals, selects, terminals, file editors, and macOS multi-line inputs', async () => {
+    pi.add('s2', { directory: '/repo', createdAt: 200, updatedAt: 200 });
+    useProjectsStore.setState({ projects: [{ id: 'repo', path: '/repo' }], activeProjectId: 'repo' });
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/repo']);
+    useUIStore.setState({ sidebarViewMode: 'threads' });
+    useSessionUIStore.setState({ currentSessionId: 's1', currentSessionDirectory: '/repo' });
+
+    const withUserAgent = async (userAgent: string, run: () => Promise<void>) => {
+      const prev = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      Object.defineProperty(globalThis, 'navigator', { value: { userAgent }, configurable: true });
+      try {
+        await run();
+      } finally {
+        if (prev) Object.defineProperty(globalThis, 'navigator', prev);
+        else delete (globalThis as Record<string, unknown>).navigator;
+      }
+    };
+
+    const mounted = await mount(
+      <div>
+        <button type="button" aria-label="Plain button">Plain</button>
+        <button type="button" aria-label="Handled button" onKeyDown={(event) => event.preventDefault()}>Handled</button>
+        <select aria-label="Branch picker"><option>main</option></select>
+        <div role="dialog"><button type="button" aria-label="Dialog button">OK</button></div>
+        <div data-terminal-owner="dock"><textarea aria-label="Terminal input" /></div>
+        <div className="cm-editor"><div className="cm-content" contentEditable aria-label="Editable file" /></div>
+        <div className="cm-editor"><div className="cm-content" contentEditable={false} aria-label="Readonly file" /></div>
+        <textarea aria-label="Single textarea" />
+        <textarea aria-label="Multi textarea" />
+        <div data-chat-input="true">
+          <div className="cm-content" contentEditable suppressContentEditableWarning aria-label="Single composer">
+            <div className="cm-line">first line</div>
+          </div>
+        </div>
+        <div data-chat-input="true">
+          <div className="cm-content" contentEditable suppressContentEditableWarning aria-label="Multi composer">
+            <div className="cm-line">first line</div>
+            <div className="cm-line">second line</div>
+          </div>
+        </div>
+      </div>,
+    );
+
+    await mounted.type('Single textarea', 'single line');
+    await mounted.type('Multi textarea', 'line 1\nline 2');
+
+    const stepFrom = async (label: string, init: Record<string, unknown> = {}) => {
+      await settle(() => useSessionUIStore.setState({ currentSessionId: 's1', currentSessionDirectory: '/repo' }));
+      const target = mounted.find(label);
+      target.focus();
+      await wholePage.press(target, 'ArrowDown', { code: 'ArrowDown', altKey: true, ...init });
+      return useSessionUIStore.getState().currentSessionId;
+    };
+
+    // Active IME composition (both isComposing and WebKit keyCode 229 fallback) yields.
+    expect(await stepFrom('Plain button', { isComposing: true })).toBe('s1');
+    expect(await stepFrom('Plain button', { keyCode: 229 })).toBe('s1');
+    // Already-handled keys, selects, dialogs, terminals, editable file editors, and overlays yield.
+    expect(await stepFrom('Handled button')).toBe('s1');
+    expect(await stepFrom('Branch picker')).toBe('s1');
+    expect(await stepFrom('Dialog button')).toBe('s1');
+    expect(await stepFrom('Terminal input')).toBe('s1');
+    expect(await stepFrom('Editable file')).toBe('s1');
+    expect(await stepFrom('Readonly file')).toBe('s2');
+
+    useUIStore.setState({ isCommandPaletteOpen: true });
+    expect(await stepFrom('Plain button')).toBe('s1');
+    useUIStore.setState({ isCommandPaletteOpen: false });
+
+    // macOS Option+Arrow yields in multi-line inputs, allows single-line and custom non-Option bindings.
+    await withUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', async () => {
+      expect(await stepFrom('Single composer')).toBe('s2');
+      expect(await stepFrom('Multi composer')).toBe('s1');
+      expect(await stepFrom('Single textarea')).toBe('s2');
+      expect(await stepFrom('Multi textarea')).toBe('s1');
+
+      useUIStore.setState({ shortcutOverrides: { next_session: 'ctrl+alt+arrowdown' } });
+      expect(await stepFrom('Multi composer', { ctrlKey: true })).toBe('s2');
+      useUIStore.setState({ shortcutOverrides: {} });
+    });
+
+    // Non-macOS does not yield Alt+Arrow in multi-line inputs.
+    await withUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', async () => {
+      expect(await stepFrom('Multi composer')).toBe('s2');
+      expect(await stepFrom('Multi textarea')).toBe('s2');
+    });
   });
 });

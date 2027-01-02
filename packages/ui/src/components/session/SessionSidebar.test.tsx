@@ -12,6 +12,8 @@ import { useSessionShelfStore } from '@/stores/useSessionShelfStore';
 import { useSidebarSpaceStore } from '@/stores/useSidebarSpaceStore';
 import { useWorktreeStore } from '@/stores/useWorktreeStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
+import { cycleSidebarSession, listVisibleSidebarSessions } from '@/lib/sessionCycle';
+import { COLLAPSED_FOLDERS_STORAGE_KEY, writeStored } from './sidebar/sidebarStorage';
 import type { SidebarViewMode } from '@/lib/sidebarViewMode';
 
 let toasts: Array<{ title: string; action?: { label: string; onClick: () => void } }> = [];
@@ -535,4 +537,61 @@ test('keys pressed in the Edit folder dialog leave the selection alone', async (
   await wholePage.press(button, 'Escape');
   await settle(20);
   expect([...useSessionMultiSelectStore.getState().selectedIds]).toEqual(['alpha-now']);
+});
+
+test('keyboard stepping follows workspace Show more paging, archived shelf paging, and mounted folder collapse state', async () => {
+  // Workspace picked folder initially caps at 5 rows and expands when Show more is pressed.
+  only();
+  for (let index = 1; index <= 6; index += 1) add(`a-${index}`, index);
+  await open('workspace');
+  await page.click(page.select('button').find((button) => button.textContent?.endsWith('Alpha'))!);
+  await settle(20);
+  expect(rows()).toEqual(['a-1', 'a-2', 'a-3', 'a-4', 'a-5']);
+  expect(listVisibleSidebarSessions({ now: NOW }).map((session) => session.id)).toEqual(rows());
+
+  useSessionUIStore.setState({ currentSessionId: 'a-5', currentSessionDirectory: '/work/alpha' });
+  expect(cycleSidebarSession(1, { now: NOW })).toBe(true);
+  expect(useSessionUIStore.getState().currentSessionId).toBe('a-1');
+
+  await page.click('Show 1 more session');
+  await settle(20);
+  expect(rows()).toEqual(['a-1', 'a-2', 'a-3', 'a-4', 'a-5', 'a-6']);
+  expect(listVisibleSidebarSessions({ now: NOW }).map((session) => session.id)).toEqual(rows());
+  useSessionUIStore.setState({ currentSessionId: 'a-5', currentSessionDirectory: '/work/alpha' });
+  expect(cycleSidebarSession(1, { now: NOW })).toBe(true);
+  expect(useSessionUIStore.getState().currentSessionId).toBe('a-6');
+  await page.unmount();
+
+  // Archived shelf caps at 10 rows while preserving the open archived session past the page.
+  only();
+  add('active-1', 1);
+  for (let index = 1; index <= 12; index += 1) {
+    add(`arch-${index}`, 10 + index, { archived: true, timeArchived: NOW - index * HOUR });
+  }
+  useSessionUIStore.setState({ currentSessionId: 'arch-12', currentSessionDirectory: '/work/alpha' });
+  await open('threads');
+  await page.click(page.select('button').find((button) => button.textContent?.includes('Archived'))!);
+  await settle(20);
+  expect(listVisibleSidebarSessions({ now: NOW }).map((session) => session.id)).toEqual(rows());
+  expect(rows()).toContain('arch-12');
+  expect(rows()).not.toContain('arch-11');
+
+  await page.click('Show 2 more');
+  await settle(20);
+  expect(rows()).toContain('arch-11');
+  expect(listVisibleSidebarSessions({ now: NOW }).map((session) => session.id)).toEqual(rows());
+  await page.unmount();
+
+  // Folder mode stepping stays aligned with this tab's mounted tree even if another tab writes localStorage.
+  only();
+  add('alpha-1', 1);
+  add('beta-1', 2, { directory: '/work/beta' });
+  await open('folder');
+  expect(rows()).toEqual(['alpha-1', 'beta-1']);
+  writeStored(COLLAPSED_FOLDERS_STORAGE_KEY, ['b']);
+  expect(listVisibleSidebarSessions({ now: NOW }).map((session) => session.id)).toEqual(['alpha-1', 'beta-1']);
+  await page.click(page.find('Beta'));
+  await settle(20);
+  expect(rows()).toEqual(['alpha-1']);
+  expect(listVisibleSidebarSessions({ now: NOW }).map((session) => session.id)).toEqual(['alpha-1']);
 });

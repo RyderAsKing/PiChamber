@@ -6,12 +6,19 @@ import { ListMotionContext } from './listMotionContext';
 import { SessionRow } from './SessionRow';
 import { useSidebar } from './sidebarContext';
 import { SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
-import { EXPANDED_SHELVES_STORAGE_KEY, readStoredSet, writeStored } from './sidebarStorage';
+import {
+  ARCHIVED_FIRST_PAGE,
+  ARCHIVED_PAGE_STEP,
+  clearMountedShelfState,
+  EXPANDED_SHELVES_STORAGE_KEY,
+  readStoredSet,
+  setMountedShelfState,
+  writeStored,
+} from './sidebarStorage';
 import type { SessionListItem } from './types';
 
 // Archived can hold hundreds of sessions, so it opens on a short page.
-const ARCHIVED_FIRST_PAGE = 10;
-const ARCHIVED_PAGE = 20;
+const ARCHIVED_PAGE = ARCHIVED_PAGE_STEP;
 
 export const SessionCards: React.FC<{ items: readonly SessionListItem[]; showFolder?: boolean }> = ({ items, showFolder = true }) => {
   const { isOneFolder } = useSidebar();
@@ -28,6 +35,13 @@ const Shelf: React.FC<{ id: string; label: string; items: readonly SessionListIt
   const [opened, setOpened] = React.useState(() => readStoredSet(EXPANDED_SHELVES_STORAGE_KEY).has(id));
   const [limit, setLimit] = React.useState(ARCHIVED_FIRST_PAGE);
   const move = React.useContext(ListMotionContext);
+  const tokenRef = React.useRef<symbol | null>(null);
+  if (tokenRef.current === null) tokenRef.current = Symbol(`sidebar-shelf:${id}`);
+  React.useEffect(() => {
+    const token = tokenRef.current!;
+    setMountedShelfState(id, token, { opened, limit: paged ? limit : Number.POSITIVE_INFINITY });
+    return () => clearMountedShelfState(id, token);
+  }, [id, limit, opened, paged]);
   if (items.length === 0) return null;
 
   const expanded = searching || opened;

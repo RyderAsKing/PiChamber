@@ -15,9 +15,15 @@ import {
   searchSections,
 } from '@/components/session/sidebar/sidebarSections';
 import {
-  COLLAPSED_FOLDERS_STORAGE_KEY,
-  EXPANDED_SHELVES_STORAGE_KEY,
-  readStoredSet,
+  ARCHIVED_FIRST_PAGE,
+  getActiveCollapsedFolders,
+  getMountedFolderFilter,
+  getSidebarPageLimit,
+  getSidebarShelfLimit,
+  isSidebarShelfExpanded,
+  SIDEBAR_LIST_FIRST_PAGE,
+  WORKSPACE_FOLDER_FIRST_PAGE,
+  workspaceFolderPageSlot,
 } from '@/components/session/sidebar/sidebarStorage';
 import {
   getTimelineBoundaries,
@@ -28,6 +34,7 @@ import { HOME_PROJECT_ID, type SidebarProject } from '@/components/session/sideb
 import { hasOpenDropdown } from '@/hooks/keyboard-shortcut-dom';
 import { resolveGlobalSessionDirectory } from '@/lib/chat/sessionDirectory';
 import type { Session } from '@/lib/chat/types';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { normalizePath } from '@/lib/pathNormalization';
 import { getProjectDisplayLabel } from '@/lib/projectDisplayLabel';
 import {
@@ -150,7 +157,7 @@ export function listVisibleSidebarSessions(options: VisibleSidebarSessionOptions
     ? selectedWorktreePath
     : null;
   const filterOptions = folderFilterOptions(sections, archivedSections);
-  const selectedFilter = resolveFolderFilter(readFolderFilter(), filterOptions);
+  const selectedFilter = resolveFolderFilter(getMountedFolderFilter() ?? readFolderFilter(), filterOptions);
   const shownFolderIds = projectId ?? (
     isWorkspace
       ? (space?.id ?? null)
@@ -162,9 +169,13 @@ export function listVisibleSidebarSessions(options: VisibleSidebarSessionOptions
   const shownArchived = scopeSections(archivedSections, shownFolderIds, shownWorktree);
   const items = listSessions(shown, pinnedIds);
   const archived = listArchived(shownArchived);
-  const expandedShelves = readStoredSet(EXPANDED_SHELVES_STORAGE_KEY);
-  const showSnoozed = searching || expandedShelves.has('snoozed');
-  const showArchived = !withArchived && expandedShelves.has('archived');
+  const currentSessionId = useSessionUIStore.getState().currentSessionId;
+  const showSnoozed = searching || isSidebarShelfExpanded('snoozed');
+  const showArchived = !withArchived && isSidebarShelfExpanded('archived');
+  const archivedLimit = getSidebarShelfLimit('archived', ARCHIVED_FIRST_PAGE);
+  const visibleArchived = !searching && archived.length > archivedLimit
+    ? archived.filter((item, index) => index < archivedLimit || item.node.session.id === currentSessionId)
+    : archived;
 
   if (viewMode === 'threads') {
     const { working, needsInput } = readShelfLiveState();
@@ -180,7 +191,7 @@ export function listVisibleSidebarSessions(options: VisibleSidebarSessionOptions
       ...shelves.working.map(({ node }) => node.session),
       ...shelves.active.map(({ node }) => node.session),
       ...(showSnoozed ? shelves.snoozed.map(({ node }) => node.session) : []),
-      ...(showArchived ? archived.map(({ node }) => node.session) : []),
+      ...(showArchived ? visibleArchived.map(({ node }) => node.session) : []),
     ]);
   }
 
@@ -201,7 +212,7 @@ export function listVisibleSidebarSessions(options: VisibleSidebarSessionOptions
       now,
       workingShelf: false,
     });
-    const collapsedFolders = readStoredSet(COLLAPSED_FOLDERS_STORAGE_KEY);
+    const collapsedFolders = getActiveCollapsedFolders();
     const isShelved = (sessionId: string) => {
       const section = shelves.sectionById.get(sessionId);
       return section === 'pinned' || section === 'snoozed';
@@ -218,15 +229,16 @@ export function listVisibleSidebarSessions(options: VisibleSidebarSessionOptions
     return dedupeSessions([
       ...shelves.pinned.map(({ node }) => node.session),
       ...folderSessions,
-      ...(expandedShelves.has('snoozed') ? shelves.snoozed.map(({ node }) => node.session) : []),
-      ...(showArchived ? archived.map(({ node }) => node.session) : []),
+      ...(isSidebarShelfExpanded('snoozed') ? shelves.snoozed.map(({ node }) => node.session) : []),
+      ...(showArchived ? visibleArchived.map(({ node }) => node.session) : []),
     ]);
   }
 
   if (viewMode === 'timeline') {
     const weekStart = resolveTimelineWeekStart(ui.weekStartPreference);
     const boundaries = getTimelineBoundaries(now, weekStart);
-    const groups = groupTimelineItems(items, {
+    const visibleItems = items.slice(0, getSidebarPageLimit('timeline', SIDEBAR_LIST_FIRST_PAGE));
+    const groups = groupTimelineItems(visibleItems, {
       getTimestamp: (item) => item.timestamp,
       isPinned: (item) => item.isPinned,
       boundaries,
@@ -235,12 +247,21 @@ export function listVisibleSidebarSessions(options: VisibleSidebarSessionOptions
   }
 
   // Workspace mode: either a picked folder/worktree (lifecycle order) or All sessions (listSessions order).
-  const primary = space
-    ? (shown[0]?.sessions.map((node) => node.session) ?? [])
-    : items.map(({ node }) => node.session);
+  let primary: Session[];
+  if (space) {
+    const folderSessions = shown[0]?.sessions.map((node) => node.session) ?? [];
+    const folderDirectory = validWorktreePath ?? space.normalizedPath;
+    const limit = searching
+      ? folderSessions.length
+      : getSidebarPageLimit(workspaceFolderPageSlot(folderDirectory), WORKSPACE_FOLDER_FIRST_PAGE);
+    primary = folderSessions.slice(0, limit);
+  } else {
+    const limit = getSidebarPageLimit('workspace-all', SIDEBAR_LIST_FIRST_PAGE);
+    primary = items.slice(0, limit).map(({ node }) => node.session);
+  }
   return dedupeSessions([
     ...primary,
-    ...(showArchived ? archived.map(({ node }) => node.session) : []),
+    ...(showArchived ? visibleArchived.map(({ node }) => node.session) : []),
   ]);
 }
 
@@ -335,12 +356,13 @@ const isMacOptionArrow = (event: KeyboardEvent): boolean => (
  * True when sidebar session stepping should leave the key event to the active
  * control instead of switching sessions:
  * - Already handled by a focused control (`defaultPrevented`)
+ * - Active IME composition (`isComposing` / `keyCode === 229`)
  * - Embedded terminal, modal dialogs, overlays, open dropdowns, or native `<select>`
  * - Editable non-composer CodeMirror file editors (where `Alt+Up/Down` moves lines)
  * - macOS `Option+Up/Down` while editing a multi-line message (native paragraph motion)
  */
 export function shouldYieldSessionStepKey(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || isTerminalEventTarget(event.target)) return true;
+  if (event.defaultPrevented || isIMECompositionEvent(event) || isTerminalEventTarget(event.target)) return true;
   if (hasBlockingChatOverlay() || hasOpenDropdown()) return true;
 
   const target = event.target instanceof Element ? event.target : null;

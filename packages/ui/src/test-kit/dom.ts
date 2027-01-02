@@ -193,6 +193,8 @@ export class PageElement extends PageNode {
   get className() { return this.getAttribute('class') ?? ''; }
   set className(value) { this.setAttribute('class', value); }
   get disabled() { return this.hasAttribute('disabled'); }
+  get contentEditable() { return this.getAttribute('contenteditable') ?? 'inherit'; }
+  set contentEditable(value: string) { this.setAttribute('contenteditable', value); }
   get isContentEditable() { return ['', 'true'].includes(this.getAttribute('contenteditable') ?? 'false'); }
   get classList() {
     const names = () => this.className.split(/\s+/).filter(Boolean);
@@ -222,12 +224,13 @@ export class PageElement extends PageNode {
   override get textContent() { return this.#html ? this.#html.replace(/<[^>]*>/g, '') : super.textContent; }
   override set textContent(value) { this.#html = ''; super.textContent = value; }
 
-  setAttribute(name: string, value: unknown) { this.attributes.set(name, String(value)); }
+  #attr(name: string) { return this.namespaceURI === 'http://www.w3.org/1999/xhtml' ? name.toLowerCase() : name; }
+  setAttribute(name: string, value: unknown) { this.attributes.set(this.#attr(name), String(value)); }
   setAttributeNS(_: string, name: string, value: unknown) { this.setAttribute(name, value); }
-  removeAttribute(name: string) { this.attributes.delete(name); }
-  toggleAttribute(name: string, on = !this.hasAttribute(name)) { if (on) this.attributes.set(name, ""); else this.removeAttribute(name); return on; }
-  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
-  hasAttribute(name: string) { return this.attributes.has(name); }
+  removeAttribute(name: string) { this.attributes.delete(this.#attr(name)); }
+  toggleAttribute(name: string, on = !this.hasAttribute(name)) { if (on) this.attributes.set(this.#attr(name), ''); else this.removeAttribute(name); return on; }
+  getAttribute(name: string) { return this.attributes.get(this.#attr(name)) ?? null; }
+  hasAttribute(name: string) { return this.attributes.has(this.#attr(name)); }
   getAttributeNames() { return [...this.attributes.keys()]; }
 
   matches(selector: string): boolean {

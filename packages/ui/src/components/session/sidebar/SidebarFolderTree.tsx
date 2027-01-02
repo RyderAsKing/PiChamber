@@ -27,7 +27,13 @@ import { SessionShelfRowContext } from './sessionShelfRowContext';
 import { useSidebar } from './sidebarContext';
 import { SessionCards, SidebarListLayout } from './SidebarListLayout';
 import { DisclosureChevron, SidebarSectionHeading, SidebarSessionLikeButton } from './sidebarRowChrome';
-import { COLLAPSED_FOLDERS_STORAGE_KEY, readStoredSet, writeStored } from './sidebarStorage';
+import {
+  clearMountedCollapsedFolders,
+  COLLAPSED_FOLDERS_STORAGE_KEY,
+  readStoredSet,
+  setMountedCollapsedFolders,
+  writeStored,
+} from './sidebarStorage';
 import { HOME_PROJECT_ID, type ProjectSection, type SessionListItem, type SessionNode } from './types';
 import { sidebarRowIconClassName, sidebarRowLabelClassName } from './utils';
 
@@ -50,6 +56,13 @@ const saveCollapsed = (collapsed: ReadonlySet<string>) => {
 /** The closed folders. Turning to another folder opens it. */
 const useCollapsedFolders = () => {
   const [collapsed, setCollapsed] = React.useState(() => readStoredSet(COLLAPSED_FOLDERS_STORAGE_KEY));
+  const tokenRef = React.useRef<symbol | null>(null);
+  if (tokenRef.current === null) tokenRef.current = Symbol('sidebar-folder-tree');
+  React.useEffect(() => {
+    const token = tokenRef.current!;
+    setMountedCollapsedFolders(token, collapsed);
+    return () => clearMountedCollapsedFolders(token);
+  }, [collapsed]);
   const toggle = React.useCallback((id: string) => {
     setCollapsed((previous) => {
       const next = new Set(previous);

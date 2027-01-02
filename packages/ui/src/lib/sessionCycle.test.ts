@@ -23,7 +23,6 @@ import {
   cycleSidebarSession,
   listVisibleSidebarSessions,
   setActiveSidebarSearchQuery,
-  shouldYieldSessionStepKey,
 } from './sessionCycle';
 
 const initialStores = [
@@ -185,100 +184,56 @@ describe('listVisibleSidebarSessions & cycleSidebarSession', () => {
     expect(cycleSidebarSession(-1, { now: NOW })).toBe(true);
     expect(useSessionUIStore.getState().currentSessionId).toBe('a1');
   });
-});
 
-const withUserAgent = (userAgent: string, run: () => void) => {
-  const prev = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { value: { userAgent }, configurable: true });
-  try {
-    run();
-  } finally {
-    if (prev) Object.defineProperty(globalThis, 'navigator', prev);
-    else delete (globalThis as Record<string, unknown>).navigator;
-  }
-};
+  test('single-session list steps from a draft or out-of-filter session and stays a no-op once on that session', async () => {
+    pi.add('only-1', { title: 'Only session', directory: '/work/alpha', createdAt: NOW - 10_000, updatedAt: NOW - 10_000 });
+    await getPiSessionStore().start({ directory: '/work/alpha', sessionId: 'only-1' });
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha', '/work/beta']);
+    useUIStore.setState({ sidebarViewMode: 'threads' });
 
-const makeKeyEvent = (
-  target: EventTarget | null,
-  init: Partial<KeyboardEvent> = {},
-): KeyboardEvent =>
-  ({
-    key: 'ArrowDown',
-    altKey: true,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    defaultPrevented: false,
-    target,
-    ...init,
-  }) as KeyboardEvent;
+    // From a draft, stepping enters the sole visible session.
+    useSessionUIStore.setState({ currentSessionId: null, currentSessionDirectory: null });
+    expect(cycleSidebarSession(1, { now: NOW })).toBe(true);
+    expect(useSessionUIStore.getState().currentSessionId).toBe('only-1');
 
-describe('shouldYieldSessionStepKey', () => {
-  test('yields on defaultPrevented, terminal, dialogs, blocking overlays, select, and editable file CodeMirror editors', () => {
-    const plain = document.createElement('div');
-    expect(shouldYieldSessionStepKey(makeKeyEvent(plain))).toBe(false);
-    expect(shouldYieldSessionStepKey(makeKeyEvent(plain, { defaultPrevented: true }))).toBe(true);
-
-    const terminal = document.createElement('div');
-    terminal.setAttribute('data-terminal-owner', 'dock');
-    const termChild = document.createElement('textarea');
-    terminal.appendChild(termChild);
-    document.body.appendChild(terminal);
-    expect(shouldYieldSessionStepKey(makeKeyEvent(termChild))).toBe(true);
-    terminal.remove();
-
-    const fileEditor = document.createElement('div');
-    fileEditor.className = 'cm-editor';
-    const cmContent = document.createElement('div');
-    cmContent.className = 'cm-content';
-    cmContent.setAttribute('contenteditable', 'true');
-    fileEditor.appendChild(cmContent);
-    expect(shouldYieldSessionStepKey(makeKeyEvent(cmContent))).toBe(true);
-
-    cmContent.setAttribute('contenteditable', 'false');
-    expect(shouldYieldSessionStepKey(makeKeyEvent(cmContent))).toBe(false);
-
-    const select = document.createElement('select');
-    expect(shouldYieldSessionStepKey(makeKeyEvent(select))).toBe(true);
-
-    useUIStore.setState({ isCommandPaletteOpen: true });
-    expect(shouldYieldSessionStepKey(makeKeyEvent(plain))).toBe(true);
+    // Repeating while already on the sole visible session is a no-op.
+    expect(cycleSidebarSession(1, { now: NOW })).toBe(false);
+    expect(cycleSidebarSession(-1, { now: NOW })).toBe(false);
   });
 
-  test('macOS Option+Up/Down yields inside multi-line composer or textarea, allows single-line, and never blocks custom non-Option bindings', () => {
-    const host = document.createElement('div');
-    host.setAttribute('data-chat-input', 'true');
-    const content = document.createElement('div');
-    content.className = 'cm-content';
-    content.setAttribute('contenteditable', 'true');
-    const line1 = document.createElement('div');
-    line1.className = 'cm-line';
-    line1.textContent = 'first line';
-    content.appendChild(line1);
-    host.appendChild(content);
+  test('applies default sidebar page caps for workspace folders (5) and archived shelf (10 + active session) when unmounted', async () => {
+    for (let index = 1; index <= 6; index += 1) {
+      pi.add(`w-${index}`, { title: `Task ${index}`, directory: '/work/alpha', createdAt: NOW - index * 10_000, updatedAt: NOW - index * 10_000 });
+    }
+    for (let index = 1; index <= 12; index += 1) {
+      pi.add(`ar-${index}`, {
+        title: `Archived ${index}`,
+        directory: '/work/alpha',
+        createdAt: NOW - (100 + index) * 10_000,
+        updatedAt: NOW - (100 + index) * 10_000,
+        archived: true,
+        timeArchived: NOW - index * 10_000,
+      });
+    }
+    await getPiSessionStore().start({ directory: '/work/alpha', sessionId: 'w-1' });
+    await getPiSessionStore().refreshAllDirectoryCatalogs(['/work/alpha', '/work/beta']);
 
-    withUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', () => {
-      expect(shouldYieldSessionStepKey(makeKeyEvent(content))).toBe(false);
+    useUIStore.setState({ sidebarViewMode: 'workspace' });
+    useSidebarSpaceStore.getState().selectSpace('alpha');
+    expect(ids()).toEqual(['w-1', 'w-2', 'w-3', 'w-4', 'w-5']);
 
-      const line2 = document.createElement('div');
-      line2.className = 'cm-line';
-      line2.textContent = 'second line';
-      content.appendChild(line2);
-      expect(shouldYieldSessionStepKey(makeKeyEvent(content))).toBe(true);
+    // Searching in a picked workspace folder disables paging and reveals all matches.
+    setActiveSidebarSearchQuery('task');
+    expect(ids()).toEqual(['w-1', 'w-2', 'w-3', 'w-4', 'w-5', 'w-6']);
+    setActiveSidebarSearchQuery('');
 
-      // Rebound shortcut (e.g. Ctrl+Alt+Down) is not Option+Down and stays active.
-      expect(shouldYieldSessionStepKey(makeKeyEvent(content, { ctrlKey: true }))).toBe(false);
-
-      const textarea = document.createElement('textarea');
-      textarea.value = 'single line';
-      expect(shouldYieldSessionStepKey(makeKeyEvent(textarea))).toBe(false);
-      textarea.value = 'line 1\nline 2';
-      expect(shouldYieldSessionStepKey(makeKeyEvent(textarea))).toBe(true);
-    });
-
-    // Non-macOS does not yield Option+Up/Down in multi-line composer.
-    withUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', () => {
-      expect(shouldYieldSessionStepKey(makeKeyEvent(content))).toBe(false);
-    });
+    // Expanded archived shelf caps at 10 while preserving the currently open archived session past the page.
+    writeStored(EXPANDED_SHELVES_STORAGE_KEY, ['archived']);
+    useSessionUIStore.setState({ currentSessionId: 'ar-12', currentSessionDirectory: '/work/alpha' });
+    const withArchived = ids();
+    expect(withArchived).toEqual([
+      'w-1', 'w-2', 'w-3', 'w-4', 'w-5',
+      'ar-1', 'ar-2', 'ar-3', 'ar-4', 'ar-5', 'ar-6', 'ar-7', 'ar-8', 'ar-9', 'ar-10', 'ar-12',
+    ]);
   });
 });

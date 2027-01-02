@@ -34,6 +34,7 @@ import { SidebarNav } from './sidebar/SidebarNav';
 import { countSessions, firstOpenSession, scopeDirectories, scopeSections, searchSections } from './sidebar/sidebarSections';
 import { SidebarSessionList } from './sidebar/SidebarSessionList';
 import { SidebarSpacesBar } from './sidebar/SidebarSpacesBar';
+import { clearMountedFolderFilter, setMountedFolderFilter } from './sidebar/sidebarStorage';
 import { HOME_PROJECT_ID, type SidebarProject } from './sidebar/types';
 import { WorktreeCloseDialog, type WorktreeCloseRequest } from './sidebar/WorktreeCloseDialog';
 
@@ -62,6 +63,13 @@ const SessionSidebarComponent: React.FC<SessionSidebarProps> = ({
   const [closeRequest, setCloseRequest] = React.useState<WorktreeCloseRequest | null>(null);
   const [editingFolderId, setEditingFolderId] = React.useState<string | null>(null);
   const [folderFilter, setFolderFilter] = React.useState(readFolderFilter);
+  const folderFilterTokenRef = React.useRef<symbol | null>(null);
+  if (folderFilterTokenRef.current === null) folderFilterTokenRef.current = Symbol('sidebar-folder-filter');
+  React.useEffect(() => {
+    const token = folderFilterTokenRef.current!;
+    setMountedFolderFilter(token, folderFilter);
+    return () => clearMountedFolderFilter(token);
+  }, [folderFilter]);
 
   const { isTablet } = useDeviceInfo();
   const mobileAppActions = useMobileAppActions();

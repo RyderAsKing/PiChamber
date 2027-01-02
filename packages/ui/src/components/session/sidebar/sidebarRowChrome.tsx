@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 
 import { ListMotionContext } from './listMotionContext';
 import { useSidebar } from './sidebarContext';
+import { clearMountedPageLimit, setMountedPageLimit } from './sidebarStorage';
 import { sidebarRowIconClassName, sidebarRowLabelClassName, sidebarSessionRowClassName } from './utils';
 import { SessionRowVariantContext, treeRowGapClassName, treeRowSpacingClassName } from './sessionRowVariant';
 
@@ -35,18 +36,29 @@ export const SidebarSessionLikeButton: React.FC<{ icon: IconName; children: Reac
 };
 
 /** Shows a long list a page at a time. A search starts on its own first page. */
-export const PagedRows = <T,>({ items, first, step, all = false, children }: {
+export const PagedRows = <T,>({ items, first, step, all = false, pageSlot, children }: {
   items: readonly T[];
   first: number;
   step: number;
   /** Shows everything, without buttons. */
   all?: boolean;
+  /** Publishes this list's active visible limit for keyboard stepping. */
+  pageSlot?: string;
   children: (visible: readonly T[]) => React.ReactNode;
 }): React.ReactNode => {
   const searching = useSidebar().query !== '';
   const move = React.useContext(ListMotionContext);
   const [page, setPage] = React.useState({ limit: first, searching });
   const limit = all ? items.length : page.searching === searching ? page.limit : first;
+  const effectiveLimit = all ? Number.POSITIVE_INFINITY : limit;
+  const tokenRef = React.useRef<symbol | null>(null);
+  if (tokenRef.current === null) tokenRef.current = Symbol('sidebar-paged-rows');
+  React.useEffect(() => {
+    if (!pageSlot) return;
+    const token = tokenRef.current!;
+    setMountedPageLimit(pageSlot, token, effectiveLimit);
+    return () => clearMountedPageLimit(pageSlot, token);
+  }, [effectiveLimit, pageSlot]);
   const remaining = items.length - Math.min(limit, items.length);
   return (
     <>
