@@ -24,7 +24,7 @@ const makeMenu = (isMac) => {
   return { items: collectItems(template), dispatched };
 };
 
-test('customizable renderer shortcuts register as hint-only so menu accelerators never shadow overrides', () => {
+test('customizable renderer shortcuts use hint-only on Windows/Linux and omit accelerators on macOS so Cocoa cannot shadow overrides', () => {
   const customizableHints = new Map([
     ['Settings', 'CmdOrCtrl+,'],
     ['Command Palette', 'CmdOrCtrl+P'],
@@ -36,17 +36,28 @@ test('customizable renderer shortcuts register as hint-only so menu accelerators
     ['Keyboard Shortcuts', 'CmdOrCtrl+.'],
   ]);
 
-  for (const isMac of [false, true]) {
-    const { items, dispatched } = makeMenu(isMac);
-    for (const [label, accelerator] of customizableHints) {
-      const item = items.find((entry) => entry.label === label);
-      assert.ok(item, `expected menu item "${label}" (isMac=${isMac})`);
-      assert.equal(item.accelerator, accelerator, `expected hint "${accelerator}" on "${label}"`);
-      assert.equal(item.registerAccelerator, false, `expected registerAccelerator=false on "${label}" (isMac=${isMac})`);
-      item.click();
-    }
-    assert.equal(dispatched.length, customizableHints.size);
+  const winLinux = makeMenu(false);
+  for (const [label, accelerator] of customizableHints) {
+    const item = winLinux.items.find((entry) => entry.label === label);
+    assert.ok(item, `expected menu item "${label}" (isMac=false)`);
+    assert.equal(item.accelerator, accelerator, `expected hint "${accelerator}" on "${label}"`);
+    assert.equal(item.registerAccelerator, false, `expected registerAccelerator=false on "${label}" (isMac=false)`);
+    item.click();
   }
+  assert.equal(winLinux.dispatched.length, customizableHints.size);
+
+  // On macOS, Electron ignores `registerAccelerator: false`, so customizable
+  // items must omit `accelerator` altogether while preserving their click actions.
+  const mac = makeMenu(true);
+  for (const label of [...customizableHints.keys(), 'New Mini Chat']) {
+    const item = mac.items.find((entry) => entry.label === label);
+    assert.ok(item, `expected menu item "${label}" (isMac=true)`);
+    assert.equal(item.accelerator, undefined, `expected no macOS accelerator on "${label}"`);
+    assert.equal(item.registerAccelerator, undefined, `expected no registerAccelerator on "${label}" (isMac=true)`);
+    item.click();
+  }
+  assert.equal(mac.dispatched.length, customizableHints.size + 1);
+  assert.equal(mac.dispatched.at(-1), 'mini-chat');
 });
 
 test('non-customizable native accelerators stay active and Go Back/Forward do not steal Ctrl+[/]', () => {

@@ -4,10 +4,6 @@
 const NEW_ISSUE_URL = 'https://github.com/RyderAsKing/PiChamber/issues/new';
 const SEPARATOR = { type: 'separator' };
 
-// Show the shortcut hint but let the renderer own the (customizable) key
-// binding, which would otherwise shadow user overrides or run twice.
-const hintOnly = (item) => ({ ...item, registerAccelerator: false });
-
 export function buildApplicationMenuTemplate({
   isMac,
   appName = 'PiChamber',
@@ -22,6 +18,19 @@ export function buildApplicationMenuTemplate({
   reloadWebview,
   openExternal,
 }) {
+  // Show the shortcut hint on Windows/Linux while letting the renderer own the
+  // (customizable) key binding. Electron's `registerAccelerator: false` is
+  // Linux/Windows only — on macOS Cocoa still fires any menu `accelerator` as a
+  // key equivalent and shadows user overrides/Clear — so omit `accelerator` on
+  // macOS while keeping the menu click action.
+  const hintOnly = (item) => {
+    if (isMac) {
+      const { accelerator: _accelerator, ...rest } = item;
+      return rest;
+    }
+    return { ...item, registerAccelerator: false };
+  };
+
   const action = (label, name, accelerator) => (
     accelerator
       ? { label, accelerator, click: () => dispatch(name) }
