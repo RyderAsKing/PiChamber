@@ -27,7 +27,7 @@ import { GLOBAL_PROJECT_ID } from "./global-session-directory"
 import { findProjectForDirectory, persistDraftTarget, resolveDraftTarget } from "./draft-target"
 import type { DraftBranchIntent, DraftWorktreeIntent, NewSessionDraftState, SendMessageOptions, SessionUIState } from "./session-ui-types"
 import { routeMessage } from "./session-ui-message-routing"
-import { DEFAULT_DRAFT, materializeOpenDraftSession } from "./session-ui-draft-helpers"
+import { DEFAULT_DRAFT, isMaterializingDraftSession, materializeOpenDraftSession } from "./session-ui-draft-helpers"
 
 export type { SendMessageOptions, NewSessionDraftState, SessionUIState }
 
@@ -296,6 +296,8 @@ export const useSessionUIStore = create<SessionUIState>()((set, get) => ({
 
 useSessionUIStore.subscribe((state, previous) => {
   if (state.currentSessionId === previous.currentSessionId) return
+  const materializedDraft = previous.currentSessionId === null && isMaterializingDraftSession()
+  if (materializedDraft) return
   useFilesViewTabsStore.getState().clearOutsideWorkspace()
   clearSessionOutsideFileGrants()
   refreshDocuments()

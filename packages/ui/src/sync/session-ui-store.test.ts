@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
 import { getPiSessionStore } from '@/apps/pi-session-store';
+import { ensureOutsideFileGrant, getOutsideFileGrant } from '@/lib/outsideFileGrants';
 import { PiSendUnconfirmedError } from '@/lib/pi/client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
@@ -280,6 +281,25 @@ describe('sending a draft', () => {
     expect(directory).toBe('/srv/app');
     expect(ui().currentSessionId).toBe(sessionId);
     expect(draft().open).toBe(false);
+  });
+
+  test('keeps outside-workspace file access when the draft becomes a session', async () => {
+    useFilesViewTabsStore.getState().setOutsideWorkspace('/repo', true);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ path: '/tmp/a.txt', outsideFileGrant: 'grant' });
+    try {
+      await ensureOutsideFileGrant('/tmp/a.txt');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(getOutsideFileGrant('/tmp/a.txt')).toBe('grant');
+    open();
+    await send('go');
+    expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({ '/repo': true });
+    expect(getOutsideFileGrant('/tmp/a.txt')).toBe('grant');
+    ui().setCurrentSession('other', '/repo');
+    expect(useFilesViewTabsStore.getState().outsideWorkspaceByRoot).toEqual({});
+    expect(getOutsideFileGrant('/tmp/a.txt')).toBeUndefined();
   });
 
   test('names no session after an extension command', async () => {
