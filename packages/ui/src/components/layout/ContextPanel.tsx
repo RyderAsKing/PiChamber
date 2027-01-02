@@ -266,6 +266,17 @@ export const ContextPanel: React.FC = () => {
         maxWidth: '100%',
         overflowX: 'clip',
       }}
+      // A field that Escape cancels takes the focus with it when it goes: keep it in the
+      // panel, or the next Escape would count toward stopping the session.
+      onKeyDownCapture={(event) => {
+        if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return;
+        const aside = event.currentTarget;
+        window.requestAnimationFrame(() => {
+          const { activeElement, body } = document;
+          const isOpenNow = useUIStore.getState().contextPanelByDirectory[directoryKey]?.isOpen;
+          if (isOpenNow && (!activeElement || activeElement === body)) aside.focus({ preventScroll: true });
+        });
+      }}
       // Heard last, so a field or menu in the panel can use Escape first. React also
       // bubbles keys out of popups drawn elsewhere on the page: those are not the panel's.
       onKeyDown={(event) => {

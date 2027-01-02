@@ -128,6 +128,16 @@ describe('keyboard shortcuts', () => {
     await panel.type('Search files', 'b');
     expect(await escape('Search files')).toBe('file');
     expect(panel.find('Search files').value).toBe('');
+    // A field that Escape takes away, as a comment being written, leaves the focus in the panel.
+    const [aside] = panel.select('aside');
+    const field = document.createElement('input');
+    field.setAttribute('aria-label', 'Comment');
+    field.addEventListener('keydown', (event) => { event.preventDefault(); field.remove(); });
+    aside.appendChild(field as never);
+    field.focus();
+    expect(await escape('Comment')).toBe('file');
+    await settle(40);
+    expect(document.activeElement as unknown).toBe(aside);
     expect(await escape('Search files')).toBeUndefined();
     expect(pi.requests).not.toContain('abortSession:s1');
     await panel.unmount();
