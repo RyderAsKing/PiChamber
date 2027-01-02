@@ -38,8 +38,10 @@ export function ComposerFooter({ isMobile, isInline, alignToolsEnd, isSending, a
     <div
       className={cn(
         // On phones the pickers shrink to what a plugin button beside Send
-        // leaves them, instead of scrolling a label out of view.
-        isMobile ? (plugins ? 'min-w-0 flex-1' : 'w-max shrink-0') : 'w-max min-w-0 shrink-0',
+        // leaves them, instead of scrolling a label out of view. On desktop
+        // they keep natural width while room allows, and shrink before
+        // colliding with plugin controls or Send when the footer narrows.
+        isMobile ? (plugins ? 'min-w-0 flex-1' : 'w-max shrink-0') : 'min-w-0 shrink',
         isSending && 'pointer-events-none opacity-60',
       )}
       inert={isSending || undefined}
