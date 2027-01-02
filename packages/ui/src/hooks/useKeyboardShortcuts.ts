@@ -168,6 +168,8 @@ export const useKeyboardShortcuts = () => {
         ui.setSettingsDialogOpen(false);
         return forgetEscape();
       }
+      // In the side panel Escape cancels what has the focus, then closes the panel.
+      if (isInside(event.target, '[data-context-panel]')) return forgetEscape();
       const { currentSessionId, armAbortPrompt } = useSessionUIStore.getState();
       // A running shell command (`!cmd`) is stopped before the agent turn, as
       // in the Pi CLI; it can run while the session is otherwise idle.

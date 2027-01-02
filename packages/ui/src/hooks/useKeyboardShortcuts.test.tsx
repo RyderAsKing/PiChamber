@@ -1,4 +1,5 @@
-import { mountHook, settle, wholePage } from '@/test-kit/page';
+import { mount, mountHook, settle, wholePage } from '@/test-kit/page';
+import { FakeFiles } from '@/components/views/files/__tests__/fake-files';
 import { FakePi } from '@/sync/__tests__/fake-pi';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 
@@ -9,8 +10,11 @@ import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 
 const theme = { themeMode: 'light', setThemeMode: (mode: string) => { theme.themeMode = mode; } };
-mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, useOptionalThemeSystem: () => theme }));
+mock.module('@/contexts/useThemeSystem', () => ({ useThemeSystem: () => theme, useOptionalThemeSystem: () => null }));
+mock.module('@/components/chat/markdown/markdown-worker', () => ({ highlightTokensInWorker: async () => null, highlightCodeInWorker: async () => null }));
 
+const { ContextPanel } = await import('@/components/layout/ContextPanel');
+const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 const { useKeyboardShortcuts } = await import('./useKeyboardShortcuts');
 
 const ui = () => useUIStore.getState();
@@ -109,6 +113,24 @@ describe('keyboard shortcuts', () => {
     expect(pi.requests).not.toContain('abortSession:s1');
     await press('Escape');
     expect(pi.requests).toContain('abortSession:s1');
+  });
+
+  test('Escape in the side panel is used there first, then closes it, and never stops the session', async () => {
+    await settle(() => pi.emit('session.lifecycle', 's1', { state: 'busy' }));
+    await press('Ctrl+2');
+    const files = new FakeFiles({ '/repo/a.ts': 'one' });
+    const panel = await mount(<RuntimeAPIContext value={{ files } as never}><ContextPanel /></RuntimeAPIContext>);
+    await settle(20);
+    const escape = async (label: string) => {
+      await wholePage.press(label, 'Escape');
+      return railMode();
+    };
+    await panel.type('Search files', 'b');
+    expect(await escape('Search files')).toBe('file');
+    expect(panel.find('Search files').value).toBe('');
+    expect(await escape('Search files')).toBeUndefined();
+    expect(pi.requests).not.toContain('abortSession:s1');
+    await panel.unmount();
   });
 
   test('a command of one’s own runs, but never shadows a built-in one', async () => {

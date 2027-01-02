@@ -80,8 +80,11 @@ export const EditorTreeColumn: React.FC<{ tree: EditorTree }> = ({ tree: { shown
         )}
         style={{ width: 'var(--oc-editor-tree-width)' }}
         // Escape leaves a tree over the file, unless the search used it to clear itself.
-        onKeyDown={dismiss ? (event) => {
-          if (event.key === 'Escape' && !event.defaultPrevented) dismiss();
+        // A folded tree can still have the focus: its Escape is the panel's.
+        onKeyDown={shown && dismiss ? (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return;
+          event.preventDefault();
+          dismiss();
         } : undefined}
       >
         <SidebarFilesTree onBackToFile={dismiss} />

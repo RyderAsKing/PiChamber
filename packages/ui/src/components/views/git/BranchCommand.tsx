@@ -14,8 +14,8 @@ interface BranchCommandProps {
 /** A menu's searchable list of branches. */
 export const BranchCommand: React.FC<BranchCommandProps> = ({ localBranches, remoteBranches, onSelect, describe, children }) => (
   <Command className="h-full min-h-0" filter={(value, search) => Number(value.toLowerCase().includes(search.toLowerCase()))}>
-    {/* The menu would take letters as a search of its own. */}
-    <CommandInput placeholder="Search branches..." onKeyDown={(event) => event.stopPropagation()} />
+    {/* The menu would take letters as a search of its own, but Escape closes it. */}
+    <CommandInput placeholder="Search branches..." onKeyDown={(event) => { if (event.key !== 'Escape') event.stopPropagation(); }} />
     <CommandList>
       <CommandEmpty>No branches found.</CommandEmpty>
       {children ? <CommandGroup>{children}</CommandGroup> : null}
