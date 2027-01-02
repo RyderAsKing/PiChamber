@@ -1,17 +1,26 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": [
+    "config:recommended",
+    "schedule:monthly"
+  ],
   "timezone": "Europe/Kyiv",
-  "minimumReleaseAge": "1 day",
+  "minimumReleaseAge": "3 days",
   "dependencyDashboard": true,
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "minimumReleaseAge": null,
+    "schedule": ["at any time"],
+    "groupName": null
+  },
   "packageRules": [
     {
-      "description": "Group non-major development dependency updates",
-      "matchDepTypes": ["devDependencies"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "development dependencies"
+      "description": "Group non-major updates monthly (including pins and digests)",
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "monthly dependencies",
+      "groupSlug": "monthly-dependencies"
     }
   ]
 }

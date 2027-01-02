@@ -94,11 +94,13 @@ const SELECT_CLASS = 'h-7 min-w-0 w-fit max-w-[48vw] gap-1 border-transparent bg
 /** A session's own project and branch are in the header, so only a new session shows them here. */
 function DesktopTarget({ target, changes }: { target: Target; changes: React.ReactNode }) {
   const { isDraft, projects, project, branch, branches, loadingBranches, hasBranches, pickProject, pickBranch } = target;
+  // An editor has one folder open, and works there.
+  const hasEditor = Boolean(useRuntimeAPIs().editor);
   return (
     <div className="mb-3 flex min-w-0 w-full flex-wrap items-center justify-between gap-2 pl-2 pr-1">
       {/* The changes go below when they would leave this less than its basis. */}
       <div className={cn('flex min-w-0 items-center gap-1', isDraft && 'grow basis-80')}>
-        {isDraft ? (
+        {isDraft && !hasEditor ? (
           <Select value={project.id} onValueChange={pickProject}>
             {/* Folder and worktree keep their width; the branch middle-truncates instead. */}
             <SelectTrigger size="sm" className={cn(SELECT_CLASS, 'shrink-0')}>

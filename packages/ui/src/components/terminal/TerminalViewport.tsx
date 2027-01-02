@@ -17,7 +17,7 @@ import { getXtermTerminalOptions, type TerminalTheme } from '@/lib/terminalTheme
 import type { TerminalChunk } from '@/stores/useTerminalStore';
 import { attachTouchGestures, setSoftKeyboard } from './touchGestures';
 
-/** The page starts its 2 MB symbol font once a terminal needs it (online only). Waits briefly, so that a cached one is measured. */
+/** Loads the bundled terminal Nerd Font symbols once a terminal needs them. Waits briefly so a cached face is measured. */
 const loadSymbolFont = () => Promise.race([
   loadTerminalNerdFonts().catch(() => undefined),
   new Promise((resolve) => setTimeout(resolve, 2000)),

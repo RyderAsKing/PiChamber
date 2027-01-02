@@ -2,7 +2,7 @@ import { defineConfig, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,12 +38,12 @@ type ChunkGraph = {
 
 const normalizeModuleId = (id: string): string => id.replace(/\\/g, '/');
 const WORKSPACE_UI_ENTRY = '/packages/ui/src/main.tsx';
-const HTML_ENTRY_SHELLS = ['index.html', 'mobile.html', 'mini-chat.html'].map((name) => normalizeModuleId(path.resolve(__dirname, name)));
+const HTML_ENTRY_SHELLS = ['index.html', 'mobile.html', 'mini-chat.html', 'vscode.html'].map((name) => normalizeModuleId(path.resolve(__dirname, name)));
 
 // Packages the workspace UI imports statically at boot (reachable from
 // `ui/src/main.tsx` without crossing a dynamic import). Built once per build;
 // reset by `bootVendorGraphPlugin`. Modules the HTML entry shells reach are
-// excluded so the small entry scripts (web, hosted mobile, mini chat) keep
+// excluded so the small entry scripts (web, hosted mobile, mini chat, VS Code) keep
 // their own chunks instead of statically depending on the whole boot chunk.
 let uiBootModules: Set<string> | null = null;
 
@@ -72,6 +72,23 @@ const isUiBootModule = (id: string, graph: ChunkGraph): boolean => {
   }
   return uiBootModules.has(id);
 };
+
+// The fonts are under licenses that must travel with every copy, so each
+// bundled font's LICENSE.txt ships as `font-licenses/<font>.txt`.
+const fontLicensesPlugin = () => ({
+  name: 'pichamber-font-licenses',
+  apply: 'build' as const,
+  generateBundle(this: { emitFile: (file: { type: 'asset'; fileName: string; source: string }) => string }) {
+    const fontsDir = path.resolve(__dirname, '../ui/src/assets/fonts');
+    for (const entry of readdirSync(fontsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const font = entry.name;
+      const license = path.join(fontsDir, font, 'LICENSE.txt');
+      if (!existsSync(license)) throw new Error(`Bundled font has no LICENSE.txt: ${font}`);
+      this.emitFile({ type: 'asset', fileName: `font-licenses/${font}.txt`, source: readFileSync(license, 'utf-8') });
+    }
+  },
+});
 
 const bootVendorGraphPlugin = () => ({
   name: 'pichamber-boot-vendor-graph',
@@ -136,6 +153,7 @@ export default defineConfig({
     },
     themeJsonHmrPlugin(),
     bootVendorGraphPlugin(),
+    fontLicensesPlugin(),
     VitePWA({
       strategies: 'injectManifest',
       srcDir: 'src',
@@ -215,6 +233,7 @@ export default defineConfig({
         main: path.resolve(__dirname, 'index.html'),
         mobile: path.resolve(__dirname, 'mobile.html'),
         miniChat: path.resolve(__dirname, 'mini-chat.html'),
+        vscode: path.resolve(__dirname, 'vscode.html'),
       },
       external: ['node:child_process', 'node:fs', 'node:path', 'node:url'],
       output: {

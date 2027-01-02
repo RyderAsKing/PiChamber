@@ -94,7 +94,7 @@ const { switchRuntimeEndpoint } = await import('@/lib/runtime-switch');
 const { getDefaultTheme } = await import('@/lib/theme/themes');
 
 type Page = Parameters<typeof PiChamberPage>[0]['page'] | 'git';
-interface Around { desktop?: 'darwin' | 'win32'; phone?: boolean; theme?: Partial<ThemeContextValue> }
+interface Around { desktop?: 'darwin' | 'win32'; phone?: boolean; theme?: Partial<ThemeContextValue>; editor?: boolean }
 
 const browser = window as unknown as Doc;
 const theme = (name: string, variant: 'light' | 'dark'): Theme => ({
@@ -108,7 +108,7 @@ const themes: ThemeContextValue = {
   lightThemeId: 'vitesse-light', darkThemeId: 'vitesse-dark',
   setThemeFamily: (light, dark) => { chosen.push([light, dark]); },
 };
-const open = async (page: Page, { desktop, phone = false, theme: changed }: Around = {}) => {
+const open = async (page: Page, { desktop, phone = false, theme: changed, editor = false }: Around = {}) => {
   Object.assign(browser, {
     __PICHAMBER_ELECTRON__: desktop ? { runtime: 'electron' } : undefined,
     __PICHAMBER_LOCAL_ORIGIN__: desktop ? LOCAL : undefined,
@@ -118,6 +118,7 @@ const open = async (page: Page, { desktop, phone = false, theme: changed }: Arou
   device = { isMobile: phone };
   const apis = {
     runtime: { platform: desktop ? 'desktop' : 'web' },
+    editor: editor ? {} : undefined,
     terminal: { listShells: async () => { if (!computer.shells) throw new Error('No answer'); return computer.shells; } },
     notifications: { notify: async () => { computer.notified += 1; return true; } },
   } as unknown as RuntimeAPIs;
@@ -285,6 +286,15 @@ describe('Appearance', () => {
     // One radio per tile: the drawing in it is only a drawing.
     expect(row('appearance.sidebar-view').descendants().filter((element) => element.matches('[role=radio]')).map((radio) => radio.getAttribute('aria-checked')))
       .toEqual(['workspace', 'folder', 'threads', 'timeline'].map((mode) => String(mode === sidebarViewMode)));
+  });
+
+  test('an editor, which lists one folder, offers no view that sorts by folder', async () => {
+    useUIStore.setState({ sidebarViewMode: 'workspace' });
+    await open('appearance', { editor: true });
+    const views = () => row('appearance.sidebar-view').descendants().filter((element) => element.matches('[role=radio]')).map((radio) => [radio.getAttribute('aria-label'), radio.getAttribute('aria-checked')]);
+    expect(views()).toEqual([['Threads', 'true'], ['Timeline', 'false']]);
+    await click('Timeline');
+    expect([views(), useUIStore.getState().sidebarViewMode]).toEqual([[['Threads', 'false'], ['Timeline', 'true']], 'timeline']);
   });
 
   test('without a pattern there is nothing to move or to show in sessions', async () => {

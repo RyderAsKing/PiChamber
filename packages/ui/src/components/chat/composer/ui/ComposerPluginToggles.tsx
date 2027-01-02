@@ -56,27 +56,36 @@ const hintOf = ({ control, shown, defaultOn }: ComposerItem): string => {
   return next ? `Next: ${next}` : '';
 };
 
+/** What fits: every pill with its label, with icons in place of labels, or one button for them all. */
+type Fit = 'labels' | 'icons' | 'button';
+const FITS: Fit[] = ['labels', 'icons', 'button'];
+
 /**
  * Desktop pills show their labels while they fit and drop to icons (the
  * label stays in the tooltip and the accessible name) when the footer is
- * narrow, for example beside an open panel. Labels come back only once the
- * room they needed is free again.
+ * narrow, for example beside an open panel. Where not even those fit, as in
+ * VS Code's side bar, they fold into the phones' button. Each step is undone
+ * only once the room it needed is free again.
  */
-function useCompactWhenNarrow(contents: string) {
+function useFit(contents: string) {
   const outerRef = React.useRef<HTMLDivElement>(null);
   const innerRef = React.useRef<HTMLDivElement>(null);
-  const [compact, setCompact] = React.useState(false);
+  const [fit, setFit] = React.useState<Fit>('labels');
 
   React.useLayoutEffect(() => {
     const outer = outerRef.current;
     const inner = innerRef.current;
-    let needed = 0;
-    setCompact(false);
+    /** The room each dropped step needed. */
+    const needed: number[] = [];
+    setFit('labels');
     if (!outer || !inner) return;
     const measure = () => {
-      if (needed ? outer.clientWidth < needed : inner.offsetWidth <= outer.clientWidth + 1) return;
-      needed = needed ? 0 : inner.offsetWidth;
-      setCompact(needed > 0);
+      // What is drawn now, which a step just taken may not be yet.
+      if (inner.dataset.fit !== FITS[needed.length]) return;
+      if (needed.length > 0 && outer.clientWidth >= needed[needed.length - 1]) needed.pop();
+      else if (needed.length < FITS.length - 1 && inner.offsetWidth > outer.clientWidth + 1) needed.push(inner.offsetWidth);
+      else return;
+      setFit(FITS[needed.length]);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(outer);
@@ -85,7 +94,7 @@ function useCompactWhenNarrow(contents: string) {
     return () => observer.disconnect();
   }, [contents]);
 
-  return { outerRef, innerRef, compact };
+  return { outerRef, innerRef, fit };
 }
 
 /** A menu's items, or a long cycle's options with the current one checked. */
@@ -172,7 +181,7 @@ function ControlPill({ item, compact }: { item: ComposerItem; compact: boolean }
 
 function ControlPills({ plugins, extensions, className }: ItemsProps) {
   const items = [...plugins, ...extensions];
-  const { outerRef, innerRef, compact } = useCompactWhenNarrow(items.map(({ key }) => key).join());
+  const { outerRef, innerRef, fit } = useFit(items.map(({ key }) => key).join());
   return (
     // Takes the footer's free space, so it can tell when the labels no longer fit.
     <div ref={outerRef} className={cn('ml-1.5 flex min-w-0 flex-1 overflow-x-clip', className)}>
@@ -180,8 +189,10 @@ function ControlPills({ plugins, extensions, className }: ItemsProps) {
           labels: the footer's gap and `ml-1.5` before the first, then each
           pill's 8px padding on both sides plus `gap-x-1`, about as far apart
           as model and thinking. */}
-      <div ref={innerRef} className="flex w-max shrink-0 items-center gap-x-1">
-        {items.map((item) => <ControlPill key={item.key} item={item} compact={compact} />)}
+      <div ref={innerRef} data-fit={fit} className={cn('flex w-max shrink-0 items-center gap-x-1', fit === 'button' && 'ml-auto')}>
+        {fit === 'button'
+          ? <ControlSheet plugins={plugins} extensions={extensions} isPhone={false} />
+          : items.map((item) => <ControlPill key={item.key} item={item} compact={fit === 'icons'} />)}
       </div>
     </div>
   );
@@ -255,11 +266,11 @@ function ControlRow({ item: { control, shown, busy, defaultOn, choose } }: { ite
 }
 
 /**
- * Phones: one sliders button beside Send, styled like the footer's other icon
+ * Phones and very narrow windows: one sliders button beside Send, styled like the footer's other icon
  * buttons, that opens a sheet with a row per control. The footer strip has no
  * room for a pill each, and touch has no tooltips to explain bare icons.
  */
-function ControlSheet({ plugins, extensions, className }: ItemsProps) {
+function ControlSheet({ plugins, extensions, className, isPhone = true }: ItemsProps & { isPhone?: boolean }) {
   const mobileActions = useMobileAppActions();
   const [open, setOpen] = React.useState(false);
   const summary = [...plugins, ...extensions]
@@ -294,7 +305,7 @@ function ControlSheet({ plugins, extensions, className }: ItemsProps) {
         // relayout on Android can move the button mid-tap.
         onMouseDown={(event) => event.preventDefault()}
         onPointerDownCapture={(event) => { if (event.pointerType === 'touch') event.preventDefault(); }}
-        className={cn(composerIconButtonClass(true), 'relative', className)}
+        className={cn(composerIconButtonClass(isPhone), 'relative', className)}
       >
         <Icon name="equalizer" className={COMPOSER_ICON_CLASS} />
         {changed ? <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--primary-base)]" /> : null}

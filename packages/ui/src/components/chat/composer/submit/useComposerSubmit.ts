@@ -11,6 +11,7 @@ import { useSnippetsStore } from '@/stores/useSnippetsStore';
 import { serializeAttachmentsForQueue, useInputStore } from '@/sync/input-store';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { SendMessageOptions } from '@/sync/session-ui-types';
+import { mentionsAsPaths } from '../language/mentions';
 import type { ComposerBox } from '../state/useComposerBox';
 import { useDraftBranchCheckout } from '../state/useDraftBranchCheckout';
 import { attachmentsForSend } from './buildOutgoingMessage';
@@ -141,7 +142,7 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
             if (sessionId) goingOut.add(outgoing);
             let outgoingText = text;
             try {
-                if (!isShell) outgoingText = await useSnippetsStore.getState().expandText(text, directory);
+                if (!isShell) outgoingText = await useSnippetsStore.getState().expandText(mentionsAsPaths(text, box.mentions), directory);
                 if (draft?.worktreeIntent) {
                     await sendFromNewWorktree({
                         draft,
@@ -207,10 +208,11 @@ export function useComposerSubmit(box: ComposerBox, options: ComposerSubmitOptio
 
             queueing = true;
             try {
+                const content = mentionsAsPaths(written.replace(/^\n+|\n+$/g, ''), box.mentions);
                 const attachments = await serializeAttachmentsForQueue(attachmentsForSend(files));
                 const { currentProviderId: providerID, currentModelId: modelID, currentVariant: variant } = useConfigStore.getState();
                 const added = useMessageQueueStore.getState().addToQueue(target, {
-                    content: written.replace(/^\n+|\n+$/g, ''),
+                    content,
                     attachments: attachments.length > 0 ? attachments : undefined,
                     sendConfig: providerID && modelID ? { providerID, modelID, variant } : undefined,
                 });

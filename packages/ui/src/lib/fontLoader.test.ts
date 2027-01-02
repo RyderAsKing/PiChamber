@@ -1,33 +1,42 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { setGlobal } from '@/test-kit/page';
-import { switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { resetSystemInfoCache } from '@/lib/system-info';
-import { loadMonoFont, loadTerminalNerdFonts, loadUiFont, resetFontLoaderForTests } from './fontLoader';
+import { CODE_FONT_OPTIONS, UI_FONT_OPTIONS } from './fontOptions';
+import {
+  TERMINAL_NERD_FONT_SOURCES,
+  fontFaceAssetKey,
+  loadMonoFont,
+  loadTerminalNerdFonts,
+  loadUiFont,
+  resetFontLoaderForTests,
+  setBundledFontAssetsForTests,
+} from './fontLoader';
 
-let systemInfoState: 'online' | 'offline' | 'down' = 'online';
-let loadedUrls: string[] = [];
-let runtimeCounter = 0;
+let loadedFaces: Array<{ family: string; source: string; descriptors?: FontFaceDescriptors }> = [];
+let shouldFailLoad = false;
+let fetchCalls = 0;
 
 class FakeFontFace {
   family: string;
   source: string;
-  constructor(family: string, source: string) {
+  descriptors?: FontFaceDescriptors;
+  constructor(family: string, source: string, descriptors?: FontFaceDescriptors) {
     this.family = family;
     this.source = source;
+    this.descriptors = descriptors;
   }
   async load() {
-    loadedUrls.push(this.source);
+    if (shouldFailLoad) throw new Error('load failed');
+    loadedFaces.push({ family: this.family, source: this.source, descriptors: this.descriptors });
     return this;
   }
 }
 
 setGlobal('FontFace', FakeFontFace as unknown as typeof FontFace);
-setGlobal('fetch', async (input: string | URL) => {
-  const url = new URL(String(input), 'https://pi.test');
-  if (url.pathname === '/api/system/info') {
-    if (systemInfoState === 'down') return new Response(null, { status: 503 });
-    return Response.json({ pichamberVersion: '1.1.4', offlineMode: systemInfoState === 'offline' });
-  }
+setGlobal('fetch', async () => {
+  fetchCalls += 1;
   return Response.json({});
 });
 
@@ -40,63 +49,105 @@ Object.defineProperty(document, 'fonts', {
   },
 });
 
+const ASSETS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../assets/fonts');
+
+const buildTestAssetMap = (): Record<string, string> => {
+  const map: Record<string, string> = {};
+  for (const option of [...UI_FONT_OPTIONS, ...CODE_FONT_OPTIONS]) {
+    if (!option.source) continue;
+    for (const weight of option.source.weights) {
+      const key = fontFaceAssetKey(option.source, weight);
+      map[key] = `/assets/${key.replace('/', '-')}`;
+    }
+  }
+  for (const source of TERMINAL_NERD_FONT_SOURCES) {
+    map[source.assetKey] = `/assets/${source.assetKey.replace('/', '-')}`;
+  }
+  return map;
+};
+
 beforeEach(() => {
-  systemInfoState = 'online';
-  loadedUrls = [];
+  loadedFaces = [];
+  shouldFailLoad = false;
+  fetchCalls = 0;
   fakeFonts.clear();
   resetFontLoaderForTests();
-  resetSystemInfoCache();
-  switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `fonts-${(runtimeCounter += 1)}` });
+  setBundledFontAssetsForTests(buildTestAssetMap());
 });
 
-describe('fontLoader offline behavior', () => {
-  test('skips jsDelivr web font and terminal Nerd Font fetches when offline or when system info fails', async () => {
-    systemInfoState = 'offline';
-    await loadUiFont('geist-sans');
-    await loadMonoFont('jetbrains-mono');
-    await loadTerminalNerdFonts();
-    expect(loadedUrls).toEqual([]);
-    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(false);
-
-    systemInfoState = 'down';
-    resetSystemInfoCache();
-    await loadUiFont('geist-sans');
-    await loadTerminalNerdFonts();
-    expect(loadedUrls).toEqual([]);
-    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(false);
+describe('fontLoader bundled assets', () => {
+  test('ships every configured font weight and its license file on disk', () => {
+    const seenDirs = new Set<string>();
+    for (const option of [...UI_FONT_OPTIONS, ...CODE_FONT_OPTIONS]) {
+      if (!option.source) continue;
+      seenDirs.add(option.source.assetDir);
+      for (const weight of option.source.weights) {
+        const assetPath = path.join(ASSETS_ROOT, fontFaceAssetKey(option.source, weight));
+        expect(existsSync(assetPath)).toBe(true);
+        const header = readFileSync(assetPath).subarray(0, 4).toString('ascii');
+        expect(header).toBe('wOF2');
+      }
+    }
+    for (const source of TERMINAL_NERD_FONT_SOURCES) {
+      const assetPath = path.join(ASSETS_ROOT, source.assetKey);
+      expect(existsSync(assetPath)).toBe(true);
+      const header = readFileSync(assetPath).subarray(0, 4).toString('ascii');
+      expect(header).toBe('wOF2');
+      seenDirs.add(source.assetKey.split('/')[0]!);
+    }
+    for (const dir of seenDirs) {
+      const licensePath = path.join(ASSETS_ROOT, dir, 'LICENSE.txt');
+      expect(existsSync(licensePath)).toBe(true);
+      expect(readFileSync(licensePath, 'utf8').trim().length).toBeGreaterThan(100);
+    }
   });
 
-  test('loads jsDelivr fonts and terminal Nerd Fonts on an online runtime and never fetches for bundled or system fonts', async () => {
+  test('loads only the requested bundled UI/mono font or terminal Nerd Font on demand without network calls', async () => {
     await loadUiFont('inter');
     await loadUiFont('system');
     await loadMonoFont('system-mono');
-    expect(loadedUrls).toEqual([]);
+    expect(loadedFaces).toEqual([]);
+    expect(fetchCalls).toBe(0);
 
     await loadUiFont('geist-sans');
-    expect(loadedUrls.length).toBeGreaterThan(0);
-    expect(loadedUrls.every((url) => url.includes('cdn.jsdelivr.net'))).toBe(true);
+    expect(loadedFaces.map((f) => f.family)).toEqual(['Geist Sans', 'Geist Sans', 'Geist Sans']);
+    expect(loadedFaces.every((f) => f.source.includes('/assets/geist-sans-') && !f.source.includes('jsdelivr'))).toBe(true);
+    expect(fetchCalls).toBe(0);
 
-    loadedUrls = [];
+    // Repeating the same font is a no-op once loaded.
+    loadedFaces = [];
+    await loadUiFont('geist-sans');
+    expect(loadedFaces).toEqual([]);
+
+    await loadMonoFont('commit-mono');
+    expect(loadedFaces.map((f) => f.family)).toEqual(['Commit Mono', 'Commit Mono', 'Commit Mono']);
+    expect(loadedFaces.every((f) => f.source.includes('/assets/commit-mono-'))).toBe(true);
+
+    loadedFaces = [];
     await loadTerminalNerdFonts();
-    expect(loadedUrls).toHaveLength(2);
-    expect(loadedUrls.every((url) => url.includes('nerdfont-webfonts'))).toBe(true);
+    expect(loadedFaces).toHaveLength(1);
+    expect(loadedFaces[0]?.family).toBe('Symbols Nerd Font Mono');
+    expect(loadedFaces[0]?.source).toContain('SymbolsNerdFontMono-Regular.woff2');
     expect(document.documentElement.classList.contains('fonts-loaded')).toBe(true);
 
-    // Subsequent calls are idempotent once loaded.
-    loadedUrls = [];
+    // Terminal Nerd Fonts load once and stay cached.
+    loadedFaces = [];
     await loadTerminalNerdFonts();
-    expect(loadedUrls).toEqual([]);
+    expect(loadedFaces).toEqual([]);
+    expect(fetchCalls).toBe(0);
   });
 
-  test('loads terminal Nerd Fonts after switching from an offline runtime to an online runtime', async () => {
-    systemInfoState = 'offline';
+  test('removes failed FontFace entries and allows retry on subsequent loads', async () => {
+    shouldFailLoad = true;
+    await loadUiFont('roboto');
     await loadTerminalNerdFonts();
-    expect(loadedUrls).toEqual([]);
+    expect(fakeFonts.size).toBe(0);
+    expect(document.documentElement.classList.contains('fonts-loaded')).toBe(false);
 
-    systemInfoState = 'online';
-    switchRuntimeEndpoint({ apiBaseUrl: 'https://pi.test', runtimeKey: `fonts-online-${(runtimeCounter += 1)}` });
+    shouldFailLoad = false;
+    await loadUiFont('roboto');
     await loadTerminalNerdFonts();
-    expect(loadedUrls).toHaveLength(2);
+    expect(loadedFaces.filter((f) => f.family === 'Roboto')).toHaveLength(3);
     expect(document.documentElement.classList.contains('fonts-loaded')).toBe(true);
   });
 });

@@ -1,3 +1,5 @@
+import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
+
 type DesktopBridgeGlobal = {
   openExternal?: (url: string) => Promise<unknown>;
 };
@@ -16,15 +18,6 @@ export const isExternalHttpUrl = (url: string): boolean => {
     return false;
   }
   return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-};
-
-export const getExternalFaviconUrl = (url: string): string | null => {
-  const parsed = parseUrlSafely(url.trim());
-  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
-    return null;
-  }
-
-  return `https://icons.duckduckgo.com/ip3/${parsed.hostname.toLowerCase()}.ico`;
 };
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
@@ -80,7 +73,8 @@ export const extractLoopbackUrls = (text: string): string[] => {
 
 /**
  * Opens an external URL in the system browser.
- * In desktop runtime, uses the native shell for proper handling.
+ * In desktop runtime, uses the native shell for proper handling. An editor
+ * PiChamber runs in opens it itself.
  * Falls back to window.open() for web runtime.
  *
  * @param url - The URL to open
@@ -106,6 +100,12 @@ export const openExternalUrl = async (url: string): Promise<boolean> => {
   }
 
   const normalizedTarget = parsed.toString();
+
+  const editor = getRegisteredRuntimeAPIs()?.editor;
+  if (editor) {
+    editor.openUrl(normalizedTarget);
+    return true;
+  }
 
   const desktop = (window as unknown as { __PICHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__PICHAMBER_DESKTOP__;
   if (desktop?.openExternal) {

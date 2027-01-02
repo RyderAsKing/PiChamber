@@ -132,20 +132,40 @@ export const searchSections = (sections: readonly ProjectSection[], query: strin
 );
 
 /**
- * One folder's section, or every section for `null`. A worktree path keeps the
- * sessions running there, `null` those in the folder's own checkout.
+ * One folder, several folders, or every section for `null`. A worktree path keeps
+ * the sessions running there, `null` those in the folder's own checkout.
  */
 export const scopeSections = (
   sections: readonly ProjectSection[],
-  projectId: string | null,
+  projectId: string | readonly string[] | null,
   worktreePath?: string | null,
 ): readonly ProjectSection[] => {
   if (projectId === null) return sections;
-  const chosen = sections.filter((section) => section.project.id === projectId);
+  const projectIds = typeof projectId === 'string' ? [projectId] : projectId;
+  const chosen = sections.filter((section) => projectIds.includes(section.project.id));
   if (worktreePath === undefined) return chosen;
   return chosen
     .map(({ project, sessions }) => ({ project, sessions: sessions.filter((node) => normalizePath(node.worktree?.path) === normalizePath(worktreePath)) }))
     .filter((section) => section.sessions.length > 0);
+};
+
+/** The directories whose sessions `scopeSections` keeps, or `null` for all of them. */
+export const scopeDirectories = (
+  projects: readonly SidebarProject[],
+  worktreesByProject: WorktreesByProject,
+  homeDirectory: string | null,
+  projectId: string | readonly string[] | null,
+  worktreePath?: string | null,
+): string[] | null => {
+  if (projectId === null) return null;
+  if (worktreePath) return [worktreePath];
+  const projectIds = typeof projectId === 'string' ? [projectId] : projectId;
+  const chosen = projects.filter((project) => projectIds.includes(project.id));
+  return [
+    ...(projectIds.includes(HOME_PROJECT_ID) ? getGlobalSessionDirectories(homeDirectory) : []),
+    ...chosen.map((project) => project.normalizedPath),
+    ...(worktreePath === undefined ? chosen.flatMap((project) => worktreesByProject.get(project.normalizedPath) ?? []).map((worktree) => worktree.path) : []),
+  ];
 };
 
 /** The session a folder opens with: its first one that is not archived. */

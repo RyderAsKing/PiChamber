@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- The page of the VS Code extension (packages/vscode), which reads it from the server, looks for the name below, and puts its own settings at the start of the head. -->
+<html lang="en" class="h-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="application-name" content="PiChamber for VS Code" />
+    <title>PiChamber</title>
+    <style>
+      html, body, #root {
+        height: 100%;
+        width: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+      #initial-loading {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background-color: var(--vscode-sideBar-background, Canvas);
+        transition: opacity 0.3s ease-out;
+      }
+      #initial-loading.fade-out {
+        opacity: 0;
+        pointer-events: none;
+      }
+    </style>
+    <script type="module" src="/src/vscode-main.tsx"></script>
+  </head>
+  <body class="bg-background text-foreground">
+    <div id="root">
+      <!-- Removed by ConversationApp once the chat shows. -->
+      <div id="initial-loading"></div>
+    </div>
+  </body>
+</html>

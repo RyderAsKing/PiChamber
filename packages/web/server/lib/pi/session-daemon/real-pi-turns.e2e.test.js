@@ -383,9 +383,15 @@ it('keeps listing providers after one is saved before any message', async () => 
 });
 
 it('lists the models of a llama.cpp server saved in Pi, also when the server is gone later', async () => {
+  // Pi reads a sleeping model's thinking levels from /props.
+  const answers = {
+    '/models': { data: [{ id: 'router-model', status: { value: 'sleeping' } }] },
+    '/props': { chat_template_caps: { reasoning_effort_levels: ['low', 'medium', 'xhigh'] } },
+  };
   const server = createServer((incoming, response) => {
-    response.writeHead(incoming.url.startsWith('/models') ? 200 : 404, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ data: [{ id: 'router-model', status: { value: 'sleeping' } }] }));
+    const answer = answers[incoming.url.split('?')[0]];
+    response.writeHead(answer ? 200 : 404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(answer ?? {}));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const pi = await createRealPi({ model: false });
@@ -401,10 +407,11 @@ it('lists the models of a llama.cpp server saved in Pi, also when the server is 
   await first.stop();
   await new Promise((resolve) => server.close(resolve));
   expect(refreshed).toMatchObject({ label: 'llama.cpp', authenticated: true });
-  expect(refreshed.models.map((model) => model.id)).toContain('router-model');
+  const model = expect.objectContaining({ id: 'router-model', thinkingLevels: ['off', 'low', 'medium', 'xhigh'] });
+  expect(refreshed.models).toContainEqual(model);
 
   const second = await pi.start({ name: 'later' });
-  expect(llama(await second.request('providers.list')).models.map((model) => model.id)).toContain('router-model');
+  expect(llama(await second.request('providers.list')).models).toContainEqual(model);
 });
 
 // #199: whichever folder Pi started in first must not answer for another.

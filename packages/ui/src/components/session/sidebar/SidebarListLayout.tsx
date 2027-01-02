@@ -14,9 +14,10 @@ const EXPANDED_SHELVES_KEY = 'oc.sidebar.shelves.expanded';
 const ARCHIVED_FIRST_PAGE = 10;
 const ARCHIVED_PAGE = 20;
 
-export const SessionCards: React.FC<{ items: readonly SessionListItem[]; showFolder?: boolean }> = ({ items, showFolder = true }) => (
-  items.map(({ node, project }) => <SessionRow key={node.session.id} node={node} project={project} showFolder={showFolder} />)
-);
+export const SessionCards: React.FC<{ items: readonly SessionListItem[]; showFolder?: boolean }> = ({ items, showFolder = true }) => {
+  const { isOneFolder } = useSidebar();
+  return items.map(({ node, project }) => <SessionRow key={node.session.id} node={node} project={project} showFolder={showFolder && !isOneFolder} />);
+};
 
 /** A section under the list that starts folded; which ones are open is kept per device. */
 const Shelf: React.FC<{ id: string; label: string; items: readonly SessionListItem[]; paged?: boolean; showFolder?: boolean }> = ({

@@ -432,15 +432,16 @@
     <!-- Inline CSS for loading screen and Nerd Fonts (before Tailwind loads) -->
     <style>
       /* Local Nerd Font @font-face declarations for terminal icon support.
-         Remote jsDelivr fallbacks are loaded dynamically via loadTerminalNerdFonts()
-         only when offline mode is confirmed disabled. */
+         Locally installed Nerd Fonts win first; the bundled Symbols Nerd Font
+         Mono fallback is loaded on demand via loadTerminalNerdFonts() when a
+         terminal opens. */
       @font-face {
         font-family: 'JetBrainsMono Nerd Font';
         src: local('JetBrainsMono Nerd Font');
         font-weight: normal;
         font-style: normal;
         font-display: swap;
-        unicode-range: U+E000-F8FF, U+F0000-FFFFF;
+        unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FF, U+F0000-FFFFF;
       }
 
       @font-face {
@@ -449,7 +450,16 @@
         font-weight: normal;
         font-style: normal;
         font-display: swap;
-        unicode-range: U+E000-F8FF, U+F0000-FFFFF;
+        unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FF, U+F0000-FFFFF;
+      }
+
+      @font-face {
+        font-family: 'Symbols Nerd Font Mono';
+        src: local('Symbols Nerd Font Mono');
+        font-weight: normal;
+        font-style: normal;
+        font-display: swap;
+        unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FF, U+F0000-FFFFF;
       }
 
       :root {

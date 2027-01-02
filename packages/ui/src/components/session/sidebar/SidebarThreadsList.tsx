@@ -58,7 +58,9 @@ const dropSession = ({ sessionId, sessionDirectory: directory }: DraggedSession,
 export const SidebarThreadsList: React.FC<{
   shelves: SessionShelves;
   archived: readonly SessionListItem[];
-}> = ({ shelves, archived }) => {
+  /** In place of the list while the shelves under it hold every session. */
+  whenEmpty: React.ReactNode;
+}> = ({ shelves, archived, whenEmpty }) => {
   const { mobileVariant, query } = useSidebar();
   const [dragged, setDragged] = React.useState<(DraggedSession & { width?: number }) | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
@@ -68,9 +70,6 @@ export const SidebarThreadsList: React.FC<{
   const showWorking = working.length > 0;
   // First in the list, "Recent" would only repeat the toolbar's "Sessions" above it.
   const showRecentHeading = showPinned || showWorking;
-  const nothingRecent = snoozed.length > 0
-    ? 'Nothing recent. Snoozed sessions are below.'
-    : archived.length > 0 ? 'Nothing recent. Archived sessions are below.' : 'Nothing recent.';
 
   const list = (
     <SidebarListLayout snoozed={snoozed} archived={archived}>
@@ -90,11 +89,11 @@ export const SidebarThreadsList: React.FC<{
       <DropZone target="active" dragging={dragged !== null}>
         {showRecentHeading ? <SidebarSectionHeading label="Recent" /> : null}
         <SessionCards items={active} />
-        {active.length === 0 && !query ? (
+        {active.length > 0 || query ? null : dragged || showRecentHeading ? (
           <div className="px-3 py-1.5 typography-micro text-subtle-foreground">
-            {dragged ? 'Drop here to keep it in the list' : nothingRecent}
+            {dragged ? 'Drop here to keep it in the list' : 'Nothing recent'}
           </div>
-        ) : null}
+        ) : whenEmpty}
       </DropZone>
     </SidebarListLayout>
   );

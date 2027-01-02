@@ -102,10 +102,13 @@ const validateHeaderMap = (headers) => {
   return structuredClone(headers);
 };
 
+/** Decision and image models are entries with a `type`, and may share an id with a chat model. The editor only knows chat models. */
+const isChatEntry = (model) => (model?.type ?? 'chat') === 'chat';
+
 const publicProvider = (providerId, value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidModelConfig();
   if (!Array.isArray(value.models)) return null;
-  const models = value.models.map((model) => {
+  const models = value.models.filter(isChatEntry).map((model) => {
     if (!model || typeof model !== 'object' || typeof model.id !== 'string' || model.id.length === 0) throw invalidModelConfig();
     return {
       id: model.id,
@@ -219,9 +222,12 @@ export const createPiModelConfigStore = ({ file }) => {
     const operation = writeChain.then(() => withCrossProcessLock(`${file}.lock`, async () => {
       const config = await readConfig();
       const previous = config.providers[nextProvider.providerId];
-      const previousModels = previous && typeof previous === 'object' && !Array.isArray(previous) && Array.isArray(previous.models)
-        ? new Map(previous.models.filter((model) => model && typeof model === 'object' && typeof model.id === 'string').map((model) => [model.id, model]))
-        : new Map();
+      const previousEntries = previous && typeof previous === 'object' && !Array.isArray(previous) && Array.isArray(previous.models)
+        ? previous.models
+        : [];
+      const previousModels = new Map(previousEntries
+        .filter((model) => isPlainObject(model) && isChatEntry(model) && typeof model.id === 'string')
+        .map((model) => [model.id, model]));
       // The UI edits only supported fields. Preserve every unexposed field on
       // existing models so credential-blind edits do not erase Pi metadata.
       const models = nextProvider.models.map((model) => {
@@ -235,7 +241,7 @@ export const createPiModelConfigStore = ({ file }) => {
         name: nextProvider.name,
         baseUrl: nextProvider.baseUrl,
         api: nextProvider.api,
-        models,
+        models: [...models, ...previousEntries.filter((model) => !isChatEntry(model))],
         ...(nextProvider.headers !== undefined ? { headers: nextProvider.headers } : {}),
         ...(nextProvider.apiKeyReference ? { apiKey: nextProvider.apiKeyReference } : {}),
       };
@@ -267,7 +273,7 @@ export const createPiModelConfigStore = ({ file }) => {
         const seen = new Set();
         for (const entry of existingModels) {
           if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string') throw invalidModelConfig();
-          seen.add(entry.id.trim());
+          if (isChatEntry(entry)) seen.add(entry.id.trim());
         }
         if (seen.has(next.model.id)) throw duplicateModelError();
         const provider = {

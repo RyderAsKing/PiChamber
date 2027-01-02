@@ -28,13 +28,16 @@ read. Skill loading is a required part of the task, not optional guidance.
 - `packages/web`: web surfaces, PiChamber server, Pi session-daemon lifecycle, and CLI.
 - `packages/electron`: native desktop shell and privileged Electron boundary.
 - `packages/mobile`: Capacitor iOS/Android shell; bundles the mobile web surface and connects to an existing PiChamber server.
+- `packages/vscode`: VS Code extension. It has no UI: its webviews load `/vscode.html` from a PiChamber server on the same machine.
 - `packages/docs`: product documentation; not a Bun workspace.
+
+In VS Code the editor owns files, diffs, links and the settings tab. `RuntimeAPIs.editor` marks that runtime, and the openers in `useUIStore` hand over to it.
 
 Shared UI calls Pi through `/api/pi/*` using `runtimeFetch` and shared browser/realtime transport helpers. Runtime-specific PiChamber capabilities use `RuntimeAPIs`.
 
 Electron starts the PiChamber backend in-process, never as a sidecar. Development may load loopback/HMR UI; packaged builds load staged assets through `pichamber-ui://` while the loopback server remains the API backend. Keep domain backends in web/runtime modules unless behavior is inherently native.
 
-Shared contracts must define intentional behavior for every applicable runtime: web, desktop, hosted mobile, and Capacitor mobile.
+Shared contracts must define intentional behavior for every applicable runtime: web, desktop, hosted mobile, Capacitor mobile, and VS Code.
 
 ## Always-On Constraints
 
@@ -69,6 +72,7 @@ High-value anchors:
 - Performance measurement tooling: `scripts/perf/DOCUMENTATION.md`
 - Electron: `packages/electron/README.md`
 - Mobile: `packages/mobile/README.md`
+- VS Code: `packages/vscode/README.md`
 
 ## Project Skills
 
@@ -100,7 +104,7 @@ Pure code-reading or explanation does not require implementation skills unless n
 
 - Use `package.json` scripts as the command source of truth.
 - Prefer focused tests and package-scoped type-check/lint for executable source changes. Extend existing test cases before adding new ones; Test Design in `pichamber-change-discipline` has the rules.
-- `bun run test` runs every unit suite (web, ui, electron) and must pass before handoff. UI tests run under `bun test --isolate` (per-file isolation) because bun's `mock.module()` is process-global; keep new UI test files self-contained and avoid partial mocks of shared modules.
+- `bun run test` runs every unit suite (web, ui, electron, vscode) and must pass before handoff. UI tests run under `bun test --isolate` (per-file isolation) because bun's `mock.module()` is process-global; keep new UI test files self-contained and avoid partial mocks of shared modules.
 - Use workspace-wide checks for cross-workspace contracts, root tooling, dependencies, or shared generated assets.
 - Run `bun run dead-code` when source files are added/deleted/renamed or exports, types, entrypoints, or import shape change; inspect its report because it is non-blocking.
 - Do not assume TypeScript/lint covers server JS, CLI JS, Electron helpers, or native behavior; run focused tests, syntax checks, builds, or runtime validation for the touched surface.

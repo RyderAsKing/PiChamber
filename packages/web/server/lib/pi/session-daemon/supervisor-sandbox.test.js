@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,11 +29,13 @@ let shared;
 let env;
 let nono;
 let spawns;
+let tmpParent;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'pichamber-sandbox-supervisor-'));
   // Short on purpose: the daemon socket path must fit a Unix socket address.
   runtimeDir = await mkdtemp('/tmp/pcx-');
+  tmpParent = await realpath(await mkdtemp('/tmp/pct-'));
   dataDir = join(root, 'data');
   agentDir = join(root, 'home', '.pi', 'agent');
   project = join(root, 'code', 'projA');
@@ -46,7 +49,7 @@ beforeEach(async () => {
   nono = await writeNono('echo "  * Landlock V6"');
   spawns = [];
 });
-afterEach(() => Promise.all([root, runtimeDir].map((folder) => rm(folder, { recursive: true, force: true }))));
+afterEach(() => Promise.all([root, runtimeDir, tmpParent].map((folder) => rm(folder, { recursive: true, force: true }))));
 
 const writeNono = async (setup) => {
   const file = join(root, 'nono');
@@ -63,6 +66,7 @@ const prepare = (options = {}) => prepareProjectSandbox({
   worktreeDirs: [worktree],
   serverPort: 3000,
   readRoots: ['/opt/node', '/opt/pichamber'],
+  tmpParent,
   extraFolders: [{ path: shared, access: 'read' }, { path: join(root, 'scratch'), access: 'readWrite' }],
   allowHosts: ['api.anthropic.com'],
   allowLocalPorts: [8080],
@@ -132,7 +136,7 @@ describe('the command of a sandboxed daemon', () => {
         getPiSessionDirectory({ cwd: worktree, agentDir }),
         join(dataDir, 'pi', 'daemons', paths.profileKey),
         own('agent'),
-        own('tmp'),
+        sandbox.tmpDir,
         own('cache'),
         join(dataDir, 'worktree', PROJECT_ID),
         join(root, 'scratch'),
@@ -166,7 +170,7 @@ describe('the command of a sandboxed daemon', () => {
       env: {
         NONO_NO_SAVE_PROMPT: '1',
         NONO_NO_UPDATE_CHECK: '1',
-        TMPDIR: own('tmp'),
+        TMPDIR: sandbox.tmpDir,
         XDG_CACHE_HOME: own('cache'),
         npm_config_cache: join(own('cache'), 'npm'),
         PATH: process.env.PATH,
@@ -283,6 +287,44 @@ it('gives the sandbox an agent folder of links to the real Pi files, however oft
   expect(await prepare()).toMatchObject({ agentDir: shadow });
 });
 
+describe('its temp folder', () => {
+  it('is short enough for the sockets nono binds there, private, and the same every time', async () => {
+    const { tmpDir } = await prepare({ tmpParent: undefined });
+    try {
+      // What nono's longest socket name leaves of Linux's 107 bytes.
+      expect(Buffer.byteLength(tmpDir)).toBeLessThanOrEqual(28);
+      expect((await lstat(tmpDir)).mode & 0o777).toBe(0o700);
+      expect((await prepare({ tmpParent: undefined })).tmpDir).toBe(tmpDir);
+      // Cleaned up by the system.
+      await rm(tmpDir, { recursive: true });
+      expect((await prepare({ tmpParent: undefined })).tmpDir).toBe(tmpDir);
+      expect((await lstat(tmpDir)).mode & 0o777).toBe(0o700);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['a link', (path) => symlink(agentDir, path)],
+    ['a file', (path) => writeFile(path, '')],
+    ['open to others', async (path) => { await mkdir(path); await chmod(path, 0o777); }],
+  ])('is never what took its place: %s', async (_name, plant) => {
+    const { tmpDir } = await prepare();
+    await rm(tmpDir, { recursive: true });
+    await plant(tmpDir);
+    const next = await prepare();
+    expect(next.tmpDir).not.toBe(tmpDir);
+    expect(next.grants.map((grant) => grant.path)).not.toContain(tmpDir);
+    expect((await prepare()).tmpDir).toBe(next.tmpDir);
+  });
+
+  it('is only ever one PiChamber named', async () => {
+    const { projectKey } = await prepare();
+    await writeFile(join(dataDir, 'pi', 'sandbox', projectKey, 'tmp-path'), agentDir);
+    expect((await prepare()).tmpDir).toMatch(new RegExp(`^${tmpParent}/pcs-`));
+  });
+});
+
 describe('a sandbox is refused', () => {
   it.each([80, 443, 3000])('with the local port %i', async (port) => {
     await expect(prepare({ allowLocalPorts: [port] })).rejects.toMatchObject({ code: 'SANDBOX_PORT_REFUSED' });
@@ -308,6 +350,35 @@ describe('a sandbox is refused', () => {
     nono = await writeNono('echo "nono: Setup error: Landlock is not available: Sandbox initialization failed"; exit 1');
     await expect(createSupervisor()).rejects.toMatchObject({ code: 'SANDBOX_UNAVAILABLE', reason: 'NO_LANDLOCK' });
     expect(spawns).toEqual([]);
+  });
+
+  it('as soon as nono ends without starting the daemon', async () => {
+    const supervisor = await createSupervisor({
+      daemonReadyTimeoutMs: 60_000,
+      spawn: () => ({ pid: 1, unref() {}, once(event, listener) { if (event === 'exit') queueMicrotask(listener); } }),
+    });
+    await expect(supervisor.start()).rejects.toMatchObject({ code: 'SANDBOX_LAUNCH_FAILED' });
+  });
+
+  it('with the daemon\'s own reason when it recorded one and ended during a probe', async () => {
+    let end;
+    const record = (state) => {
+      const { stateFile, endpoint, profileKey } = supervisor.paths;
+      writeFileSync(stateFile, JSON.stringify({ protocolVersion: 1, pid: 1, endpoint, profileKey, ...state }), { mode: 0o600 });
+    };
+    const supervisor = await createSupervisor({
+      daemonReadyTimeoutMs: 5_000,
+      spawn: () => {
+        record({ state: 'ready', startedAt: new Date().toISOString() });
+        return { pid: 1, unref() {}, once(event, listener) { if (event === 'exit') end = listener; } };
+      },
+      request: async () => {
+        record({ state: 'failed', error: { code: 'MALFORMED_SESSION_JSONL' } });
+        end();
+        throw Object.assign(new Error('refused'), { code: 'DAEMON_CONNECTION_REFUSED' });
+      },
+    });
+    await expect(supervisor.start()).rejects.toMatchObject({ code: 'MALFORMED_SESSION_JSONL' });
   });
 
   it('when its socket path does not fit a Unix socket address, which is shorter on macOS', async () => {

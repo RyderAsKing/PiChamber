@@ -143,7 +143,8 @@ access and asks where to load it. The server side is
   by the author's `pichamber` keyword (the Enhanced for PiChamber filter);
   the package page reads the manifest. An installed package whose
   `package.json` has a `pichamber` block gets the Enhanced tag in the Pi
-  extensions list. It still runs as a plain Pi package.
+  extensions list. The block is only a mark: Pi loads the package like any
+  other, and any extension can call `globalThis.pichamber`.
 - A package shows once: in Pi extensions under Packages, with its version,
   Update to X when one is out, and Remove. Its name opens its marketplace
   page.

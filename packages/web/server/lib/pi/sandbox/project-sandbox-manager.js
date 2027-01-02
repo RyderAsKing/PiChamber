@@ -84,7 +84,7 @@ export const createProjectSandboxManager = ({
   now = Date.now,
   setInterval: startTimer = setInterval,
   clearInterval: stopTimer = clearInterval,
-  // What tests replace: `readRoots`, `createSupervisor`, `createIntake`.
+  // What tests replace: `readRoots`, `tmpParent`, `createSupervisor`, `createIntake`.
   ...launchOptions
 }) => {
   const log = (message, code) => console.warn(`[pi-sandbox] ${message}`, code ?? '');
