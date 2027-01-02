@@ -13,6 +13,7 @@ const say = (title: string) => { toasts.push(title); };
 mock.module('@/components/ui', () => ({ toast: { success: say, error: say, info: say } }));
 
 const { SidebarFilesTree } = await import('./SidebarFilesTree');
+const { EditorTreeColumn } = await import('./context-panel/EditorTreeColumn');
 const { FileDocument } = await import('@/components/views/files/fileDocument');
 const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
 
@@ -38,6 +39,23 @@ beforeEach(() => {
 });
 
 describe('the tree', () => {
+  test('uses Escape to fold away from over the file, and leaves the next one to the panel', async () => {
+    const left: boolean[] = [];
+    const Column = () => {
+      const [shown, setShown] = React.useState(true);
+      return (
+        <div onKeyDown={(event) => left.push(!event.defaultPrevented)}>
+          <EditorTreeColumn tree={{ shown, fillsPanel: false, overlay: true, toggle: () => {}, dismiss: () => setShown(false) }} />
+        </div>
+      );
+    };
+    page = await mount(<RuntimeAPIContext value={{ files } as never}><Column /></RuntimeAPIContext>);
+    await settle(20);
+    await page.press('Search files', 'Escape');
+    await page.press('Search files', 'Escape');
+    expect(left).toEqual([false, true]);
+  });
+
   test('shows folders first, opens them on demand, and leaves out what is never yours', async () => {
     await open();
     expect(rows()).toEqual(['src', 'a.ts', 'b.ts']);

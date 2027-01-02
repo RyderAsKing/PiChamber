@@ -11,6 +11,7 @@ import { getDisplayPath, getFileName } from '@/components/views/files/filesViewM
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { FilesView, GitView, IssuesSurface, PullRequestsSurface } from '@/lib/lazyViews';
 import { CONTEXT_SURFACE_DEFAULT_WIDTH_FRACTION, CONTEXT_SURFACES, getGitRailPresentation } from '@/lib/surfaces/registry';
+import { isIMECompositionEvent } from '@/lib/ime';
 import { keepsEscape } from '@/lib/terminalFocus';
 import { cn } from '@/lib/utils';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
@@ -265,9 +266,23 @@ export const ContextPanel: React.FC = () => {
         maxWidth: '100%',
         overflowX: 'clip',
       }}
+      // A field that Escape cancels takes the focus with it when it goes: keep it in the
+      // panel, or the next Escape would count toward stopping the session.
       onKeyDownCapture={(event) => {
-        // The terminal and the editor listen while the key bubbles: leave them an Escape of theirs.
-        if (event.key !== 'Escape' || keepsEscape(event.target, useUIStore.getState().fileEditorKeymap)) return;
+        if (event.key !== 'Escape' || !event.currentTarget.contains(event.target as Node)) return;
+        const aside = event.currentTarget;
+        window.requestAnimationFrame(() => {
+          const { activeElement, body } = document;
+          const isOpenNow = useUIStore.getState().contextPanelByDirectory[directoryKey]?.isOpen;
+          if (isOpenNow && (!activeElement || activeElement === body)) aside.focus({ preventScroll: true });
+        });
+      }}
+      // Heard last, so a field or menu in the panel can use Escape first. React also
+      // bubbles keys out of popups drawn elsewhere on the page: those are not the panel's.
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || isIMECompositionEvent(event)) return;
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        if (keepsEscape(event.target, useUIStore.getState().fileEditorKeymap)) return;
         event.preventDefault();
         event.stopPropagation();
         closeContextPanel(directoryKey);

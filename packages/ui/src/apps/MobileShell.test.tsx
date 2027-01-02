@@ -248,6 +248,13 @@ test('Escape closes a drawer, but not from the terminal in it', async () => {
   terminal.setAttribute('data-terminal-owner', 'pane');
   await wholePage.press(terminal, 'Escape');
   expect(openPanels()).toEqual(['Workspace']);
+  // A field in the drawer that uses the key, as the file search does to clear itself.
+  const files = wholePage.find('Files');
+  const use = (event: Event) => event.preventDefault();
+  files.addEventListener('keydown', use);
+  await wholePage.press(files, 'Escape');
+  files.removeEventListener('keydown', use);
+  expect(openPanels()).toEqual(['Workspace']);
   await wholePage.press('Terminal', 'Escape');
   expect(openPanels()).toEqual([]);
 });

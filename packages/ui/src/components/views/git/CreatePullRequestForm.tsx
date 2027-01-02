@@ -212,7 +212,7 @@ export const CreatePullRequestForm: React.FC<{
                   placeholder="Search branches..."
                   value={baseSearch}
                   onValueChange={setBaseSearch}
-                  onKeyDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => { if (event.key !== 'Escape') event.stopPropagation(); }}
                 />
                 <CommandList disableHorizontal>
                   <CommandEmpty>No branches found.</CommandEmpty>
