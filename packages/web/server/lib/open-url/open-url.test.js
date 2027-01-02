@@ -144,6 +144,22 @@ describe.skipIf(process.platform === 'win32')('the intake', () => {
     expect(await post(JSON.stringify({ url: PAGE }))).toBe(200);
     expect(next.requests).toHaveLength(1);
   });
+
+  test.each([
+    ['linux', 107],
+    ['darwin', 103],
+  ])('fails fast with OPEN_URL_SOCKET_TOO_LONG when the %s socket path exceeds %d bytes', async (platform, limit) => {
+    const tooLong = path.join(dir, 'x'.repeat(Math.max(1, limit + 1 - dir.length - '/open-url.sock'.length)), 'open-url.sock');
+    expect(Buffer.byteLength(tooLong)).toBeGreaterThan(limit);
+    const intake = createOpenUrlIntake({
+      socketPath: tooLong,
+      platform,
+      hasConnectedDevices: () => true,
+      publish: async () => ({ published: true }),
+    });
+    await expect(intake.start()).rejects.toMatchObject({ code: 'OPEN_URL_SOCKET_TOO_LONG' });
+    await expect(stat(path.dirname(tooLong))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('the launcher', () => {

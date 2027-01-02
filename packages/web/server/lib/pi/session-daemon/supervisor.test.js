@@ -13,12 +13,13 @@ const PATIENT = { startupTimeoutMs: 20_000, daemonReadyTimeoutMs: 60_000 };
 vi.setConfig({ testTimeout: 90_000 });
 
 // Each daemon socket lives at
-// <root>/runtime/pichamber/pi-daemons/<profile>/daemon.sock, and Unix socket
-// paths stop at 103 bytes on macOS (107 on Linux). The suffix below the
-// temporary directory takes up to 68 bytes ('/pi-sv-XXXXXX' plus
-// '/runtime/pichamber/pi-daemons/web-dev-p3000/daemon.sock'), so a longer
+// <root>/runtime/pichamber/pi-daemons/<profile>/daemon.sock (and the intake at
+// open-url.sock, two bytes longer), and Unix socket paths stop at 103 bytes on
+// macOS (107 on Linux). The suffix below the temporary directory takes up to
+// 70 bytes ('/pi-sv-XXXXXX' plus
+// '/runtime/pichamber/pi-daemons/web-dev-p3000/open-url.sock'), so a longer
 // TMPDIR, such as macOS's /var/folders path, falls back to /tmp.
-const FIXTURE_TMPDIR = process.platform === 'win32' || tmpdir().length <= 103 - 68 ? tmpdir() : '/tmp';
+const FIXTURE_TMPDIR = process.platform === 'win32' || Buffer.byteLength(tmpdir(), 'utf8') <= 103 - 70 ? tmpdir() : '/tmp';
 const EPOCH = expect.stringMatching(/^[0-9a-f]{32}$/);
 const STARTING = { state: 'unavailable', protocolVersion: 1, error: { code: 'DAEMON_STARTING' } };
 
@@ -399,6 +400,73 @@ describe('server profiles', () => {
     expect(socketFor(' ')).toBe(join(dataDir, 'runtime', 'pi-daemons', 'web', 'daemon.sock'));
     // Windows has no socket files, so the pipe is named per user.
     expect(supervise({ platform: 'win32' }).paths.endpoint).toMatch(/^\\\\\.\\pipe\\pichamber-pi-session-daemon-[0-9a-f]{16}-web$/);
+  });
+
+  it('fails fast when a POSIX daemon.sock or open-url.sock path exceeds the OS Unix socket limit', async () => {
+    const { supervise } = await createMachine();
+    const openUrlSuffix = '/pichamber/pi-daemons/web/open-url.sock';
+    const xdgOfBytes = (targetOpenUrlBytes) => `/${'r'.repeat(targetOpenUrlBytes - openUrlSuffix.length - 1)}`;
+
+    // Exact OS limits succeed for both sockets.
+    for (const [platform, limit] of [['linux', 107], ['darwin', 103]]) {
+      const { paths } = supervise({ platform, env: { XDG_RUNTIME_DIR: xdgOfBytes(limit) } });
+      expect(Buffer.byteLength(paths.openUrlSocket)).toBe(limit);
+    }
+
+    // One byte past the limit fails fast even when daemon.sock (2 bytes shorter) still fits.
+    // When XDG_RUNTIME_DIR is set, advise shortening or unsetting it rather than only PICHAMBER_DATA_DIR.
+    for (const [platform, limit] of [['linux', 107], ['darwin', 103]]) {
+      expect(() => supervise({ platform, env: { XDG_RUNTIME_DIR: xdgOfBytes(limit + 1) } }))
+        .toThrow(expect.objectContaining({
+          code: 'DAEMON_ENDPOINT_TOO_LONG',
+          message: expect.stringMatching(/Set a shorter XDG_RUNTIME_DIR \(or unset it if PICHAMBER_DATA_DIR fits\)\.$/),
+        }));
+    }
+
+    // Without XDG_RUNTIME_DIR, a long dataDir advises setting a shorter PICHAMBER_DATA_DIR or XDG_RUNTIME_DIR.
+    expect(() => supervise({
+      platform: 'linux',
+      dataDir: `/${'d'.repeat(80)}`,
+      env: { XDG_RUNTIME_DIR: '' },
+    })).toThrow(expect.objectContaining({
+      code: 'DAEMON_ENDPOINT_TOO_LONG',
+      message: expect.stringMatching(/Set a shorter PICHAMBER_DATA_DIR or XDG_RUNTIME_DIR\.$/),
+    }));
+
+    // Explicit endpoint override past the limit advises shortening or unsetting that override.
+    expect(() => supervise({
+      platform: 'linux',
+      env: { XDG_RUNTIME_DIR: '/run/u', PICHAMBER_PI_SESSION_DAEMON_ENDPOINT: `/${'e'.repeat(102)}.sock` },
+    })).toThrow(expect.objectContaining({
+      code: 'DAEMON_ENDPOINT_TOO_LONG',
+      message: expect.stringMatching(/Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT\.$/),
+    }));
+
+    // When both the override and XDG_RUNTIME_DIR exceed the limit, advise fixing both.
+    expect(() => supervise({
+      platform: 'linux',
+      env: { XDG_RUNTIME_DIR: xdgOfBytes(108), PICHAMBER_PI_SESSION_DAEMON_ENDPOINT: `/${'e'.repeat(102)}.sock` },
+    })).toThrow(expect.objectContaining({
+      code: 'DAEMON_ENDPOINT_TOO_LONG',
+      message: expect.stringMatching(/Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT and set a shorter XDG_RUNTIME_DIR \(or unset it if PICHAMBER_DATA_DIR fits\)\.$/),
+    }));
+
+    // When both the override and dataDir (no XDG_RUNTIME_DIR) exceed the limit, advise fixing both.
+    expect(() => supervise({
+      platform: 'linux',
+      dataDir: `/${'d'.repeat(80)}`,
+      env: { XDG_RUNTIME_DIR: '', PICHAMBER_PI_SESSION_DAEMON_ENDPOINT: `/${'e'.repeat(102)}.sock` },
+    })).toThrow(expect.objectContaining({
+      code: 'DAEMON_ENDPOINT_TOO_LONG',
+      message: expect.stringMatching(/Shorten or unset PICHAMBER_PI_SESSION_DAEMON_ENDPOINT and set a shorter PICHAMBER_DATA_DIR or XDG_RUNTIME_DIR\.$/),
+    }));
+
+    // Multi-byte UTF-8 paths are measured in bytes, not UTF-16 code units.
+    const utf8Xdg = `/${'é'.repeat(Math.ceil((108 - openUrlSuffix.length - 1) / 2))}`;
+    expect(utf8Xdg.length + openUrlSuffix.length).toBeLessThanOrEqual(107);
+    expect(Buffer.byteLength(utf8Xdg + openUrlSuffix)).toBeGreaterThan(107);
+    expect(() => supervise({ platform: 'linux', env: { XDG_RUNTIME_DIR: utf8Xdg } }))
+      .toThrow(expect.objectContaining({ code: 'DAEMON_ENDPOINT_TOO_LONG' }));
   });
 
   it('run side by side, and only the one that holds a session can use it', async () => {

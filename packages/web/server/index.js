@@ -451,13 +451,18 @@ export async function startWebUiServer(options = {}) {
   // approval, so nothing here waits for it; its status carries any failure.
   void tailscaleService.reconcile();
   const resolvedPort = boundPort();
-  piSessionDaemonRuntime = createPiSessionDaemonSupervisor({
-    dataDir: PICHAMBER_DATA_DIR,
-    port: typeof resolvedPort === 'number' ? resolvedPort : port,
-    version: PICHAMBER_VERSION,
-    offline: offlineMode,
-    onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
-  });
+  try {
+    piSessionDaemonRuntime = createPiSessionDaemonSupervisor({
+      dataDir: PICHAMBER_DATA_DIR,
+      port: typeof resolvedPort === 'number' ? resolvedPort : port,
+      version: PICHAMBER_VERSION,
+      offline: offlineMode,
+      onDaemonReady: combineDaemonReadyHooks(pluginDaemonSync.onDaemonReady, titleDaemonSync.onDaemonReady),
+    });
+  } catch (error) {
+    await closeHttpServer().catch(() => {});
+    throw error;
+  }
   if (typeof resolvedPort === 'number') {
     process.send?.({
       type: 'pichamber:ready',
