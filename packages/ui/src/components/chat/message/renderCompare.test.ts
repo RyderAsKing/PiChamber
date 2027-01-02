@@ -27,6 +27,7 @@ test('a message repaints for each thing it shows, and not for an equal copy', ()
 
   const visible = {
     id: 'a2', role: 'user', sessionID: 's2', finish: 'stop', providerID: 'p', modelID: 'm', variant: 'high',
+    customType: 'pichamber.card', data: { title: 'Updated' }, details: { count: 2 }, text: 'Updated',
     render: {}, bashExecution: {}, time: { created: 2 }, error: { name: 'SessionCompaction' },
   };
   for (const [field, value] of [...Object.entries(visible), ['time', { created: 1, completed: 2 }] as const]) {
